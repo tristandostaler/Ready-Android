@@ -34,6 +34,7 @@ import com.example.data.model.SkillFields
 import com.example.data.model.ReadyPlanSettings
 import com.example.data.model.MemberExtras
 import com.example.data.model.ReadyEnums
+import com.example.data.model.DocumentExtras
 import com.example.data.model.ReadyContact
 import com.example.data.model.ReadyCrisisLogEntry
 import com.example.data.model.ReadyDashboardMetrics
@@ -70,6 +71,7 @@ import com.example.data.repository.SyncStatusSnapshot
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -193,6 +195,18 @@ class FieldsteadViewModel(
     val powerDevices: StateFlow<List<ReadyPowerDevice>> = repository.powerDevices
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val isOnline: StateFlow<Boolean> = repository.isNetworkOnline
+
+    val manuals: StateFlow<List<com.example.data.model.ReadyManual>> = repository.manuals
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val equipmentDocs: StateFlow<List<com.example.data.model.ReadyEquipmentDoc>> = repository.equipmentDocs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val customTemplates: StateFlow<List<com.example.data.model.ReadyCustomTemplate>> = repository.customTemplates
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _manualFileStatus = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val manualFileStatus: StateFlow<Map<Long, String>> = _manualFileStatus.asStateFlow()
+
     val powerStations: StateFlow<List<ReadyPowerStation>> = repository.powerStations
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -246,7 +260,8 @@ class FieldsteadViewModel(
         val powerDevices: List<ReadyPowerDevice>,
         val powerStations: List<ReadyPowerStation>,
         val generators: List<ReadyGenerator>,
-        val vehicles: List<ReadyVehicle>
+        val vehicles: List<ReadyVehicle>,
+        val equipmentDocs: List<com.example.data.model.ReadyEquipmentDoc>
     )
 
     val readyMetrics: StateFlow<ReadyDashboardMetrics> = combine(
@@ -265,8 +280,8 @@ class FieldsteadViewModel(
             documents,
             cashStashes,
             skills,
-            combine(powerDevices, powerStations, generators, vehicles) { d, s, g, v ->
-                listOf(d, s, g, v)
+            combine(powerDevices, powerStations, generators, vehicles, equipmentDocs) { d, s, g, v, e ->
+                listOf(d, s, g, v, e)
             }
         ) { meds, docs, cash, sk, powerAndVehicles ->
             @Suppress("UNCHECKED_CAST")
@@ -278,7 +293,8 @@ class FieldsteadViewModel(
                 powerDevices = powerAndVehicles[0] as List<ReadyPowerDevice>,
                 powerStations = powerAndVehicles[1] as List<ReadyPowerStation>,
                 generators = powerAndVehicles[2] as List<ReadyGenerator>,
-                vehicles = powerAndVehicles[3] as List<ReadyVehicle>
+                vehicles = powerAndVehicles[3] as List<ReadyVehicle>,
+                equipmentDocs = powerAndVehicles[4] as List<com.example.data.model.ReadyEquipmentDoc>
             )
         }
     ) { a, b, c ->
@@ -301,7 +317,8 @@ class FieldsteadViewModel(
             powerDevices = c.powerDevices,
             powerStations = c.powerStations,
             generators = c.generators,
-            vehicles = c.vehicles
+            vehicles = c.vehicles,
+            equipmentDocs = c.equipmentDocs
         )
     }.stateIn(
         scope = viewModelScope,
@@ -630,13 +647,15 @@ class FieldsteadViewModel(
         impact: Int,
         description: String,
         triggers: String,
-        notes: String
+        notes: String,
+        waterDays: Int? = null
     ) {
         viewModelScope.launch {
             repository.patchRecordOfflineFirst(
                 ReadyCollections.SCENARIOS,
                 id,
                 JSONObject().apply {
+                    put("water_days", waterDays?.takeIf { it > 0 } ?: JSONObject.NULL)
                     put("name", name.trim())
                     put("icon", icon.ifBlank { "⚠️" })
                     put("category", ReadyEnums.scenarioCategory(category))
@@ -648,6 +667,17 @@ class FieldsteadViewModel(
                     put("triggers", triggers.trim())
                     put("notes", notes.trim())
                 }
+            )
+        }
+    }
+
+    /** Links a list to a scenario (Hub `lists.scenario_id`), or unlinks it with null. */
+    fun setListScenario(listId: Long, scenarioId: Long?) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.LISTS,
+                listId,
+                JSONObject().put("scenario_id", scenarioId ?: JSONObject.NULL)
             )
         }
     }
@@ -933,6 +963,26 @@ class FieldsteadViewModel(
         }
     }
 
+    /** Creates (id null) or patches a radio channel from an editor payload. */
+    fun saveRadioChannel(id: Long?, payload: JSONObject) {
+        viewModelScope.launch {
+            if (id == null) repository.createRecordOfflineFirst(ReadyCollections.RADIO_CHANNELS, payload)
+            else repository.patchRecordOfflineFirst(ReadyCollections.RADIO_CHANNELS, id, payload)
+        }
+    }
+
+    /** Adds channels (CHIRP import or standard presets); with replace, removes the current plan first. */
+    fun importRadioChannels(records: List<JSONObject>, replace: Boolean) {
+        viewModelScope.launch {
+            var removed = 0
+            if (replace) {
+                radioChannels.value.forEach { repository.deleteRecordOfflineFirst(ReadyCollections.RADIO_CHANNELS, it.id); removed++ }
+            }
+            records.forEach { repository.createRecordOfflineFirst(ReadyCollections.RADIO_CHANNELS, it) }
+            postToast("Added ${records.size} channel${if (records.size == 1) "" else "s"}" + if (removed > 0) ", removed $removed" else "")
+        }
+    }
+
     fun deleteRadioChannel(id: Long) {
         viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.RADIO_CHANNELS, id) }
     }
@@ -1043,43 +1093,45 @@ class FieldsteadViewModel(
 
     // ---------------- Documents & Cash ----------------
 
+    /** Like the web chips: tapping a skipped check marks it done and makes it count again. */
     fun toggleDocumentField(doc: ReadyDocument, field: String, currentValue: Boolean) {
         viewModelScope.launch {
-            repository.patchRecordOfflineFirst(
-                ReadyCollections.DOCUMENTS,
-                doc.id,
-                JSONObject().put(field, !currentValue)
-            )
+            val patch = JSONObject()
+            if (field in doc.notNeeded) {
+                patch.put(field, true)
+                patch.put("not_needed", org.json.JSONArray(ReadyDocument.CHECKS.filter { it in doc.notNeeded && it != field }))
+            } else {
+                patch.put(field, !currentValue)
+            }
+            repository.patchRecordOfflineFirst(ReadyCollections.DOCUMENTS, doc.id, patch)
         }
     }
 
-    fun createDocument(name: String, category: String, priority: String, location: String) {
+    fun createDocument(name: String, category: String, priority: String, location: String, extras: DocumentExtras = DocumentExtras()) {
         viewModelScope.launch {
             repository.createRecordOfflineFirst(
                 ReadyCollections.DOCUMENTS,
-                JSONObject().apply {
+                extras.putInto(JSONObject().apply {
                     put("name", name.trim())
                     put("category", ReadyEnums.documentCategory(category))
                     put("priority", priority)
                     put("location", location.trim())
-                }
+                })
             )
         }
     }
 
-    fun updateDocument(id: Long, name: String, category: String, priority: String, location: String, notes: String) {
+    fun updateDocument(id: Long, name: String, category: String, priority: String, location: String, notes: String, extras: DocumentExtras? = null) {
         viewModelScope.launch {
-            repository.patchRecordOfflineFirst(
-                ReadyCollections.DOCUMENTS,
-                id,
-                JSONObject().apply {
-                    put("name", name.trim())
-                    put("category", ReadyEnums.documentCategory(category.ifBlank { "Identity" }))
-                    put("priority", priority.ifBlank { "normal" })
-                    put("location", location.trim())
-                    put("notes", notes.trim())
-                }
-            )
+            val body = JSONObject().apply {
+                put("name", name.trim())
+                put("category", ReadyEnums.documentCategory(category.ifBlank { "Identity" }))
+                put("priority", priority.ifBlank { "normal" })
+                put("location", location.trim())
+                put("notes", notes.trim())
+            }
+            extras?.putInto(body)
+            repository.patchRecordOfflineFirst(ReadyCollections.DOCUMENTS, id, body)
         }
     }
 
@@ -1290,6 +1342,32 @@ class FieldsteadViewModel(
     // ---------------- Household Settings, Skills, Power, Shortfalls ----------------
 
     /** PACE plan, check-in schedule, emergency numbers, shut-offs… (Hub settings, kept offline-first). */
+    /** Household dropdown values and field defaults from the synced settings; also published to ReadyChoices.current. */
+    val choices: StateFlow<com.example.data.model.ReadyChoices> = repository.observePlanSettings()
+        .map { com.example.data.model.ReadyChoices.fromSettings(it).also { c -> com.example.data.model.ReadyChoices.current = c } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.example.data.model.ReadyChoices.DEFAULT)
+
+    /** Choice edits need the Hub (renames and removals move records there). Returns an error message, or null. */
+    private val choicesMutex = kotlinx.coroutines.sync.Mutex()
+
+    fun editChoices(group: String, op: JSONObject, done: (String?) -> Unit = {}) {
+        viewModelScope.launch {
+            val r = choicesMutex.withLock { repository.editChoices(group, op) }
+            val err = r.exceptionOrNull()?.message
+            if (err == null) postToast("Saved")
+            done(err)
+        }
+    }
+
+    /** Sets (or clears, with null/blank) a household default for new records; saved offline-first in settings. */
+    fun setFieldDefault(collection: String, field: String, value: Any?) {
+        val current = JSONObject()
+        choices.value.fieldDefaults.forEach { (k, v) -> if (v != null) current.put(k, v) }
+        val key = "$collection.$field"
+        if (value == null || (value is String && value.isBlank())) current.remove(key) else current.put(key, value)
+        savePlanSettings(JSONObject().put("field_defaults", current))
+    }
+
     val planSettings: StateFlow<ReadyPlanSettings> = repository.observePlanSettings()
         .map { ReadyPlanSettings.fromJson(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReadyPlanSettings())
@@ -1958,5 +2036,146 @@ class FieldsteadViewModel(
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return FieldsteadViewModel(repository, themePreferences) as T
         }
+    }
+
+    // ---------------- Manuals, receipts & warranties ----------------
+
+    suspend fun openManualFile(m: com.example.data.model.ReadyManual) = repository.openManualFile(m)
+    suspend fun openEquipmentDocFile(d: com.example.data.model.ReadyEquipmentDoc) = repository.openEquipmentDocFile(d)
+    suspend fun searchManuals(q: String, manualId: Long?) = repository.searchManuals(q, manualId)
+    fun isHubFileCached(kind: String, fileId: Long?): Boolean = repository.cachedHubFile(kind, fileId) != null
+
+    fun refreshManualStatus() {
+        viewModelScope.launch { repository.manualFileStatus().onSuccess { _manualFileStatus.value = it } }
+    }
+
+    fun uploadManual(bytes: ByteArray, fileName: String) {
+        viewModelScope.launch {
+            _syncToast.value = "Uploading $fileName…"
+            _syncToast.value = repository.uploadManual(bytes, fileName).fold({ it }, { it.message ?: "Upload failed" })
+            refreshManualStatus()
+        }
+    }
+
+    fun uploadEquipmentDocFile(bytes: ByteArray, fileName: String, mime: String, docId: Long?, itemCollection: String?, itemId: Long?, manualId: Long?) {
+        viewModelScope.launch {
+            _syncToast.value = "Uploading $fileName…"
+            _syncToast.value = repository.uploadEquipmentDocFile(bytes, fileName, mime, docId, itemCollection, itemId, manualId)
+                .fold({ "File saved" }, { it.message ?: "Upload failed" })
+        }
+    }
+
+    fun reindexManual(id: Long) {
+        viewModelScope.launch {
+            _syncToast.value = repository.reindexManual(id).fold({ "The Hub is reading the manual again" }, { it.message ?: "Failed" })
+            refreshManualStatus()
+        }
+    }
+
+    fun saveManualFields(id: Long, fields: JSONObject) {
+        viewModelScope.launch { repository.patchRecordOfflineFirst(ReadyCollections.MANUALS, id, fields) }
+    }
+
+    fun deleteManual(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.MANUALS, id) }
+    }
+
+    fun saveEquipmentDoc(id: Long?, doc: com.example.data.model.ReadyEquipmentDoc) {
+        if (doc.name.isBlank()) return
+        viewModelScope.launch {
+            if (id == null) repository.createRecordOfflineFirst(ReadyCollections.EQUIPMENT_DOCS, doc.toJson())
+            else repository.patchRecordOfflineFirst(ReadyCollections.EQUIPMENT_DOCS, id, doc.toJson())
+        }
+    }
+
+    fun deleteEquipmentDoc(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.EQUIPMENT_DOCS, id) }
+    }
+
+    // ---------------- Custom templates ----------------
+
+    fun saveListAsTemplate(listId: Long) {
+        viewModelScope.launch {
+            _syncToast.value = if (repository.saveListAsTemplate(listId) != null) "Saved as a template" else "Could not save the template"
+        }
+    }
+
+    fun saveScenarioAsTemplate(scenarioId: Long) {
+        viewModelScope.launch {
+            _syncToast.value = if (repository.saveScenarioAsTemplate(scenarioId) != null) "Saved as a template" else "Could not save the template"
+        }
+    }
+
+    fun setTemplateHidden(entry: com.example.data.local.TemplateEntry, hidden: Boolean) {
+        viewModelScope.launch { repository.setTemplateHidden(entry, hidden) }
+    }
+
+    /** Reset a changed built-in, or delete a template of your own. */
+    fun deleteCustomTemplate(customId: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.CUSTOM_TEMPLATES, customId) }
+    }
+
+    // ---------------- offline map ----------------
+
+    val hubMaps: StateFlow<List<FieldsteadRepository.HubMap>> = repository.hubMaps
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun refreshHubMaps() {
+        viewModelScope.launch { repository.refreshLocalMaps() }
+        viewModelScope.launch { repository.refreshHubMaps() }
+    }
+
+    /** MBTiles files added on this phone. */
+    val localMaps: StateFlow<List<FieldsteadRepository.HubMap>> = repository.localMaps
+
+    /** Adds an .mbtiles file from the phone; calls back with the new map, or toasts why it could not be used. */
+    fun importLocalMap(uri: android.net.Uri, displayName: String?, onAdded: (FieldsteadRepository.HubMap) -> Unit) {
+        viewModelScope.launch {
+            postToast("Adding map…")
+            repository.importLocalMap(uri, displayName)
+                .onSuccess { postToast("Added map \"${it.name}\""); onAdded(it) }
+                .onFailure { postToast(it.message ?: "Could not add the map") }
+        }
+    }
+
+    fun deleteLocalMap(id: Long) {
+        viewModelScope.launch { repository.deleteLocalMap(id); postToast("Map removed from this phone") }
+    }
+
+    suspend fun mapTile(source: String, z: Int, x: Int, y: Int, fetch: Boolean = true): ByteArray? = repository.mapTile(source, z, x, y, fetch)
+
+    fun mapTileCacheBytes(): Long = repository.mapTileCacheBytes()
+
+    fun clearMapTileCache() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { repository.clearMapTileCache(); postToast("Map cache cleared") }
+    }
+
+    /** Saves every tile of an area for offline use (capped; OpenStreetMap's policy forbids bulk downloads). */
+    fun downloadMapArea(source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int, Int) -> Unit) {
+        viewModelScope.launch {
+            var done = 0
+            tiles.forEach { (z, x, y) ->
+                repository.mapTile(source, z, x, y)
+                done++
+                if (done % 10 == 0 || done == tiles.size) onProgress(done, tiles.size)
+            }
+            postToast("Saved $done map tiles for offline use")
+        }
+    }
+
+    suspend fun openHubMapPdf(map: FieldsteadRepository.HubMap): Result<java.io.File> = repository.openHubMapPdf(map)
+
+    fun createMeetingPointAt(name: String, kind: String, lat: Double, lon: Double) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.MEETING_POINTS,
+                JSONObject().put("name", name.trim()).put("kind", ReadyEnums.meetingKind(kind)).put("lat", lat).put("lon", lon)
+            )
+            postToast("Meeting point added")
+        }
+    }
+
+    fun setHomeLocation(lat: Double, lon: Double) {
+        savePlanSettings(JSONObject().put("home_lat", lat).put("home_lon", lon), toast = "Home location set")
     }
 }

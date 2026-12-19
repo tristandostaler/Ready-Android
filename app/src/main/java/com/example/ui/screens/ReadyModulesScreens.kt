@@ -21,6 +21,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material3.RadioButton
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -85,6 +89,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -96,6 +101,7 @@ import com.example.data.model.ReadyCashStash
 import com.example.data.model.ReadyContact
 import com.example.data.model.ReadyDateUtil
 import com.example.data.model.ReadyDocument
+import com.example.data.model.DocumentExtras
 import com.example.data.model.ReadyMedication
 import com.example.data.model.ReadyMeetingPoint
 import com.example.data.model.ReadyMember
@@ -379,9 +385,25 @@ fun CommsScreen(
     onDeleteRadioChannel: (Long) -> Unit,
     planSettings: ReadyPlanSettings = ReadyPlanSettings(),
     onSavePlanSettings: (JSONObject) -> Unit = {},
+    onSaveRadioChannel: ((Long?, JSONObject) -> Unit)? = null,
+    onImportRadioChannels: (List<JSONObject>, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var pendingChirp by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var chirpError by remember { mutableStateOf<String?>(null) }
+    var showPresets by remember { mutableStateOf(false) }
+    var showContactExport by remember { mutableStateOf(false) }
+    val chirpOpenLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
+                val parsed = com.example.data.local.ReadyChirp.parse(text)
+                require(parsed.isNotEmpty()) { "No channels found in that file" }
+                parsed
+            }.onSuccess { pendingChirp = it }.onFailure { chirpError = it.message ?: "Could not read that file" }
+        }
+    }
     var editingCheckinIndex by remember { mutableStateOf<Int?>(null) }
     val statusColors = LocalFieldsteadStatusColors.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -450,6 +472,18 @@ fun CommsScreen(
                         )
                     } else when (tab) {
                         0 -> {
+                            if (contacts.isNotEmpty()) {
+                                item(key = "contacts_export_bar") {
+                                    OutlinedButton(
+                                        onClick = { showContactExport = true },
+                                        modifier = Modifier.fillMaxWidth().testTag("contacts_export_button")
+                                    ) {
+                                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Export contacts (vCard, CSV, text…)")
+                                    }
+                                }
+                            }
                             if (contacts.isEmpty()) {
                                 item {
                                     FieldEmptyState(
@@ -614,6 +648,26 @@ fun CommsScreen(
                         }
 
                         else -> {
+                            item(key = "chirp_tools_bar") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(onClick = { showPresets = true }, modifier = Modifier.testTag("radio_presets_button")) {
+                                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Standard channels")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { chirpOpenLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) },
+                                        modifier = Modifier.testTag("radio_import_chirp_button")
+                                    ) {
+                                        Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Import CHIRP CSV")
+                                    }
+                                }
+                            }
                             if (radioChannels.isNotEmpty()) {
                                 item(key = "chirp_export_bar") {
                                     Surface(
@@ -862,7 +916,10 @@ fun CommsScreen(
         var mhz by remember(target?.id) { mutableStateOf(target?.mhz?.toString() ?: "462.6125") }
         var service by remember(target?.id) { mutableStateOf(target?.service ?: "GMRS") }
         var mode by remember(target?.id) { mutableStateOf(target?.mode ?: "FM") }
-        var duplex by remember(target?.id) { mutableStateOf(target?.duplex ?: "") }
+        var duplex by remember(target?.id) { mutableStateOf(target?.duplex?.takeIf { it in com.example.data.local.ReadyChirp.DUPLEX } ?: "") }
+        var offset by remember(target?.id) { mutableStateOf(target?.offsetMhz?.takeIf { it != 0.0 }?.toString() ?: "") }
+        var toneMode by remember(target?.id) { mutableStateOf(target?.toneMode?.takeIf { it in com.example.data.local.ReadyChirp.TONE_MODES } ?: if (target?.tone != null) "Tone" else "") }
+        var dtcs by remember(target?.id) { mutableStateOf(target?.dtcs?.toString() ?: "") }
         var tone by remember(target?.id) { mutableStateOf(target?.tone?.toString() ?: "") }
         var purpose by remember(target?.id) { mutableStateOf(target?.purpose ?: "") }
         var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
@@ -893,21 +950,46 @@ fun CommsScreen(
                             FilterChip(selected = mode.equals(m, true), onClick = { mode = m }, label = { Text(m) })
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Duplex (repeater offset)", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf("" to "Simplex", "+" to "+", "-" to "−", "split" to "Split", "off" to "RX only")) { (v, l) ->
+                            FilterChip(selected = duplex == v, onClick = { duplex = v }, label = { Text(l) })
+                        }
+                    }
+                    if (duplex == "+" || duplex == "-" || duplex == "split") {
                         OutlinedTextField(
-                            value = duplex,
-                            onValueChange = { duplex = it },
-                            label = { Text("Duplex (+/-/off)") },
+                            value = offset,
+                            onValueChange = { offset = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text(if (duplex == "split") "Transmit frequency (MHz)" else "Offset (MHz)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                    Text("Tone squelch", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf("" to "None", "Tone" to "Tone (TX)", "TSQL" to "TSQL", "DTCS" to "DCS")) { (v, l) ->
+                            FilterChip(selected = toneMode == v, onClick = { toneMode = v }, label = { Text(l) })
+                        }
+                    }
+                    if (toneMode == "Tone" || toneMode == "TSQL") {
                         OutlinedTextField(
                             value = tone,
                             onValueChange = { tone = it.filter { c -> c.isDigit() || c == '.' } },
-                            label = { Text("Tone (Hz)") },
+                            label = { Text("CTCSS tone (Hz), e.g. 141.3") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (toneMode == "DTCS") {
+                        OutlinedTextField(
+                            value = dtcs,
+                            onValueChange = { dtcs = it.filter { c -> c.isDigit() } },
+                            label = { Text("DCS code, e.g. 023") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                     OutlinedTextField(value = purpose, onValueChange = { purpose = it }, label = { Text("Purpose") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -918,7 +1000,21 @@ fun CommsScreen(
                 Button(onClick = {
                     val freq = mhz.toDoubleOrNull()
                     if (name.isNotBlank() && freq != null) {
-                        if (target == null) {
+                        if (onSaveRadioChannel != null) {
+                            onSaveRadioChannel(target?.id, JSONObject().apply {
+                                put("name", name.trim())
+                                put("mhz", freq)
+                                put("service", service.ifBlank { "Other" })
+                                put("mode", mode.ifBlank { "FM" })
+                                put("duplex", duplex)
+                                put("offset_mhz", if (duplex == "+" || duplex == "-" || duplex == "split") offset.toDoubleOrNull() ?: 0.0 else 0.0)
+                                put("tone_mode", toneMode)
+                                put("tone", if (toneMode == "Tone" || toneMode == "TSQL") tone.toDoubleOrNull() ?: JSONObject.NULL else JSONObject.NULL)
+                                put("dtcs", if (toneMode == "DTCS") dtcs.toIntOrNull() ?: JSONObject.NULL else JSONObject.NULL)
+                                put("purpose", purpose.trim())
+                                put("notes", notes.trim())
+                            })
+                        } else if (target == null) {
                             onCreateRadioChannel(name, freq, service, purpose)
                         } else {
                             onUpdateRadioChannel(target.id, name, freq, service, mode, duplex, tone.toDoubleOrNull(), purpose, notes)
@@ -930,6 +1026,47 @@ fun CommsScreen(
             },
             dismissButton = { TextButton(onClick = { showAdd = false; editingChannel = null }) { Text("Cancel") } }
         )
+    }
+
+    pendingChirp?.let { recs ->
+        AlertDialog(
+            onDismissRequest = { pendingChirp = null },
+            title = { Text("Import ${recs.size} channel${if (recs.size == 1) "" else "s"}") },
+            text = {
+                Text(
+                    if (radioChannels.isEmpty()) "Add the channels from this CHIRP file to your plan?"
+                    else "Add them to your ${radioChannels.size} current channels, or replace the whole channel plan?"
+                )
+            },
+            confirmButton = {
+                Button(onClick = { onImportRadioChannels(recs, false); pendingChirp = null }) { Text("Add") }
+            },
+            dismissButton = {
+                Row {
+                    if (radioChannels.isNotEmpty()) {
+                        TextButton(onClick = { onImportRadioChannels(recs, true); pendingChirp = null }) { Text("Replace all") }
+                    }
+                    TextButton(onClick = { pendingChirp = null }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+    chirpError?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { chirpError = null },
+            title = { Text("Import failed") },
+            text = { Text(msg) },
+            confirmButton = { TextButton(onClick = { chirpError = null }) { Text("OK") } }
+        )
+    }
+    if (showPresets) {
+        RadioPresetPickerDialog(
+            onDismiss = { showPresets = false },
+            onAdd = { picked -> onImportRadioChannels(picked.map { it.toJson() }, false); showPresets = false }
+        )
+    }
+    if (showContactExport) {
+        ContactExportDialog(contacts = contacts, onDismiss = { showContactExport = false })
     }
 
     editingCheckinIndex?.let { idx ->
@@ -1374,8 +1511,8 @@ fun DocumentsCashScreen(
     onToast: (String) -> Unit,
     onBack: () -> Unit,
     onToggleDocField: (ReadyDocument, String, Boolean) -> Unit,
-    onCreateDocument: (String, String, String, String) -> Unit,
-    onUpdateDocument: (Long, String, String, String, String, String) -> Unit,
+    onCreateDocument: (String, String, String, String, DocumentExtras) -> Unit,
+    onUpdateDocument: (Long, String, String, String, String, String, DocumentExtras?) -> Unit,
     onDeleteDocument: (Long) -> Unit,
     onCreateCash: (String, Double, String, String) -> Unit,
     onUpdateCash: (Long, String, Double, String, String, String) -> Unit,
@@ -1600,10 +1737,26 @@ fun DocumentsCashScreen(
                                             }
                                         }
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            item { FilterChip(selected = doc.printed, onClick = { onToggleDocField(doc, "printed", doc.printed) }, label = { Text("Printed") }) }
-                                            item { FilterChip(selected = doc.inGoBag, onClick = { onToggleDocField(doc, "in_go_bag", doc.inGoBag) }, label = { Text("Go-Bag") }) }
-                                            item { FilterChip(selected = doc.digitalBackup, onClick = { onToggleDocField(doc, "digital_backup", doc.digitalBackup) }, label = { Text("Digital") }) }
-                                            item { FilterChip(selected = doc.inSafe, onClick = { onToggleDocField(doc, "in_safe", doc.inSafe) }, label = { Text("Safe") }) }
+                                            items(ReadyDocument.CHECKS) { check ->
+                                                val skipped = check in doc.notNeeded
+                                                FilterChip(
+                                                    selected = !skipped && doc.isDone(check),
+                                                    onClick = { onToggleDocField(doc, check, doc.isDone(check)) },
+                                                    label = {
+                                                        Text(
+                                                            ReadyDocument.CHECK_LABELS.getValue(check) + if (skipped) " (n/a)" else "",
+                                                            color = if (skipped) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f) else Color.Unspecified
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        val docMeta = listOfNotNull(
+                                            doc.copies.takeIf { it > 0 && "printed" !in doc.notNeeded }?.let { "$it copies" },
+                                            doc.lastReviewed?.let { "Reviewed $it" }
+                                        ).joinToString(" · ")
+                                        if (docMeta.isNotBlank()) {
+                                            Text(docMeta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         // Offline Attachment Vault Row
                                         LazyRow(
@@ -1753,6 +1906,10 @@ fun DocumentsCashScreen(
         var priority by remember(target?.id) { mutableStateOf(target?.priority ?: "high") }
         var location by remember(target?.id) { mutableStateOf(target?.location ?: "") }
         var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
+        var why by remember(target?.id) { mutableStateOf(target?.why ?: "") }
+        var copies by remember(target?.id) { mutableStateOf((target?.copies ?: 0).toString()) }
+        var notNeeded by remember(target?.id) { mutableStateOf(target?.notNeeded ?: setOf("in_safe")) }
+        var lastReviewed by remember(target?.id) { mutableStateOf(target?.lastReviewed) }
         AlertDialog(
             onDismissRequest = { showAdd = false; editingDoc = null },
             title = { Text(if (target == null) "Add Document" else "Edit Document") },
@@ -1772,17 +1929,41 @@ fun DocumentsCashScreen(
                             FilterChip(selected = priority.equals(p, true), onClick = { priority = p }, label = { Text(p.replaceFirstChar { it.uppercase() }) })
                         }
                     }
+                    OutlinedTextField(value = why, onValueChange = { why = it }, label = { Text("Why you need it") }, modifier = Modifier.fillMaxWidth())
+                    Text("Checks that apply", style = MaterialTheme.typography.labelLarge)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(ReadyDocument.CHECKS) { check ->
+                            FilterChip(
+                                selected = check !in notNeeded,
+                                onClick = { notNeeded = if (check in notNeeded) notNeeded - check else notNeeded + check },
+                                label = { Text(ReadyDocument.CHECK_LABELS.getValue(check)) }
+                            )
+                        }
+                    }
+                    Text(
+                        "Turn off what you will not do for this document. Checks that are off do not count against your score.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if ("printed" !in notNeeded) {
+                        OutlinedTextField(value = copies, onValueChange = { copies = it.filter { c -> c.isDigit() } }, label = { Text("Printed copies") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                    }
                     OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("Storage Location") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(lastReviewed?.let { "Reviewed $it" } ?: "Never reviewed", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { lastReviewed = ReadyDateUtil.todayIso() }) { Text("Reviewed today") }
+                    }
                     OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     if (name.isNotBlank()) {
+                        val extras = DocumentExtras(why, copies.toIntOrNull() ?: 0, notNeeded, lastReviewed)
                         if (target == null) {
-                            onCreateDocument(name, category, priority, location)
+                            onCreateDocument(name, category, priority, location, extras)
                         } else {
-                            onUpdateDocument(target.id, name, category, priority, location, notes)
+                            onUpdateDocument(target.id, name, category, priority, location, notes, extras)
                         }
                         showAdd = false
                         editingDoc = null
@@ -1862,4 +2043,115 @@ private fun ModuleTopBar(title: String, onBack: () -> Unit) {
         }
         Text(text = title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground)
     }
+}
+
+
+@Composable
+private fun RadioPresetPickerDialog(onDismiss: () -> Unit, onAdd: (List<com.example.data.local.RadioPreset>) -> Unit) {
+    val all = com.example.data.local.RadioPreset.ALL
+    val groups = com.example.data.local.RadioPreset.GROUPS
+    var group by remember { mutableStateOf(groups.first()) }
+    var selected by remember { mutableStateOf(setOf<Int>()) }
+    val list = all.withIndex().filter { it.value.group == group }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add standard channels") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(groups) { g -> FilterChip(selected = g == group, onClick = { group = g }, label = { Text(g) }) }
+                }
+                TextButton(onClick = { selected = selected + list.map { it.index } }) { Text("Select all $group") }
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(list, key = { it.index }) { (i, c) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selected = if (i in selected) selected - i else selected + i }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = i in selected, onCheckedChange = { selected = if (it) selected + i else selected - i })
+                            Column(Modifier.weight(1f)) {
+                                Text("${c.group} ${c.channel}", style = MaterialTheme.typography.titleSmall)
+                                if (c.note.isNotBlank()) Text(c.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(String.format(Locale.US, "%.4f", c.mhz), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                Text(
+                    "US frequencies and rules. FRS needs no license; GMRS needs an FCC license that covers your family; amateur frequencies need a ham license; NOAA weather is receive only. Other countries differ.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(enabled = selected.isNotEmpty(), onClick = { onAdd(selected.sorted().map { all[it] }) }) { Text("Add ${selected.size}") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun ContactExportDialog(contacts: List<ReadyContact>, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val formats = com.example.data.local.ReadyContactExport.FORMATS
+    var format by remember { mutableStateOf(formats.first()) }
+    var iceOnly by remember { mutableStateOf(false) }
+    val rows = if (iceOnly) contacts.filter { it.isIce } else contacts
+    fun content() = com.example.data.local.ReadyContactExport.build(format, rows)
+    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(content().toByteArray(Charsets.UTF_8)) } }
+            onDismiss()
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Export contacts") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                formats.forEach { f ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { format = f }.padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = f == format, onClick = { format = f })
+                        Text(f.label, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Switch(checked = iceOnly, onCheckedChange = { iceOnly = it })
+                    Spacer(Modifier.width(8.dp))
+                    Text("Only ICE contacts", style = MaterialTheme.typography.bodyMedium)
+                }
+                Text(
+                    "${rows.size} contact${if (rows.size == 1) "" else "s"} will be exported.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+        },
+        confirmButton = {
+            Button(enabled = rows.isNotEmpty(), onClick = {
+                saveLauncher.launch(com.example.data.local.ReadyContactExport.fileName(format, ReadyDateUtil.todayIso()))
+            }) { Text("Save file") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(enabled = rows.isNotEmpty(), onClick = {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Ready contacts")
+                        putExtra(Intent.EXTRA_TEXT, content())
+                    }
+                    runCatching { context.startActivity(Intent.createChooser(send, "Share contacts")) }
+                }) { Text("Share") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
+    )
 }

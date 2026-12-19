@@ -1,0 +1,823 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Looper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AssistChip
+import android.provider.OpenableColumns
+import android.net.Uri
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.data.local.ReadyCalc
+import com.example.data.model.ReadyMeetingPoint
+import com.example.data.model.ReadyPlanSettings
+import com.example.data.model.ReadyWaypoint
+import com.example.data.repository.FieldsteadRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.io.File
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.atan
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.log2
+import kotlin.math.pow
+import kotlin.math.tan
+
+/** Web Mercator in normalized world coordinates (0..1 on both axes) and the tiles a view needs. */
+internal object MapMath {
+    /** Clamps the view centre's mercator y so the world covers the view vertically (centred when it is shorter). */
+    fun clampMy(my: Double, zoom: Float, viewHeight: Int): Double {
+        val worldPx = 256.0 * 2.0.pow(zoom.toDouble())
+        val half = viewHeight / 2.0 / worldPx
+        return if (half >= 0.5) 0.5 else my.coerceIn(half, 1.0 - half)
+    }
+
+    fun lonToMx(lon: Double) = (lon + 180.0) / 360.0
+    fun latToMy(lat: Double): Double {
+        val phi = lat.coerceIn(-85.05112878, 85.05112878) * PI / 180
+        return (1 - ln(tan(phi) + 1 / kotlin.math.cos(phi)) / PI) / 2
+    }
+    fun mxToLon(mx: Double) = mx * 360.0 - 180.0
+    fun myToLat(my: Double) = atan(kotlin.math.sinh(PI * (1 - 2 * my))) * 180 / PI
+
+    /** Tiles (z, x wrapped into 0..2^z-1, y) covering a width×height view centred on (mx, my), drawn at `scale`. */
+    fun visibleTiles(mx: Double, my: Double, z: Int, scale: Float, width: Int, height: Int): List<Triple<Int, Int, Int>> {
+        if (width <= 0 || height <= 0) return emptyList()
+        val n = 1 shl z
+        val cx = mx * n * 256
+        val cy = my * n * 256
+        val left = cx - width / 2f / scale
+        val right = cx + width / 2f / scale
+        val top = cy - height / 2f / scale
+        val bottom = cy + height / 2f / scale
+        val out = mutableListOf<Triple<Int, Int, Int>>()
+        for (ty in floor(top / 256).toInt()..floor(bottom / 256).toInt()) {
+            if (ty < 0 || ty >= n) continue
+            for (tx in floor(left / 256).toInt()..floor(right / 256).toInt()) out.add(Triple(z, ((tx % n) + n) % n, ty))
+        }
+        return out.distinct()
+    }
+}
+
+private fun lonToMx(lon: Double) = MapMath.lonToMx(lon)
+private fun latToMy(lat: Double) = MapMath.latToMy(lat)
+private fun mxToLon(mx: Double) = MapMath.mxToLon(mx)
+private fun myToLat(my: Double) = MapMath.myToLat(my)
+
+private data class MapMarker(
+    val key: String,
+    val lat: Double,
+    val lon: Double,
+    val label: String,
+    val sub: String,
+    val color: Color,
+    val glyph: String
+)
+
+private val WAYPOINT_KINDS = listOf(
+    "water" to "💧", "cache" to "📦", "shelter" to "⛺", "medical" to "⚕️", "fuel" to "⛽",
+    "food" to "🥫", "hazard" to "⚠️", "checkpoint" to "🚩", "other" to "📍"
+)
+private val MEETING_KIND_GLYPH = mapOf(
+    "home" to "🏠", "neighborhood" to "🏘️", "town" to "🏙️", "out-of-area" to "🧭", "evacuation-destination" to "🏁"
+)
+
+@SuppressLint("MissingPermission")
+@Composable
+fun OfflineMapScreen(
+    planSettings: ReadyPlanSettings,
+    meetingPoints: List<ReadyMeetingPoint>,
+    waypoints: List<ReadyWaypoint>,
+    hubMaps: List<FieldsteadRepository.HubMap>,
+    localMaps: List<FieldsteadRepository.HubMap>,
+    onImportLocalMap: (uri: Uri, displayName: String?, onAdded: (FieldsteadRepository.HubMap) -> Unit) -> Unit,
+    onDeleteLocalMap: (id: Long) -> Unit,
+    isOnline: Boolean,
+    onBack: () -> Unit,
+    onRefreshHubMaps: () -> Unit,
+    loadTile: suspend (source: String, z: Int, x: Int, y: Int) -> ByteArray?,
+    onDownloadArea: (source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int, Int) -> Unit) -> Unit,
+    onOpenPdfMap: suspend (FieldsteadRepository.HubMap) -> Result<File>,
+    onAddWaypoint: (name: String, kind: String, lat: Double, lon: Double) -> Unit,
+    onAddMeetingPoint: (name: String, kind: String, lat: Double, lon: Double) -> Unit,
+    onSetHome: (lat: Double, lon: Double) -> Unit,
+    onToast: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { onRefreshHubMaps() }
+
+    val rasterMaps = hubMaps.filter { it.isRaster }
+    val pdfMaps = hubMaps.filter { it.isPdf }
+    val vectorMaps = hubMaps.filter { !it.isRaster && !it.isPdf }
+    // Tile maps: the Hub's raster maps, then map files kept on this phone.
+    val tileMaps = rasterMaps + localMaps
+    var source by rememberSaveable { mutableStateOf(tileMaps.firstOrNull()?.sourceKey ?: "osm") }
+    val activeHub = tileMaps.firstOrNull { it.sourceKey == source }
+    // A GeoPDF shown in the map itself, with places and GPS on it ("pdf<id>").
+    val activePdf = pdfMaps.firstOrNull { "pdf${it.id}" == source && it.georef != null }
+    val pdfMode = activePdf != null
+    val minZ = activeHub?.minZoom ?: 0
+    val maxZ = activeHub?.maxZoom ?: 19
+    val home = if (planSettings.homeLat != null && planSettings.homeLon != null) planSettings.homeLat to planSettings.homeLon else null
+    val start = home ?: activeHub?.let { m -> if (m.centerLat != null && m.centerLon != null) m.centerLat to m.centerLon else null } ?: (45.0 to -40.0)
+    var mx by rememberSaveable { mutableDoubleStateOf(lonToMx(start.second)) }
+    var my by rememberSaveable { mutableDoubleStateOf(latToMy(start.first)) }
+    var zoom by rememberSaveable { mutableFloatStateOf(if (home != null) 13f else (activeHub?.centerZoom?.toFloat() ?: 3f)) }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    var confirmRemove by remember { mutableStateOf<FieldsteadRepository.HubMap?>(null) }
+    val pickMapFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val display = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()
+            onImportLocalMap(uri, display) { m ->
+                source = m.sourceKey
+                if (m.centerLat != null && m.centerLon != null) {
+                    mx = lonToMx(m.centerLon); my = latToMy(m.centerLat); zoom = (m.centerZoom ?: (m.minZoom + 2)).toFloat()
+                }
+            }
+        }
+    }
+
+
+    // Tiles decoded in memory; the phone's disk cache (repository) keeps them offline.
+    val tiles = remember { mutableStateMapOf<String, ImageBitmap>() }
+    val missing = remember { HashSet<String>() }
+    // Downloads in flight, by tile key. They run in the screen's scope, so a pan or zoom never cancels them by
+    // accident; only tiles that have left the view are cancelled on purpose.
+    val jobs = remember { HashMap<String, Job>() }
+    val loadLimit = remember { Semaphore(6) }
+    LaunchedEffect(source) {
+        jobs.values.forEach { it.cancel() }
+        jobs.clear(); tiles.clear(); missing.clear()
+    }
+    // Tiles that could not be fetched while offline get another try once a connection is back.
+    LaunchedEffect(isOnline) { if (isOnline) missing.clear() }
+
+    // ---- GPS ----
+    var gps by remember { mutableStateOf<Location?>(null) }
+    var hasLocationPermission by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+    }
+    var centerOnFix by remember { mutableStateOf(false) }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        hasLocationPermission = r.values.any { it }
+        if (hasLocationPermission) centerOnFix = true
+    }
+    DisposableEffect(hasLocationPermission) {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val listener = LocationListener { loc ->
+            gps = loc
+            if (centerOnFix) { mx = lonToMx(loc.longitude); my = latToMy(loc.latitude); if (zoom < 14f) zoom = 15f; centerOnFix = false }
+        }
+        if (hasLocationPermission && lm != null) {
+            runCatching {
+                lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }.maxByOrNull { it.time }?.let { gps = it }
+                lm.getProviders(true).filter { it == LocationManager.GPS_PROVIDER || it == LocationManager.NETWORK_PROVIDER }.forEach {
+                    lm.requestLocationUpdates(it, 5000L, 5f, listener, Looper.getMainLooper())
+                }
+            }
+        }
+        onDispose { runCatching { lm?.removeUpdates(listener) } }
+    }
+
+    val markers = remember(meetingPoints, waypoints, home) {
+        buildList {
+            home?.let { add(MapMarker("home", it.first, it.second, "Home", "Home location", Color(0xFF2563EB), "🏠")) }
+            meetingPoints.forEach { mp ->
+                if (mp.lat != null && mp.lon != null) add(MapMarker("mp${mp.id}", mp.lat, mp.lon, mp.name, "Meeting point · ${mp.kind}", Color(0xFFD97706), MEETING_KIND_GLYPH[mp.kind] ?: "🚩"))
+            }
+            waypoints.forEach { w ->
+                if (w.lat != null && w.lng != null) add(MapMarker("wp${w.id}", w.lat, w.lng, w.name, "Waypoint · ${w.kind}", Color(0xFF059669), WAYPOINT_KINDS.toMap()[w.kind] ?: "📍"))
+            }
+        }
+    }
+    var selected by remember { mutableStateOf<MapMarker?>(null) }
+    var pressed by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var adding by remember { mutableStateOf<String?>(null) } // "waypoint" | "meeting"
+    var confirmDownload by remember { mutableStateOf<List<Triple<Int, Int, Int>>?>(null) }
+    var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var pdfFile by remember { mutableStateOf<Pair<String, File>?>(null) }
+
+    val tileZ = floor(zoom).toInt().coerceIn(minZ, maxZ)
+    val scale = 2.0.pow((zoom - tileZ).toDouble()).toFloat()
+    val worldTiles = 1 shl tileZ
+
+    fun visibleTiles(z: Int, sc: Float) = MapMath.visibleTiles(mx, my, z, sc, size.width, size.height)
+
+    val visible = if (pdfMode) emptyList() else visibleTiles(tileZ, scale)
+    val visibleKeys = visible.map { (z, x, y) -> "$source/$z/$x/$y" }
+    LaunchedEffect(visibleKeys, isOnline) {
+        // Wait for the view to settle, so a pinch or fling does not start downloads for every zoom it passes.
+        delay(120)
+        val wanted = visibleKeys.toSet()
+        jobs.keys.filter { it !in wanted }.forEach { k -> jobs.remove(k)?.cancel() }
+        visible.forEachIndexed { i, (z, x, y) ->
+            val key = visibleKeys[i]
+            if (key in tiles || key in missing || key in jobs) return@forEachIndexed
+            val src = source
+            jobs[key] = scope.launch {
+                try {
+                    val bytes = loadLimit.withPermit {
+                        try { loadTile(src, z, x, y) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+                    }
+                    val bmp = bytes?.let { b -> runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() }
+                    if (bmp != null) tiles[key] = bmp else missing.add(key)
+                } finally {
+                    if (jobs[key] == coroutineContext[Job]) jobs.remove(key)
+                }
+            }
+        }
+        // Keep memory bounded: drop tiles far from the view (lower zooms stay longest, they fill gaps while loading).
+        if (tiles.size > 220) {
+            tiles.keys.filter { it !in wanted }.sortedByDescending { it.split('/').getOrNull(1)?.toIntOrNull() ?: 0 }
+                .take(tiles.size - 150).forEach { tiles.remove(it) }
+        }
+    }
+    DisposableEffect(Unit) { onDispose { jobs.values.forEach { it.cancel() }; jobs.clear() } }
+
+    // ---- GeoPDF shown in the map: page 1 rendered once, then panned and zoomed; places drawn from its georeference ----
+    var pdfBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var pdfPageSize by remember { mutableStateOf(0f to 0f) } // points
+    var pdfError by remember { mutableStateOf<String?>(null) }
+    var pdfScale by remember { mutableFloatStateOf(1f) } // screen px per bitmap px
+    var pdfOffset by remember { mutableStateOf(Offset.Zero) } // screen position of the bitmap's top-left
+    var pdfFitted by remember { mutableStateOf(false) }
+    LaunchedEffect(activePdf?.id) {
+        pdfBitmap = null; pdfError = null; pdfFitted = false
+        val m = activePdf ?: return@LaunchedEffect
+        onOpenPdfMap(m).onSuccess { f ->
+            val r = withContext(Dispatchers.IO) { runCatching { renderPdfPage(f) } }
+            r.onSuccess { (bmp, w, h) -> pdfBitmap = bmp.asImageBitmap(); pdfPageSize = w to h }
+                .onFailure { pdfError = it.message ?: "Could not draw the map PDF" }
+        }.onFailure { pdfError = it.message ?: "Could not open the map PDF" }
+    }
+    // Fit the page to the view once it is drawn, centred on home or your position when they are on the map.
+    LaunchedEffect(pdfBitmap, size) {
+        val b = pdfBitmap ?: return@LaunchedEffect
+        if (pdfFitted || size.width == 0) return@LaunchedEffect
+        pdfScale = size.width.toFloat() / b.width
+        pdfOffset = Offset(0f, (size.height - b.height * pdfScale) / 2f)
+        pdfFitted = true
+    }
+
+    /** Bitmap pixel for a position on the GeoPDF, or null when there is none. */
+    fun pdfBitmapPoint(lat: Double, lon: Double): Offset? {
+        val g = activePdf?.georef ?: return null
+        val b = pdfBitmap ?: return null
+        val (pw, ph) = pdfPageSize
+        val mb = g.mediaBox ?: doubleArrayOf(0.0, 0.0, pw.toDouble(), ph.toDouble())
+        val (x, y) = g.toPdf(lat, lon)
+        val bw = mb[2] - mb[0]
+        val bh = mb[3] - mb[1]
+        if (bw <= 0 || bh <= 0) return null
+        return Offset(((x - mb[0]) / bw * b.width).toFloat(), ((mb[3] - y) / bh * b.height).toFloat())
+    }
+
+    fun pdfToScreen(lat: Double, lon: Double): Offset? = pdfBitmapPoint(lat, lon)?.let { pdfOffset + it * pdfScale }
+
+    fun pdfScreenToLatLon(p: Offset): Pair<Double, Double>? {
+        val g = activePdf?.georef ?: return null
+        val b = pdfBitmap ?: return null
+        val (pw, ph) = pdfPageSize
+        val mb = g.mediaBox ?: doubleArrayOf(0.0, 0.0, pw.toDouble(), ph.toDouble())
+        val bp = (p - pdfOffset) / pdfScale
+        val x = mb[0] + bp.x / b.width * (mb[2] - mb[0])
+        val y = mb[3] - bp.y / b.height * (mb[3] - mb[1])
+        return g.fromPdf(x, y)
+    }
+
+    fun pdfCenterOn(lat: Double, lon: Double) {
+        val bp = pdfBitmapPoint(lat, lon) ?: return
+        pdfOffset = Offset(size.width / 2f, size.height / 2f) - bp * pdfScale
+    }
+
+    fun pdfZoomBy(f: Float, about: Offset = Offset(size.width / 2f, size.height / 2f)) {
+        val b = pdfBitmap ?: return
+        val min = size.width.toFloat() / b.width * 0.5f
+        val newScale = (pdfScale * f).coerceIn(min, 6f)
+        pdfOffset = about - (about - pdfOffset) * (newScale / pdfScale)
+        pdfScale = newScale
+    }
+
+    fun screenToLatLon(p: Offset): Pair<Double, Double> {
+        val w = 256.0 * 2.0.pow(zoom.toDouble())
+        val wx = mx + (p.x - size.width / 2f) / w
+        val wy = my + (p.y - size.height / 2f) / w
+        return myToLat(wy.coerceIn(0.0, 1.0)) to mxToLon(((wx % 1.0) + 1.0) % 1.0)
+    }
+
+    fun latLonToScreen(lat: Double, lon: Double): Offset {
+        val w = 256.0 * 2.0.pow(zoom.toDouble())
+        var dx = lonToMx(lon) - mx
+        if (dx > 0.5) dx -= 1.0
+        if (dx < -0.5) dx += 1.0
+        return Offset((size.width / 2f + dx * w).toFloat(), (size.height / 2f + (latToMy(lat) - my) * w).toFloat())
+    }
+
+    Column(modifier = modifier.fillMaxSize().statusBarsPadding()) {
+        SubPageTopBar("Map", onBack)
+        LazyRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            item { FilterChip(selected = source == "osm", onClick = { source = "osm" }, label = { Text("Street map") }) }
+            items(tileMaps) { m -> FilterChip(selected = source == m.sourceKey, onClick = {
+                source = m.sourceKey
+                // Jump to the map's area unless the view is already on it.
+                val c = MapMath.mxToLon(mx) to MapMath.myToLat(my)
+                val onIt = m.bounds?.let { b -> c.first in b[0]..b[2] && c.second in b[1]..b[3] } ?: (home != null)
+                if (m.centerLat != null && m.centerLon != null && !onIt) { mx = lonToMx(m.centerLon); my = latToMy(m.centerLat); zoom = (m.centerZoom ?: m.minZoom + 2).toFloat() }
+            }, label = { Text(if (m.local) "📱 ${m.name}" else m.name) }) }
+            items(pdfMaps) { m ->
+                FilterChip(selected = source == "pdf${m.id}", onClick = {
+                    if (m.georef != null) {
+                        source = "pdf${m.id}"
+                    } else scope.launch {
+                        // Not georeferenced: nothing can be placed on it, so it opens in the page viewer.
+                        onOpenPdfMap(m).onSuccess { pdfFile = m.name to it }.onFailure { onToast(it.message ?: "Could not open the map") }
+                    }
+                }, label = { Text("📄 ${m.name}") })
+            }
+            item {
+                AssistChip(
+                    onClick = { pickMapFile.launch(arrayOf("*/*")) },
+                    label = { Text("Add map file") },
+                    leadingIcon = { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)) }
+                )
+            }
+        }
+        activeHub?.takeIf { it.local }?.let { m ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "On this phone · ${m.format.uppercase()} · zoom ${m.minZoom}–${m.maxZoom} · works offline",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { confirmRemove = m }) { Text("Remove") }
+            }
+        }
+        if (pdfMode) {
+            val g = gps
+            Text(
+                when {
+                    pdfError != null -> pdfError!!
+                    g != null && activePdf?.georef?.inside(g.latitude, g.longitude) == false -> "GeoPDF · you are outside this map"
+                    else -> "GeoPDF · long-press to add a place, tap a place for details"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (pdfError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
+        }
+        if (vectorMaps.isNotEmpty()) {
+            Text(
+                "${vectorMaps.size} vector map${if (vectorMaps.size == 1) "" else "s"} on the Hub (${vectorMaps.joinToString { it.name }}) can be viewed in the Hub's web app.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
+        }
+
+        // Keep the map filling the view top to bottom: no empty band past the poles.
+        LaunchedEffect(my, zoom, size) {
+            val c = MapMath.clampMy(my, zoom, size.height)
+            if (c != my) my = c
+        }
+        Box(modifier = Modifier.fillMaxSize().clipToBounds().background(Color(0xFFE5E7EB)).onSizeChanged { size = it }) {
+            if (pdfMode) Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(activePdf?.id) {
+                        detectTransformGestures { centroid, pan, zoomChange, _ ->
+                            pdfZoomBy(zoomChange, centroid)
+                            pdfOffset += pan
+                        }
+                    }
+                    .pointerInput(markers, activePdf?.id) {
+                        detectTapGestures(
+                            onTap = { p ->
+                                val g = activePdf?.georef
+                                val hit = markers.filter { g?.inside(it.lat, it.lon) == true }
+                                    .mapNotNull { m -> pdfToScreen(m.lat, m.lon)?.let { m to (it - p).getDistance() } }
+                                    .minByOrNull { it.second }?.takeIf { it.second < 48f }?.first
+                                selected = hit
+                                pressed = null
+                            },
+                            onLongPress = { p -> pdfScreenToLatLon(p)?.let { pressed = it; selected = null } },
+                            onDoubleTap = { p -> pdfZoomBy(2f, p) }
+                        )
+                    }
+            ) {
+                val b = pdfBitmap ?: return@Canvas
+                val dst = IntOffset(pdfOffset.x.toInt(), pdfOffset.y.toInt())
+                drawImage(b, dstOffset = dst, dstSize = IntSize((b.width * pdfScale).toInt(), (b.height * pdfScale).toInt()))
+                val g = activePdf?.georef ?: return@Canvas
+                drawPlaces(markers.filter { g.inside(it.lat, it.lon) }, selected, true) { lat, lon -> pdfToScreen(lat, lon) }
+                gps?.takeIf { g.inside(it.latitude, it.longitude) }?.let { fix -> pdfToScreen(fix.latitude, fix.longitude)?.let { drawGpsDot(it, null) } }
+                pressed?.let { (lat, lon) -> pdfToScreen(lat, lon)?.let { drawPin(it) } }
+            } else Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTransformGestures { centroid, pan, zoomChange, _ ->
+                            val oldZoom = zoom
+                            val newZoom = (oldZoom + log2(zoomChange)).coerceIn(1f, 20f)
+                            val wOld = 256.0 * 2.0.pow(oldZoom.toDouble())
+                            val wNew = 256.0 * 2.0.pow(newZoom.toDouble())
+                            // Keep the point under the fingers fixed while zooming, then pan.
+                            val cxOff = centroid.x - size.width / 2f
+                            val cyOff = centroid.y - size.height / 2f
+                            val ax = mx + cxOff / wOld
+                            val ay = my + cyOff / wOld
+                            mx = ax - cxOff / wNew - pan.x / wNew
+                            my = MapMath.clampMy(ay - cyOff / wNew - pan.y / wNew, newZoom, size.height)
+                            mx = ((mx % 1.0) + 1.0) % 1.0
+                            zoom = newZoom
+                        }
+                    }
+                    .pointerInput(markers) {
+                        detectTapGestures(
+                            onTap = { p ->
+                                val hit = markers.minByOrNull { (latLonToScreen(it.lat, it.lon) - p).getDistance() }
+                                    ?.takeIf { (latLonToScreen(it.lat, it.lon) - p).getDistance() < 48f }
+                                selected = hit
+                                pressed = null
+                            },
+                            onLongPress = { p -> pressed = screenToLatLon(p); selected = null },
+                            onDoubleTap = { p ->
+                                val target = screenToLatLon(p)
+                                mx = lonToMx(target.second); my = latToMy(target.first); zoom = (zoom + 1f).coerceAtMost(20f)
+                            }
+                        )
+                    }
+            ) {
+                val n = worldTiles
+                val cx = mx * n * 256
+                val cy = my * n * 256
+                val ts = 256f * scale
+                for ((z, wx, ty) in visible) {
+                    // x is wrapped into the world; draw it at the copy nearest the view centre.
+                    var tx = wx.toDouble()
+                    val centreTile = cx / 256
+                    while (tx - centreTile > n / 2.0) tx -= n
+                    while (centreTile - tx > n / 2.0) tx += n
+                    val left = ((tx * 256 - cx) * scale + this.size.width / 2).toFloat()
+                    val top = ((ty * 256 - cy) * scale + this.size.height / 2).toFloat()
+                    val img = tiles["$source/$z/$wx/$ty"]
+                    val dst = IntOffset(left.toInt(), top.toInt())
+                    val dstSize = IntSize((left + ts).toInt() - left.toInt(), (top + ts).toInt() - top.toInt())
+                    if (img != null) {
+                        drawImage(img, dstOffset = dst, dstSize = dstSize)
+                    } else {
+                        // Show a lower-zoom tile, magnified, while this one loads (or when it is not cached).
+                        var drawn = false
+                        var pz = z - 1
+                        var d = 1
+                        while (!drawn && pz >= maxOf(0, z - 4)) {
+                            val f = 1 shl d
+                            val parent = tiles["$source/$pz/${wx / f}/${ty / f}"]
+                            if (parent != null) {
+                                val sub = 256 / f
+                                drawImage(
+                                    parent,
+                                    srcOffset = IntOffset((wx % f) * sub, (ty % f) * sub),
+                                    srcSize = IntSize(sub, sub),
+                                    dstOffset = dst,
+                                    dstSize = dstSize
+                                )
+                                drawn = true
+                            }
+                            pz--; d++
+                        }
+                    }
+                }
+                drawPlaces(markers, selected, zoom >= 11f) { lat, lon -> latLonToScreen(lat, lon) }
+                gps?.let { g ->
+                    val accPx = (g.accuracy / (40075016.686 * kotlin.math.cos(g.latitude * PI / 180) / (256.0 * 2.0.pow(zoom.toDouble())))).toFloat()
+                    drawGpsDot(latLonToScreen(g.latitude, g.longitude), accPx)
+                }
+                pressed?.let { (lat, lon) -> drawPin(latLonToScreen(lat, lon)) }
+            }
+
+            if (pdfMode) {
+                if (pdfBitmap == null && pdfError == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
+            } else if (source == "osm") {
+                Text(
+                    "© OpenStreetMap contributors",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF1F2937),
+                    modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(4.dp).background(Color.White.copy(alpha = 0.8f)).padding(horizontal = 4.dp)
+                )
+            } else activeHub?.attribution?.let {
+                // Map files can carry long credits: one line, tap to read them all.
+                var full by remember(source) { mutableStateOf(false) }
+                Text(it.replace(Regex("<[^>]+>"), ""), style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF1F2937),
+                    maxLines = if (full) 8 else 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(4.dp).fillMaxWidth(if (full) 1f else 0.8f)
+                        .background(Color.White.copy(alpha = 0.8f)).clickable { full = !full }.padding(horizontal = 4.dp))
+            }
+            if (!isOnline && (source == "osm" || source.startsWith("hub"))) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(8.dp)
+                ) { Text("Offline — showing saved tiles", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) }
+            }
+            progress?.let { (d, t) ->
+                if (d < t) Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 40.dp)
+                ) { Text("Saving tiles $d / $t", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) }
+            }
+
+            Column(
+                modifier = Modifier.align(Alignment.CenterEnd).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SmallFloatingActionButton(onClick = { if (pdfMode) pdfZoomBy(1.5f) else zoom = (zoom + 1f).coerceAtMost(20f) }) { Icon(Icons.Filled.Add, "Zoom in") }
+                SmallFloatingActionButton(onClick = { if (pdfMode) pdfZoomBy(1 / 1.5f) else zoom = (zoom - 1f).coerceAtLeast(1f) }) { Icon(Icons.Filled.Remove, "Zoom out") }
+                SmallFloatingActionButton(onClick = {
+                    val g = gps
+                    if (!hasLocationPermission) {
+                        permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    } else if (g != null && pdfMode) {
+                        if (activePdf?.georef?.inside(g.latitude, g.longitude) == true) pdfCenterOn(g.latitude, g.longitude)
+                        else onToast("You are outside this map")
+                    } else if (g != null) {
+                        mx = lonToMx(g.longitude); my = latToMy(g.latitude); if (zoom < 14f) zoom = 15f
+                    } else { centerOnFix = true; onToast("Waiting for a GPS fix…") }
+                }) { Icon(Icons.Filled.MyLocation, "My location") }
+                if (home != null) SmallFloatingActionButton(onClick = {
+                    if (pdfMode) {
+                        if (activePdf?.georef?.inside(home.first, home.second) == true) pdfCenterOn(home.first, home.second)
+                        else onToast("Home is outside this map")
+                    } else { mx = lonToMx(home.second); my = latToMy(home.first); if (zoom < 12f) zoom = 13f }
+                }) {
+                    Icon(Icons.Filled.Home, "Home")
+                }
+                // Map files on the phone and PDFs are already offline: nothing to save.
+                if (!pdfMode && !source.startsWith("local")) SmallFloatingActionButton(onClick = {
+                    if (!isOnline) { onToast("Connect to the internet or your Hub to save map tiles"); return@SmallFloatingActionButton }
+                    val top = minOf(maxZ, tileZ + if (source == "osm") 2 else 4)
+                    val list = (tileZ..top).flatMap { z ->
+                        visibleTiles(z, 2.0.pow((zoom - z).toDouble()).toFloat())
+                    }.distinct()
+                    confirmDownload = list
+                }) { Icon(Icons.Filled.Download, "Save this area offline") }
+            }
+
+            val info = selected?.let { Triple(it.label, it.sub, it.lat to it.lon) }
+                ?: pressed?.let { Triple("Dropped pin", "Long-press anywhere to drop a pin", it) }
+            info?.let { (title, sub, ll) ->
+                Surface(
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleMedium)
+                        Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(String.format(Locale.US, "%.6f, %.6f", ll.first, ll.second), style = MaterialTheme.typography.bodyMedium)
+                        runCatching { ReadyCalc.toMgrs(ll.first, ll.second) }.getOrNull()?.let { Text("MGRS $it", style = MaterialTheme.typography.bodyMedium) }
+                        if (home != null && selected?.key != "home") {
+                            val (km, brg) = ReadyCalc.distanceBearing(home.first, home.second, ll.first, ll.second)
+                            val mag = planSettings.magneticDeclination?.let { d -> String.format(Locale.US, " · %.0f° magnetic", ReadyCalc.magneticFromTrue(brg, d)) } ?: ""
+                            Text(String.format(Locale.US, "%.2f km from home · bearing %.0f° true", km, brg) + mag, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (pressed != null && selected == null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = { adding = "waypoint" }) { Text("Waypoint") }
+                                OutlinedButton(onClick = { adding = "meeting" }) { Text("Meeting pt") }
+                                OutlinedButton(onClick = { onSetHome(ll.first, ll.second); pressed = null }) { Text("Set home") }
+                            }
+                        }
+                        TextButton(onClick = { selected = null; pressed = null }) { Text("Close") }
+                    }
+                }
+            }
+        }
+    }
+
+    adding?.let { what ->
+        val at = pressed
+        if (at != null) {
+            var name by remember(what) { mutableStateOf("") }
+            val kinds = if (what == "waypoint") WAYPOINT_KINDS.map { it.first } else com.example.data.model.ReadyChoices.current.values("meeting_point_kind")
+            var kind by remember(what) { mutableStateOf(if (what == "waypoint") "other" else kinds.firstOrNull { it == "neighborhood" } ?: kinds.first()) }
+            AlertDialog(
+                onDismissRequest = { adding = null },
+                title = { Text(if (what == "waypoint") "New waypoint" else "New meeting point") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") }, modifier = Modifier.fillMaxWidth())
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(kinds) { k ->
+                                val glyph = if (what == "waypoint") WAYPOINT_KINDS.toMap()[k] else MEETING_KIND_GLYPH[k]
+                                FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text("${glyph ?: ""} $k".trim()) })
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(enabled = name.isNotBlank(), onClick = {
+                        if (what == "waypoint") onAddWaypoint(name, kind, at.first, at.second) else onAddMeetingPoint(name, kind, at.first, at.second)
+                        adding = null
+                        pressed = null
+                    }) { Text("Add") }
+                },
+                dismissButton = { TextButton(onClick = { adding = null }) { Text("Cancel") } }
+            )
+        } else adding = null
+    }
+
+    confirmDownload?.let { list ->
+        val cap = if (source == "osm") 400 else 4000
+        AlertDialog(
+            onDismissRequest = { confirmDownload = null },
+            title = { Text("Save this area offline") },
+            text = {
+                Text(
+                    if (list.size > cap) "This view needs ${list.size} tiles, more than the $cap allowed at once${if (source == "osm") " (OpenStreetMap does not allow bulk downloads)" else ""}. Zoom in further and try again."
+                    else "Save ${list.size} tiles (this zoom and ${if (source == "osm") "2" else "up to 4"} closer levels) so this area shows without a connection."
+                )
+            },
+            confirmButton = {
+                if (list.size <= cap) Button(onClick = {
+                    progress = 0 to list.size
+                    onDownloadArea(source, list) { d, t -> progress = d to t }
+                    confirmDownload = null
+                }) { Text("Save") }
+                else TextButton(onClick = { confirmDownload = null }) { Text("OK") }
+            },
+            dismissButton = { if (list.size <= cap) TextButton(onClick = { confirmDownload = null }) { Text("Cancel") } }
+        )
+    }
+
+    confirmRemove?.let { m ->
+        AlertDialog(
+            onDismissRequest = { confirmRemove = null },
+            title = { Text("Remove \"${m.name}\"?") },
+            text = { Text("The map file is deleted from this phone. Your waypoints and meeting points are kept.") },
+            confirmButton = {
+                Button(onClick = {
+                    if (source == m.sourceKey) source = "osm"
+                    onDeleteLocalMap(m.id)
+                    confirmRemove = null
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Cancel") } }
+        )
+    }
+
+    pdfFile?.let { (title, file) ->
+        HubFileViewerDialog(title = title, file = file, initialPage = 1, onDismiss = { pdfFile = null })
+    }
+}
+
+/** Places (home, meeting points, waypoints) as round badges; names shown when `labels` or when selected. */
+private fun DrawScope.drawPlaces(markers: List<MapMarker>, selected: MapMarker?, labels: Boolean, toScreen: (Double, Double) -> Offset?) {
+    val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 30f
+        color = android.graphics.Color.BLACK
+        setShadowLayer(4f, 0f, 0f, android.graphics.Color.WHITE)
+    }
+    val glyphPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 34f
+        textAlign = android.graphics.Paint.Align.CENTER
+    }
+    markers.forEach { m ->
+        val p = toScreen(m.lat, m.lon) ?: return@forEach
+        if (p.x < -50 || p.y < -50 || p.x > size.width + 50 || p.y > size.height + 50) return@forEach
+        drawCircle(Color.White, radius = 24f, center = p)
+        drawCircle(m.color, radius = 24f, center = p, style = Stroke(width = 5f))
+        drawContext.canvas.nativeCanvas.drawText(m.glyph, p.x, p.y + 12f, glyphPaint)
+        if (labels || m == selected) drawContext.canvas.nativeCanvas.drawText(m.label, p.x + 30f, p.y + 10f, labelPaint)
+    }
+}
+
+/** Your GPS position, with its accuracy circle when known (in screen px). */
+private fun DrawScope.drawGpsDot(p: Offset, accuracyPx: Float?) {
+    if (accuracyPx != null && accuracyPx > 12f) drawCircle(Color(0x332563EB), radius = accuracyPx, center = p)
+    drawCircle(Color.White, radius = 14f, center = p)
+    drawCircle(Color(0xFF2563EB), radius = 10f, center = p)
+}
+
+/** A dropped pin. */
+private fun DrawScope.drawPin(p: Offset) {
+    drawCircle(Color(0xFFDC2626), radius = 10f, center = p)
+    drawCircle(Color.White, radius = 10f, center = p, style = Stroke(width = 3f))
+}
+
+/**
+ * Draws page 1 of a PDF on white, at most 3072 px on its long side (enough to read a topo map when zoomed,
+ * small enough for phone memory). Returns the bitmap and the page size in points.
+ */
+private fun renderPdfPage(file: File): Triple<android.graphics.Bitmap, Float, Float> {
+    android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+        android.graphics.pdf.PdfRenderer(fd).use { r ->
+            require(r.pageCount > 0) { "The map PDF has no pages" }
+            r.openPage(0).use { page ->
+                val w = page.width.toFloat()
+                val h = page.height.toFloat()
+                val k = 3072f / maxOf(w, h)
+                val bmp = android.graphics.Bitmap.createBitmap((w * k).toInt().coerceAtLeast(1), (h * k).toInt().coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(android.graphics.Color.WHITE)
+                page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                return Triple(bmp, w, h)
+            }
+        }
+    }
+}

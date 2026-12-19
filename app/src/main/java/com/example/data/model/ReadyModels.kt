@@ -33,13 +33,16 @@ object ReadyCollections {
     const val POWER_LOADS = "power_loads"
     const val VEHICLES = "vehicles"
     const val WAYPOINTS = "waypoints"
+    const val MANUALS = "manuals"
+    const val EQUIPMENT_DOCS = "equipment_docs"
+    const val CUSTOM_TEMPLATES = "custom_templates"
 
     val ALL_SYNCED = listOf(
         MEMBERS, MEDICATIONS, SCENARIOS, SCENARIO_STEPS, INVENTORY,
         LISTS, LIST_ITEMS, DOCUMENTS, TASKS, CONTACTS, MEETING_POINTS,
         RADIO_CHANNELS, CASH_STASHES, REFERENCE_CARDS, CRISIS_LOG,
         SKILLS, POWER_STATIONS, GENERATORS, POWER_DEVICES, POWER_LOADS,
-        VEHICLES, WAYPOINTS
+        VEHICLES, WAYPOINTS, MANUALS, EQUIPMENT_DOCS, CUSTOM_TEMPLATES
     )
 
     val DEFAULT_INVENTORY_CATEGORIES = listOf(
@@ -200,8 +203,14 @@ data class ReadyInventoryItem(
     val priority: String,
     val notes: String,
     val isDirty: Boolean,
-    val barcode: String = ""
+    val barcode: String = "",
+    val batteryType: String? = null,
+    val purchasedDate: String? = null,
+    val costPerUnit: Double? = null
 ) {
+    /** Value of what is on hand (qty × cost per unit), when a cost is known. */
+    val totalValue: Double? get() = costPerUnit?.let { it * qty }
+
     fun daysUntilExpiration(): Long? = ReadyDateUtil.daysUntilIsoDate(expiryDate)
 
     fun status(): InventoryStatus {
@@ -240,9 +249,14 @@ data class ReadyInventoryItem(
         put("priority", priority.ifBlank { "normal" })
         put("notes", notes)
         if (barcode.isNotBlank()) put("barcode", barcode.trim()) else put("barcode", "")
+        put("battery_type", batteryType?.takeIf { it in ReadyChoices.current.values("battery_type") } ?: JSONObject.NULL)
+        put("purchased_date", purchasedDate?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+        put("cost_per_unit", costPerUnit ?: JSONObject.NULL)
     }
 
     companion object {
+        val BATTERY_TYPES = listOf("AA", "AAA", "C", "D", "9V", "CR123A", "CR2032", "18650", "USB power bank", "Other")
+
         fun fromRecord(rec: ReadyRecordEntity): ReadyInventoryItem {
             val j = runCatching { JSONObject(rec.payloadJson) }.getOrDefault(JSONObject())
             return ReadyInventoryItem(
@@ -259,7 +273,10 @@ data class ReadyInventoryItem(
                 priority = j.str("priority", "normal"),
                 notes = j.str("notes", ""),
                 isDirty = rec.isDirty,
-                barcode = j.str("barcode", "")
+                barcode = j.str("barcode", ""),
+                batteryType = j.strOrNull("battery_type"),
+                purchasedDate = j.strOrNull("purchased_date"),
+                costPerUnit = j.dblOrNull("cost_per_unit")
             )
         }
     }
@@ -354,8 +371,17 @@ data class ReadyScenario(
     val notes: String,
     val active: Boolean,
     val activatedAt: String?,
-    val isDirty: Boolean
+    val isDirty: Boolean,
+    /** Days of stored water to plan for; null = the whole duration (Hub `water_days`). */
+    val waterDays: Int? = null
 ) {
+    /** Same as the Hub: water_days capped at the duration, else the duration. */
+    val effectiveWaterDays: Int get() {
+        val dur = durationDays.coerceAtLeast(1)
+        return waterDays?.takeIf { it > 0 }?.let { minOf(it, dur) } ?: dur
+    }
+    val risk: Int get() = likelihood * impact
+
     companion object {
         fun fromRecord(rec: ReadyRecordEntity): ReadyScenario {
             val j = runCatching { JSONObject(rec.payloadJson) }.getOrDefault(JSONObject())
@@ -373,6 +399,7 @@ data class ReadyScenario(
                 notes = j.str("notes", ""),
                 active = j.boolVal("active", false),
                 activatedAt = j.strOrNull("activated_at"),
+                waterDays = if (j.has("water_days") && !j.isNull("water_days")) j.optInt("water_days").takeIf { it > 0 } else null,
                 isDirty = rec.isDirty
             )
         }
@@ -595,7 +622,10 @@ data class ReadyMeetingPoint(
     val route: String,
     val distanceKm: Double?,
     val notes: String,
-    val isDirty: Boolean
+    val isDirty: Boolean,
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val waypointId: Long? = null
 ) {
     companion object {
         fun fromRecord(rec: ReadyRecordEntity): ReadyMeetingPoint {
@@ -608,7 +638,10 @@ data class ReadyMeetingPoint(
                 route = j.str("route", ""),
                 distanceKm = j.dblOrNull("distance_km"),
                 notes = j.str("notes", ""),
-                isDirty = rec.isDirty
+                isDirty = rec.isDirty,
+                lat = j.dblOrNull("lat"),
+                lon = j.dblOrNull("lon"),
+                waypointId = j.dblOrNull("waypoint_id")?.toLong()
             )
         }
     }
@@ -625,7 +658,9 @@ data class ReadyRadioChannel(
     val service: String,
     val purpose: String,
     val notes: String,
-    val isDirty: Boolean
+    val isDirty: Boolean,
+    val offsetMhz: Double = 0.0,
+    val dtcs: Int? = null
 ) {
     companion object {
         fun fromRecord(rec: ReadyRecordEntity): ReadyRadioChannel {
@@ -641,7 +676,9 @@ data class ReadyRadioChannel(
                 service = j.str("service", "Other"),
                 purpose = j.str("purpose", ""),
                 notes = j.str("notes", ""),
-                isDirty = rec.isDirty
+                isDirty = rec.isDirty,
+                offsetMhz = j.dbl("offset_mhz", 0.0),
+                dtcs = j.dblOrNull("dtcs")?.toInt()
             )
         }
     }
@@ -744,6 +781,21 @@ data class ReadyMedication(
     }
 }
 
+/** Document fields beyond name/category/priority/location/notes, as the Hub stores them. */
+data class DocumentExtras(
+    val why: String = "",
+    val copies: Int = 0,
+    val notNeeded: Set<String> = setOf("in_safe"),
+    val lastReviewed: String? = null
+) {
+    fun putInto(j: JSONObject): JSONObject = j.apply {
+        put("why", why.trim())
+        put("copies", copies.coerceAtLeast(0))
+        put("not_needed", org.json.JSONArray(ReadyDocument.CHECKS.filter { it in notNeeded }))
+        put("last_reviewed", lastReviewed?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+    }
+}
+
 data class ReadyDocument(
     val id: Long,
     val name: String,
@@ -756,9 +808,38 @@ data class ReadyDocument(
     val location: String,
     val notes: String,
     val isDirty: Boolean,
-    val why: String = ""
+    val why: String = "",
+    val copies: Int = 0,
+    /** Checks that don't apply to this document (Hub `not_needed`). Not set on the Hub = only the safe is skipped. */
+    val notNeeded: Set<String> = setOf("in_safe"),
+    val lastReviewed: String? = null
 ) {
+    val extras: DocumentExtras get() = DocumentExtras(why, copies, notNeeded, lastReviewed)
+
+    /** Hub scoring (calc.mjs): weighted share of the applicable checks that are done; null when none apply. */
+    fun score(): Double? {
+        val applicable = applicableChecks
+        if (applicable.isEmpty()) return null
+        val total = applicable.sumOf { CHECK_WEIGHTS.getValue(it) }
+        return applicable.filter { isDone(it) }.sumOf { CHECK_WEIGHTS.getValue(it) } / total
+    }
+    val isComplete: Boolean get() = applicableChecks.isNotEmpty() && applicableChecks.all { isDone(it) }
+
+    /** The checks that count for this document, in display order. */
+    val applicableChecks: List<String> get() = CHECKS.filter { it !in notNeeded }
+    fun isDone(check: String): Boolean = when (check) {
+        "printed" -> printed
+        "in_go_bag" -> inGoBag
+        "digital_backup" -> digitalBackup
+        "in_safe" -> inSafe
+        else -> false
+    }
+
     companion object {
+        val CHECKS = listOf("printed", "in_go_bag", "digital_backup", "in_safe")
+        val CHECK_WEIGHTS = mapOf("printed" to 0.5, "in_safe" to 0.5, "in_go_bag" to 0.25, "digital_backup" to 0.25)
+        val CHECK_LABELS = mapOf("printed" to "Printed", "in_go_bag" to "Go-bag", "digital_backup" to "Digital", "in_safe" to "Safe")
+
         fun fromRecord(rec: ReadyRecordEntity): ReadyDocument {
             val j = runCatching { JSONObject(rec.payloadJson) }.getOrDefault(JSONObject())
             return ReadyDocument(
@@ -773,8 +854,22 @@ data class ReadyDocument(
                 location = j.str("location", ""),
                 notes = j.str("notes", ""),
                 isDirty = rec.isDirty,
-                why = j.str("why", "")
+                why = j.str("why", ""),
+                copies = j.optInt("copies", 0),
+                notNeeded = parseNotNeeded(j),
+                lastReviewed = j.str("last_reviewed", "").ifBlank { null }
             )
+        }
+
+        private fun parseNotNeeded(j: JSONObject): Set<String> {
+            if (!j.has("not_needed") || j.isNull("not_needed")) return setOf("in_safe")
+            val raw = j.opt("not_needed")
+            val arr = when (raw) {
+                is org.json.JSONArray -> raw
+                is String -> runCatching { org.json.JSONArray(raw) }.getOrNull()
+                else -> null
+            } ?: return setOf("in_safe")
+            return (0 until arr.length()).map { arr.optString(it) }.filter { it in CHECKS }.toSet()
         }
     }
 }

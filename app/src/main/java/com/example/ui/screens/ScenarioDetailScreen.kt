@@ -41,6 +41,9 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -79,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.ReadyCrisisLogEntry
 import com.example.data.model.ReadyScenario
+import com.example.data.model.ReadyList
 import com.example.data.model.ReadyScenarioStep
 import com.example.data.model.ReadyScenarioWithSteps
 import com.example.data.model.ScenarioPhase
@@ -100,7 +104,7 @@ fun ScenarioDetailScreen(
     crisisLog: List<ReadyCrisisLogEntry>,
     onBack: () -> Unit,
     onToggleActive: (ReadyScenario) -> Unit,
-    onUpdateScenario: (Long, String, String, String, String, Int, Int, Int, String, String, String) -> Unit,
+    onUpdateScenario: (Long, String, String, String, String, Int, Int, Int, String, String, String, Int?) -> Unit,
     onToggleStep: (ReadyScenarioStep) -> Unit,
     onAddStep: (Long, String, String, String) -> Unit,
     onUpdateStep: (Long, String, String, String, String) -> Unit,
@@ -111,6 +115,12 @@ fun ScenarioDetailScreen(
     onDeleteCrisisLog: (Long) -> Unit,
     members: List<ReadyMember> = emptyList(),
     onCheckIn: (String) -> Unit = {},
+    lists: List<ReadyList> = emptyList(),
+    onLinkList: (Long, Long?) -> Unit = { _, _ -> },
+    onOpenList: (Long) -> Unit = {},
+    waterDaysCovered: Double? = null,
+    onSaveAsTemplate: (Long) -> Unit = {},
+    foodDaysCovered: Double? = null,
     modifier: Modifier = Modifier
 ) {
     if (bundle == null) {
@@ -189,7 +199,7 @@ fun ScenarioDetailScreen(
                         color = if (sc.active) statusColors.critical else MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "${sc.strategy.replace('_', ' ').uppercase()} • ${sc.durationDays} days • Risk ${sc.likelihood}×${sc.impact}",
+                        text = "${sc.strategy.replace('_', ' ').replace('-', ' ').uppercase()} • ${sc.durationDays} days" + (if (sc.effectiveWaterDays < sc.durationDays) " (water ${sc.effectiveWaterDays})" else "") + " • Risk ${sc.likelihood}×${sc.impact}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -264,6 +274,7 @@ fun ScenarioDetailScreen(
                             modifier = Modifier.size(20.dp)
                         )
                     }
+                    TextButton(onClick = { onSaveAsTemplate(sc.id) }) { Text("Save as template") }
                     IconButton(onClick = { showDeleteConfirm = true }) {
                         Icon(Icons.Filled.Delete, "Delete scenario", tint = MaterialTheme.colorScheme.error)
                     }
@@ -309,6 +320,19 @@ fun ScenarioDetailScreen(
                                     )
                                 }
                             }
+                        }
+                        if (waterDaysCovered != null || foodDaysCovered != null) {
+                            item(key = "scenario_supply") {
+                                ScenarioSupplyCard(sc, waterDaysCovered, foodDaysCovered)
+                            }
+                        }
+                        item(key = "scenario_lists") {
+                            ScenarioLinkedListsCard(
+                                scenarioId = sc.id,
+                                lists = lists,
+                                onLink = onLinkList,
+                                onOpen = onOpenList
+                            )
                         }
                         // Do-now-only Readiness Progress Summary Card
                         item(key = "do_now_summary") {
@@ -672,6 +696,7 @@ fun ScenarioDetailScreen(
         var category by remember(sc.id) { mutableStateOf(sc.category) }
         var strategy by remember(sc.id) { mutableStateOf(sc.strategy) }
         var duration by remember(sc.id) { mutableStateOf(sc.durationDays.toString()) }
+        var waterDaysText by remember(sc.id) { mutableStateOf(sc.waterDays?.toString() ?: "") }
         var likelihood by remember(sc.id) { mutableIntStateOf(sc.likelihood.coerceIn(1, 5)) }
         var impact by remember(sc.id) { mutableIntStateOf(sc.impact.coerceIn(1, 5)) }
         var triggers by remember(sc.id) { mutableStateOf(sc.triggers) }
@@ -710,6 +735,15 @@ fun ScenarioDetailScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = waterDaysText,
+                        onValueChange = { waterDaysText = it.filter { c -> c.isDigit() } },
+                        label = { Text("Days of stored water (optional)") },
+                        supportingText = { Text("Leave empty to store water for the whole duration. Set fewer days if you will switch to a sustainable source.") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Text("Likelihood: $likelihood / 5", style = MaterialTheme.typography.labelMedium)
                     Slider(value = likelihood.toFloat(), onValueChange = { likelihood = it.roundToInt() }, valueRange = 1f..5f, steps = 3)
                     Text("Impact: $impact / 5", style = MaterialTheme.typography.labelMedium)
@@ -733,7 +767,8 @@ fun ScenarioDetailScreen(
                             impact,
                             description.trim(),
                             triggers.trim(),
-                            notes.trim()
+                            notes.trim(),
+                            waterDaysText.toIntOrNull()?.takeIf { it > 0 }
                         )
                         showEditScenario = false
                     }
@@ -986,5 +1021,82 @@ private fun formatSince(iso: String): String {
         mins < 60 -> "$mins min ago"
         mins < 48 * 60 -> "${mins / 60} h ago"
         else -> "${mins / 1440} d ago"
+    }
+}
+
+
+@Composable
+private fun ScenarioSupplyCard(sc: ReadyScenario, waterDaysCovered: Double?, foodDaysCovered: Double?) {
+    val colors = LocalFieldsteadStatusColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(modifier = Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            listOfNotNull(
+                waterDaysCovered?.let { Triple("Water for this", it, sc.effectiveWaterDays) },
+                foodDaysCovered?.let { Triple("Food for this", it, sc.durationDays.coerceAtLeast(1)) }
+            ).forEach { (label, have, need) ->
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        String.format(java.util.Locale.US, "%.1f / %d d", have, need),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (have >= need) colors.ready else if (have >= need / 2.0) colors.warning else colors.critical
+                    )
+                    if (label.startsWith("Water") && sc.effectiveWaterDays < sc.durationDays) {
+                        Text("Stored water only · sustainable source after", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScenarioLinkedListsCard(
+    scenarioId: Long,
+    lists: List<ReadyList>,
+    onLink: (Long, Long?) -> Unit,
+    onOpen: (Long) -> Unit
+) {
+    val linked = lists.filter { it.scenarioId == scenarioId }
+    val others = lists.filter { it.scenarioId != scenarioId && !it.kind.equals("shopping", true) }
+    var pickerOpen by remember { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Kits & lists for this", style = MaterialTheme.typography.titleSmall)
+            if (linked.isEmpty()) {
+                Text("No lists linked yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            linked.forEach { l ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { onOpen(l.id) }, modifier = Modifier.weight(1f)) {
+                        Text("${l.icon} ${l.name}", modifier = Modifier.fillMaxWidth())
+                    }
+                    TextButton(onClick = { onLink(l.id, null) }) { Text("Unlink") }
+                }
+            }
+            if (others.isNotEmpty()) {
+                Box {
+                    OutlinedButton(onClick = { pickerOpen = true }) { Text("Link a list…") }
+                    DropdownMenu(expanded = pickerOpen, onDismissRequest = { pickerOpen = false }) {
+                        others.forEach { l ->
+                            DropdownMenuItem(
+                                text = { Text("${l.icon} ${l.name}") },
+                                onClick = { onLink(l.id, scenarioId); pickerOpen = false }
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

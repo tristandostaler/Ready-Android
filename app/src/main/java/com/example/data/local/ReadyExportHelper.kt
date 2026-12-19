@@ -44,7 +44,11 @@ data class EmergencyBinderPayload(
     val powerStations: List<ReadyPowerStation>,
     val generators: List<ReadyGenerator>,
     val vehicles: List<ReadyVehicle>,
-    val waypoints: List<ReadyWaypoint>
+    val waypoints: List<ReadyWaypoint>,
+    val plan: com.example.data.model.ReadyPlanSettings = com.example.data.model.ReadyPlanSettings(),
+    val crisisLog: List<com.example.data.model.ReadyCrisisLogEntry> = emptyList(),
+    val includeWalletCards: Boolean = true,
+    val includeCrisisLog: Boolean = true
 )
 
 object ReadyExportHelper {
@@ -60,7 +64,10 @@ object ReadyExportHelper {
      * Builds a standards-compliant CHIRP CSV string for programming handheld/mobile radios.
      * Escapes formula-triggering leading characters (=, +, -, @, tab, CR) to prevent CSV injection.
      */
-    fun buildChirpCsv(channels: List<ReadyRadioChannel>): String {
+    fun buildChirpCsv(channels: List<ReadyRadioChannel>): String = ReadyChirp.export(channels)
+
+    @Suppress("unused")
+    private fun buildChirpCsvLegacy(channels: List<ReadyRadioChannel>): String {
         val header = listOf(
             "Location", "Name", "Frequency", "Duplex", "Offset",
             "Tone", "rToneFreq", "cToneFreq", "DtcsCode", "DtcsPolarity",
@@ -370,8 +377,109 @@ object ReadyExportHelper {
             )
         }
 
+        if (payload.includeWalletCards) drawWalletCards(writer, payload)
+        if (payload.includeCrisisLog) drawCrisisLogSheet(writer, payload)
+
         writer.finish()
         return pdf
+    }
+
+    private val PET_KINDS = setOf("dog", "cat", "other_pet")
+    private const val CARD_CONTACTS_MAX = 5
+
+    /** Contacts for a member's card: household list first, then the member's own; else ICE first then A–Z. */
+    internal fun cardContacts(member: ReadyMember, contacts: List<ReadyContact>, plan: com.example.data.model.ReadyPlanSettings): List<ReadyContact> {
+        val byId = contacts.associateBy { it.id }
+        val ids = (plan.cardContactsAll + member.cardContacts).distinct().filter { it in byId }
+        if (ids.isNotEmpty()) return ids.take(CARD_CONTACTS_MAX).mapNotNull { byId[it] }
+        return (contacts.filter { it.isIce }.sortedBy { it.name.lowercase() } + contacts.filter { !it.isIce }.sortedBy { it.name.lowercase() })
+            .take(CARD_CONTACTS_MAX)
+    }
+
+    /** The family's primary radio channel (chosen, else one named family/check-in, else the first non-NOAA) and backup. */
+    internal fun familyChannels(channels: List<ReadyRadioChannel>, plan: com.example.data.model.ReadyPlanSettings): Pair<ReadyRadioChannel?, ReadyRadioChannel?> {
+        val chosen = plan.radioPrimaryChannel?.let { id -> channels.firstOrNull { it.id == id } }
+        val primary = chosen
+            ?: channels.firstOrNull { Regex("family|check", RegexOption.IGNORE_CASE).containsMatchIn("${it.purpose} ${it.name}") }
+            ?: channels.firstOrNull { it.service != "NOAA" }
+        val backup = plan.radioBackupChannel?.let { id -> channels.firstOrNull { it.id == id } }?.takeIf { it != primary }
+        return primary to backup
+    }
+
+    internal fun channelLine(c: ReadyRadioChannel): String =
+        String.format(Locale.US, "%.4f MHz", c.mhz) + when {
+            c.toneMode == "DTCS" && c.dtcs != null -> " DCS ${c.dtcs}"
+            c.tone != null -> " tone ${c.tone}"
+            else -> ""
+        }
+
+    private fun drawWalletCards(writer: PdfBinderWriter, payload: EmergencyBinderPayload) {
+        val people = payload.members.filter { it.kind !in PET_KINDS }
+        if (people.isEmpty()) return
+        writer.newPage()
+        writer.drawSectionHeader("Wallet cards")
+        writer.drawMutedLine("Cut along the dashed line, fold in the middle, laminate or keep in a wallet. Credit-card size.")
+        val plan = payload.plan
+        val (primary, backup) = familyChannels(payload.radioChannels, plan)
+        val times = plan.checkins.take(2).joinToString(", ") { c ->
+            if (c.every == "day") String.format(Locale.US, "daily %02d:%02d", c.hour, c.minute) else String.format(Locale.US, "every hour at :%02d", c.minute)
+        }
+        val medsByMember = payload.medications.groupBy { it.memberId }
+        people.forEach { m ->
+            val front = mutableListOf<Pair<String, Int>>() // 0 normal, 1 bold, 2 title, 3 name, 4 subheading
+            front += "EMERGENCY CARD · ${payload.household.householdName}" to 2
+            front += m.name to 3
+            m.birthDate?.takeIf { it.isNotBlank() }?.let { front += "Born $it" to 0 }
+            val med = listOfNotNull(
+                m.bloodType.takeIf { it.isNotBlank() }?.let { "Blood $it" },
+                m.allergies.takeIf { it.isNotBlank() }?.let { "Allergies: $it" },
+                m.medical.takeIf { it.isNotBlank() }
+            ).joinToString(" · ")
+            if (med.isNotBlank()) front += "Medical: $med" to 0
+            val medList = medsByMember[m.id].orEmpty().joinToString(", ") { "${it.name}${if (it.dose.isNotBlank()) " ${it.dose}" else ""}" }
+            if (medList.isNotBlank()) front += "Takes: $medList" to 0
+            front += "If found or hurt, call:" to 4
+            val ice = cardContacts(m, payload.contacts, plan)
+            if (ice.isEmpty()) front += "__________________ : __________" to 0
+            ice.forEach { c ->
+                front += "${if (c.isIce) "★ " else ""}${c.name}${if (c.relation.isNotBlank()) " (${c.relation})" else ""}: ${c.phone.ifBlank { c.altPhone.ifBlank { "__________" } }}" to 1
+            }
+            front += "Emergency: ${plan.emergencyNumber.ifBlank { "__________" }}" to 1
+
+            val back = mutableListOf<Pair<String, Int>>()
+            back += "IF WE GET SEPARATED" to 2
+            payload.meetingPoints.take(3).forEachIndexed { i, p ->
+                back += "${i + 1}. ${p.name}${if (p.address.isNotBlank()) ", ${p.address}" else ""}" to 1
+            }
+            if (payload.meetingPoints.isEmpty()) back += "Meet at: __________________" to 0
+            back += "Radio" to 4
+            back += ((primary?.let { "${it.name} ${channelLine(it)}" } ?: "Channel: ______") + if (times.isNotBlank()) " · $times" else "") to 0
+            backup?.let { back += "Backup: ${it.name} ${channelLine(it)}" to 0 }
+            back += "Plan" to 4
+            back += listOf(plan.pacePrimary, plan.paceAlternate, plan.paceContingency).filter { it.isNotBlank() }.joinToString(" → ") to 0
+            back += "Text, don't call: texts get through when lines are busy." to 5
+            writer.drawWalletCard(front, back)
+        }
+    }
+
+    private fun drawCrisisLogSheet(writer: PdfBinderWriter, payload: EmergencyBinderPayload) {
+        writer.newPage()
+        writer.drawSectionHeader("Crisis log")
+        writer.drawMutedLine("Write down times, decisions, who checked in and where, radio messages, damage and supplies used.")
+        val rows = payload.crisisLog.sortedBy { it.at }.map { r ->
+            listOf(
+                r.at.replace('T', ' ').take(16),
+                r.who,
+                r.text,
+                listOf(r.place, r.channel).filter { it.isNotBlank() }.joinToString(" · ")
+            )
+        }
+        writer.drawTable(
+            headers = listOf("Time", "Who", "What happened", "Where / channel"),
+            widths = listOf(80f, 80f, CONTENT_WIDTH - 80f - 80f - 110f, 110f),
+            rows = rows,
+            blankRows = maxOf(12, 24 - rows.size)
+        )
     }
 
     private class PdfBinderWriter(private val pdf: PdfDocument) {
@@ -522,6 +630,99 @@ object ReadyExportHelper {
             }
             if (current.isNotEmpty()) lines.add(current.toString())
             return lines
+        }
+
+        fun newPage() {
+            if (y > MARGIN_TOP + 1f) startNewPage()
+        }
+
+        private val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(100, 116, 139)
+            style = Paint.Style.STROKE
+            strokeWidth = 0.8f
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(4f, 3f), 0f)
+        }
+        private val foldPaint = Paint().apply {
+            color = Color.rgb(203, 213, 225)
+            strokeWidth = 0.6f
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(2f, 2f), 0f)
+        }
+        private fun cardPaint(style: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = when (style) { 2 -> Color.rgb(185, 28, 28); 4 -> Color.rgb(100, 116, 139); 5 -> Color.rgb(100, 116, 139); else -> Color.rgb(15, 23, 42) }
+            textSize = when (style) { 3 -> 10f; 2 -> 6.4f; else -> 6.4f }
+            typeface = when (style) {
+                1, 2, 3 -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                5 -> Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC)
+                4 -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                else -> Typeface.SANS_SERIF
+            }
+        }
+
+        /** One credit-card (85.6 × 54 mm) card: front and back side by side, to cut out and fold. */
+        fun drawWalletCard(front: List<Pair<String, Int>>, back: List<Pair<String, Int>>) {
+            val w = 85.6f / 25.4f * 72f
+            val h = 54f / 25.4f * 72f
+            ensureSpace(h + 14f)
+            val c = canvas ?: return
+            val x0 = MARGIN_X
+            c.drawRect(x0, y, x0 + 2 * w, y + h, cardBorderPaint)
+            c.drawLine(x0 + w, y, x0 + w, y + h, foldPaint)
+            listOf(front to x0, back to x0 + w).forEach { (lines, fx) ->
+                var ty = y + 11f
+                val maxW = w - 12f
+                for ((text, style) in lines) {
+                    val paint = cardPaint(style)
+                    val wrapped = wrapText(text, paint, maxW)
+                    for (line in wrapped) {
+                        if (ty > y + h - 4f) break
+                        c.drawText(line, fx + 6f, ty, paint)
+                        ty += paint.textSize + 1.8f
+                    }
+                    if (style == 3) ty += 1f
+                }
+            }
+            y += h + 14f
+        }
+
+        private val tableHeadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(15, 23, 42)
+            textSize = 9f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        private val gridPaint = Paint().apply {
+            color = Color.rgb(148, 163, 184)
+            style = Paint.Style.STROKE
+            strokeWidth = 0.6f
+        }
+
+        fun drawTable(headers: List<String>, widths: List<Float>, rows: List<List<String>>, blankRows: Int) {
+            fun header() {
+                ensureSpace(18f)
+                val c = canvas ?: return
+                var x = MARGIN_X
+                headers.forEachIndexed { i, t ->
+                    c.drawRect(x, y, x + widths[i], y + 16f, gridPaint)
+                    c.drawText(t, x + 4f, y + 11.5f, tableHeadPaint)
+                    x += widths[i]
+                }
+                y += 16f
+            }
+            header()
+            val all = rows + List(blankRows) { List(headers.size) { "" } }
+            for (r in all) {
+                val wrapped = r.mapIndexed { i, t -> wrapText(t, bodyPaint, widths[i] - 8f) }
+                val rowH = maxOf(20f, (wrapped.maxOfOrNull { it.size } ?: 1) * 11f + 8f)
+                if (y + rowH > PAGE_HEIGHT - MARGIN_BOTTOM) { startNewPage(); header() }
+                val c = canvas ?: return
+                var x = MARGIN_X
+                wrapped.forEachIndexed { i, lines ->
+                    c.drawRect(x, y, x + widths[i], y + rowH, gridPaint)
+                    lines.forEachIndexed { li, line -> c.drawText(line, x + 4f, y + 12f + li * 11f, bodyPaint) }
+                    x += widths[i]
+                }
+                y += rowH
+            }
+            y += 8f
         }
 
         fun finish() {

@@ -101,6 +101,7 @@ fun ChecklistDetailScreen(
     onResetChecklist: (Long) -> Unit,
     onDeleteChecklist: (Long) -> Unit,
     onMarkInspected: (Long) -> Unit = {},
+    onSaveAsTemplate: (Long) -> Unit = {},
     onDuplicate: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -268,6 +269,16 @@ fun ChecklistDetailScreen(
                                 },
                                 modifier = Modifier.testTag("checklist_duplicate")
                             )
+                            if (!bundle.list.kind.equals("shopping", true)) {
+                                DropdownMenuItem(
+                                    text = { Text("Save as template") },
+                                    leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onSaveAsTemplate(bundle.list.id)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -392,14 +403,45 @@ fun ChecklistDetailScreen(
                             }
                         }
                     } else {
-                        items(displayedItems, key = { it.id }) { item ->
-                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                ReadyListItemRow(
-                                    item = item,
-                                    onToggle = { onToggleItem(item) },
-                                    onEdit = { editingItem = item },
-                                    onDelete = { onDeleteItem(item.id) }
-                                )
+                        // Like the web list page: when items carry categories, show them in groups
+                        // (in order of first appearance, uncategorized last), with a done/total count per group.
+                        val groups = displayedItems.groupBy { it.category.trim() }
+                        val grouped = groups.size > 1 || groups.keys.any { it.isNotEmpty() }
+                        val orderedKeys = groups.keys.sortedBy { if (it.isEmpty()) 1 else 0 }
+                        orderedKeys.forEach { cat ->
+                            val groupItems = groups[cat].orEmpty()
+                            if (grouped) {
+                                item(key = "cat_header_$cat", contentType = "cat_header") {
+                                    val all = bundle.items.filter { it.category.trim() == cat }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 20.dp, end = 20.dp, top = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            cat.ifEmpty { "Other" },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            "${all.count { it.checked }}/${all.size}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            items(groupItems, key = { it.id }) { item ->
+                                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    ReadyListItemRow(
+                                        item = item,
+                                        onToggle = { onToggleItem(item) },
+                                        onEdit = { editingItem = item },
+                                        onDelete = { onDeleteItem(item.id) }
+                                    )
+                                }
                             }
                         }
                     }

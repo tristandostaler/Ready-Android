@@ -71,6 +71,7 @@ import com.example.data.local.ScenarioTemplate
 import com.example.data.model.ReadyListWithItems
 import com.example.data.model.ReadyScenarioWithSteps
 import com.example.ui.components.FieldEmptyState
+import com.example.ui.components.ReadyCard
 import com.example.ui.components.StatusPillBadge
 import com.example.ui.components.readyListKindIcon
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -90,6 +91,8 @@ fun ChecklistsScreen(
     onOpenScenario: (Long) -> Unit,
     onCreateScenario: (String, String, String, Int, String, String) -> Unit,
     onApplyScenarioTemplate: (ScenarioTemplate) -> Unit,
+    kitTemplates: List<KitTemplate> = ReadyTemplates.KITS,
+    scenarioTemplates: List<ScenarioTemplate> = ReadyTemplates.SCENARIOS,
     initialTab: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -221,7 +224,7 @@ fun ChecklistsScreen(
                             ) {
                                 Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Add Starter Kit from Template (${ReadyTemplates.KITS.size})")
+                                Text("Add Starter Kit from Template (${kitTemplates.size})")
                             }
                         }
 
@@ -259,7 +262,7 @@ fun ChecklistsScreen(
                             ) {
                                 Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Add Scenario from Template (${ReadyTemplates.SCENARIOS.size})")
+                                Text("Add Scenario from Template (${scenarioTemplates.size})")
                             }
                         }
 
@@ -274,7 +277,11 @@ fun ChecklistsScreen(
                                 )
                             }
                         } else {
-                            items(scenarios, key = { it.scenario.id }) { bundle ->
+                            item(key = "risk_matrix") {
+                                ScenarioRiskMatrix(scenarios.map { it.scenario }, onOpenScenario)
+                            }
+                            // Highest risk (likelihood × impact) first, as on the web.
+                            items(scenarios.sortedByDescending { it.scenario.risk }, key = { it.scenario.id }) { bundle ->
                                 ScenarioOverviewCard(
                                     bundle = bundle,
                                     onClick = { onOpenScenario(bundle.scenario.id) }
@@ -296,7 +303,7 @@ fun ChecklistsScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    ReadyTemplates.KITS.forEach { tpl ->
+                    kitTemplates.forEach { tpl ->
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -351,7 +358,7 @@ fun ChecklistsScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    ReadyTemplates.SCENARIOS.forEach { tpl ->
+                    scenarioTemplates.forEach { tpl ->
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -821,4 +828,56 @@ private fun CreateScenarioDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+
+/** Likelihood × impact grid: top-right = plan for this first. Same colour bands as the web (≥15 red, ≥8 yellow). */
+@Composable
+private fun ScenarioRiskMatrix(scenarios: List<com.example.data.model.ReadyScenario>, onOpen: (Long) -> Unit) {
+    val colors = com.example.ui.theme.LocalFieldsteadStatusColors.current
+    ReadyCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Risk matrix", style = MaterialTheme.typography.titleSmall)
+            Text("Top-right = plan for this first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            for (imp in 5 downTo 1) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("$imp", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    for (lik in 1..5) {
+                        val r = lik * imp
+                        val tint = when {
+                            r >= 15 -> colors.critical
+                            r >= 8 -> colors.warning
+                            else -> colors.ready
+                        }.copy(alpha = 0.14f)
+                        val here = scenarios.filter { it.likelihood == lik && it.impact == imp }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .background(tint, RoundedCornerShape(6.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                here.take(3).forEach { sc ->
+                                    Text(
+                                        sc.icon,
+                                        modifier = Modifier.clickable { onOpen(sc.id) },
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                                if (here.size > 3) Text("+${here.size - 3}", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Spacer(Modifier.width(18.dp))
+                for (lik in 1..5) {
+                    Text("$lik", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                }
+            }
+            Text("↑ Impact · Likelihood →", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }

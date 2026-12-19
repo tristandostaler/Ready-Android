@@ -94,14 +94,20 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 enum class FieldCalculatorFilter(val label: String) {
-    ALL("All (9)"),
+    ALL("All (15)"),
     WATER_FOOD("Water & Food"),
+    RATION("Rationing"),
+    RAIN("Rainwater"),
     BLEACH("Purification"),
     BATTERY_SOLAR("Battery & Solar"),
     GENERATOR("Generator"),
     PROPANE("Propane"),
     PACK_WEIGHT("Pack Weight"),
     WEATHER("Weather"),
+    COORDS("Coordinates"),
+    SUN_MOON("Sun & Moon"),
+    ANTENNA("Antenna"),
+    RANGE("Bug-out range"),
     MORSE_NATO("Morse & NATO"),
     UNITS("Units")
 }
@@ -113,7 +119,10 @@ fun OfflineCalculatorsPane(
     powerStations: List<ReadyPowerStation>,
     selectedFilter: FieldCalculatorFilter,
     listState: LazyListState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    planSettings: com.example.data.model.ReadyPlanSettings = com.example.data.model.ReadyPlanSettings(),
+    meetingPoints: List<com.example.data.model.ReadyMeetingPoint> = emptyList(),
+    vehicles: List<com.example.data.model.ReadyVehicle> = emptyList()
 ) {
     val showAll = selectedFilter == FieldCalculatorFilter.ALL
 
@@ -134,6 +143,12 @@ fun OfflineCalculatorsPane(
                         metrics = metrics
                     )
                 }
+            }
+            if (showAll || selectedFilter == FieldCalculatorFilter.RATION) {
+                item(key = "calc_ration") { RationingCalculatorCard(householdSettings, metrics) }
+            }
+            if (showAll || selectedFilter == FieldCalculatorFilter.RAIN) {
+                item(key = "calc_rain") { RainwaterCalculatorCard(householdSettings, metrics) }
             }
             if (showAll || selectedFilter == FieldCalculatorFilter.BLEACH) {
                 item(key = "calc_bleach") {
@@ -168,6 +183,18 @@ fun OfflineCalculatorsPane(
                     WindChillHeatIndexCalculatorCard(isImperial = householdSettings.isImperial)
                 }
             }
+            if (showAll || selectedFilter == FieldCalculatorFilter.COORDS) {
+                item(key = "calc_coords") { CoordinatesCalculatorCard(planSettings, householdSettings.isImperial) }
+            }
+            if (showAll || selectedFilter == FieldCalculatorFilter.SUN_MOON) {
+                item(key = "calc_sun_moon") { SunMoonCalculatorCard(planSettings) }
+            }
+            if (showAll || selectedFilter == FieldCalculatorFilter.ANTENNA) {
+                item(key = "calc_antenna") { AntennaCalculatorCard(householdSettings.isImperial) }
+            }
+            if (showAll || selectedFilter == FieldCalculatorFilter.RANGE) {
+                item(key = "calc_range") { BugOutRangeCalculatorCard(householdSettings.isImperial, planSettings, meetingPoints, vehicles) }
+            }
             if (showAll || selectedFilter == FieldCalculatorFilter.MORSE_NATO) {
                 item(key = "calc_morse_nato") {
                     MorseAndNatoToolCard()
@@ -183,7 +210,7 @@ fun OfflineCalculatorsPane(
 }
 
 @Composable
-private fun CalculatorHeader(
+internal fun CalculatorHeader(
     icon: ImageVector,
     tone: ReadyTone,
     title: String,
@@ -208,7 +235,7 @@ private fun CalculatorHeader(
 }
 
 @Composable
-private fun MetricOutputBox(
+internal fun MetricOutputBox(
     label: String,
     value: String,
     sub: String,

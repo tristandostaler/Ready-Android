@@ -27,6 +27,9 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Radio
@@ -113,6 +116,9 @@ fun HubScreen(
     onOpenSkills: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenFieldTools: () -> Unit,
+    onOpenManuals: () -> Unit = {},
+    onOpenMaps: () -> Unit = {},
+    onOpenCustomizeData: () -> Unit = {},
     onOpenAssistant: () -> Unit,
     onOpenSettingsAi: () -> Unit,
     modifier: Modifier = Modifier
@@ -183,6 +189,9 @@ fun HubScreen(
             if (customizeSettings.isModuleVisible("tools")) {
                 add(MoreNavRow("Field tools & guides", "Offline manuals, cards & calculators", Icons.Filled.Calculate, ReadyTone.GREEN, testTag = "more_tools", onClick = onOpenFieldTools))
             }
+            add(MoreNavRow("Manuals & receipts", "Equipment manuals, receipts & warranties", Icons.Filled.MenuBook, ReadyTone.BLUE, testTag = "more_manuals", onClick = onOpenManuals))
+            add(MoreNavRow("Map", "Home, meeting points, waypoints & offline maps", Icons.Filled.Map, ReadyTone.GREEN, testTag = "more_maps", onClick = onOpenMaps))
+            add(MoreNavRow("Dropdowns, defaults & templates", "Customize the choices the household uses", Icons.Filled.Tune, ReadyTone.NEUTRAL, testTag = "more_customize_data", onClick = onOpenCustomizeData))
             if (customizeSettings.showAssistant) {
                 add(MoreNavRow("Ready Assistant", "Hub DeepSeek or Local AI", Icons.Filled.AutoAwesome, ReadyTone.ACCENT, testTag = "more_assistant", onClick = onOpenAssistant))
             }

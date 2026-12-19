@@ -98,6 +98,9 @@ import com.example.ui.components.ReadyBadge
 import com.example.ui.components.ReadyTone
 import com.example.ui.components.SyncStatusBadge
 import com.example.ui.screens.ActivityHistoryScreen
+import com.example.ui.screens.EquipmentOption
+import com.example.ui.screens.ManualsScreen
+import com.example.ui.screens.CustomizeDataScreen
 import com.example.ui.screens.AssistantScreen
 import com.example.ui.screens.ChecklistDetailScreen
 import com.example.ui.screens.ChecklistsScreen
@@ -148,6 +151,9 @@ const val ROUTE_ACTIVITY_HISTORY = "activity_history"
 const val ROUTE_SKILLS = "skills"
 const val ROUTE_SHOPPING = "shopping"
 const val ROUTE_FIELD_TOOLS = "field_tools"
+const val ROUTE_MANUALS = "manuals"
+const val ROUTE_MAPS = "maps"
+const val ROUTE_CUSTOMIZE_DATA = "customize_data"
 
 private val PrimaryTabRoutes = setOf(
     ROUTE_DASHBOARD,
@@ -183,6 +189,7 @@ fun FieldsteadApp(
     val pendingMutations by viewModel.pendingMutations.collectAsStateWithLifecycle()
     val syncConflicts by viewModel.syncConflicts.collectAsStateWithLifecycle()
     val metrics by viewModel.readyMetrics.collectAsStateWithLifecycle()
+    val customTemplates by viewModel.customTemplates.collectAsStateWithLifecycle()
     val guides by viewModel.guides.collectAsStateWithLifecycle()
     val referenceCards by viewModel.referenceCards.collectAsStateWithLifecycle()
     val inventoryItems by viewModel.inventoryItems.collectAsStateWithLifecycle()
@@ -219,7 +226,7 @@ fun FieldsteadApp(
 
     val binderPayload = remember(
         householdSettings, contacts, meetingPoints, radioChannels, members, medications,
-        scenarios, documents, cashStashes, powerStations, generators, vehicles, waypoints
+        scenarios, documents, cashStashes, powerStations, generators, vehicles, waypoints, planSettings, crisisLog
     ) {
         EmergencyBinderPayload(
             household = householdSettings,
@@ -234,7 +241,9 @@ fun FieldsteadApp(
             powerStations = powerStations,
             generators = generators,
             vehicles = vehicles,
-            waypoints = waypoints
+            waypoints = waypoints,
+            plan = planSettings,
+            crisisLog = crisisLog
         )
     }
 
@@ -327,6 +336,8 @@ fun FieldsteadApp(
             "household" -> navController.navigate(ROUTE_HOUSEHOLD) { launchSingleTop = true }
             "shopping" -> navController.navigate(ROUTE_SHOPPING) { launchSingleTop = true }
             "tools" -> navController.navigate(ROUTE_FIELD_TOOLS) { launchSingleTop = true }
+            "manuals" -> navController.navigate(ROUTE_MANUALS) { launchSingleTop = true }
+            "maps" -> navController.navigate(ROUTE_MAPS) { launchSingleTop = true }
             "settings" -> navController.navigate(ROUTE_SERVER_SETTINGS) { launchSingleTop = true }
             else -> navigateTopLevel(ROUTE_DASHBOARD)
         }
@@ -485,7 +496,9 @@ fun FieldsteadApp(
                                         navController.navigate("scenario_detail/$newId")
                                     }
                                 },
-                                initialTab = 0
+                                initialTab = 0,
+                                kitTemplates = com.example.data.local.ReadyTemplateCatalog.visibleKits(customTemplates),
+                                scenarioTemplates = com.example.data.local.ReadyTemplateCatalog.visibleScenarios(customTemplates)
                             )
                         }
 
@@ -519,6 +532,8 @@ fun FieldsteadApp(
                                         navController.navigate("scenario_detail/$newId")
                                     }
                                 },
+                                kitTemplates = com.example.data.local.ReadyTemplateCatalog.visibleKits(customTemplates),
+                                scenarioTemplates = com.example.data.local.ReadyTemplateCatalog.visibleScenarios(customTemplates),
                                 initialTab = 1
                             )
                         }
@@ -561,6 +576,9 @@ fun FieldsteadApp(
                                 onOpenSkills = { navController.navigate(ROUTE_SKILLS) },
                                 onOpenHistory = { navController.navigate(ROUTE_ACTIVITY_HISTORY) },
                                 onOpenFieldTools = { navController.navigate(ROUTE_FIELD_TOOLS) },
+                                onOpenManuals = { navController.navigate(ROUTE_MANUALS) },
+                                onOpenMaps = { navController.navigate(ROUTE_MAPS) },
+                                onOpenCustomizeData = { navController.navigate(ROUTE_CUSTOMIZE_DATA) },
                                 onOpenAssistant = { openAssistant() },
                                 onOpenSettingsAi = { navController.navigate(ROUTE_SERVER_SETTINGS) }
                             )
@@ -635,6 +653,7 @@ fun FieldsteadApp(
                                 onResetChecklist = viewModel::resetListChecks,
                                 onDeleteChecklist = viewModel::deleteList,
                                 onMarkInspected = viewModel::markListInspected,
+                                onSaveAsTemplate = viewModel::saveListAsTemplate,
                                 onDuplicate = { id ->
                                     viewModel.duplicateList(id) { newId ->
                                         navController.navigate("checklist_detail/$newId")
@@ -670,7 +689,13 @@ fun FieldsteadApp(
                                 members = members,
                                 onCheckIn = { name ->
                                     viewModel.addCrisisLogEntry("checkin", "$name checked in", name, "", "", scenarioId)
-                                }
+                                },
+                                lists = lists.map { it.list },
+                                onLinkList = viewModel::setListScenario,
+                                onOpenList = { id -> navController.navigate("checklist_detail/$id") },
+                                waterDaysCovered = metrics.waterDaysCovered,
+                                onSaveAsTemplate = viewModel::saveScenarioAsTemplate,
+                                foodDaysCovered = metrics.foodDaysCovered
                             )
                         }
 
@@ -760,7 +785,9 @@ fun FieldsteadApp(
                                 onUpdateRadioChannel = viewModel::updateRadioChannel,
                                 onDeleteRadioChannel = viewModel::deleteRadioChannel,
                                 planSettings = planSettings,
-                                onSavePlanSettings = { viewModel.savePlanSettings(it) }
+                                onSavePlanSettings = { viewModel.savePlanSettings(it) },
+                                onSaveRadioChannel = viewModel::saveRadioChannel,
+                                onImportRadioChannels = viewModel::importRadioChannels
                             )
                         }
 
@@ -929,8 +956,92 @@ fun FieldsteadApp(
                             )
                         }
 
+                        composable(ROUTE_MAPS) {
+                            val hubMaps by viewModel.hubMaps.collectAsStateWithLifecycle()
+                            val localMaps by viewModel.localMaps.collectAsStateWithLifecycle()
+                            val online by viewModel.isOnline.collectAsStateWithLifecycle()
+                            com.example.ui.screens.OfflineMapScreen(
+                                planSettings = planSettings,
+                                meetingPoints = meetingPoints,
+                                waypoints = waypoints,
+                                hubMaps = hubMaps,
+                                localMaps = localMaps,
+                                onImportLocalMap = viewModel::importLocalMap,
+                                onDeleteLocalMap = viewModel::deleteLocalMap,
+                                isOnline = online,
+                                onBack = { navController.popBackStack() },
+                                onRefreshHubMaps = viewModel::refreshHubMaps,
+                                loadTile = { src, z, x, y -> viewModel.mapTile(src, z, x, y) },
+                                onDownloadArea = viewModel::downloadMapArea,
+                                onOpenPdfMap = { viewModel.openHubMapPdf(it) },
+                                onAddWaypoint = { name, kind, lat, lon ->
+                                    viewModel.saveWaypoint(existingId = null, name = name, kind = kind, address = "", lat = lat, lng = lon, distanceKm = null, route = "", notes = "")
+                                    viewModel.postToast("Waypoint added")
+                                },
+                                onAddMeetingPoint = viewModel::createMeetingPointAt,
+                                onSetHome = viewModel::setHomeLocation,
+                                onToast = viewModel::postToast
+                            )
+                        }
+
+                        composable(ROUTE_CUSTOMIZE_DATA) {
+                            val choices by viewModel.choices.collectAsStateWithLifecycle()
+                            val online by viewModel.isOnline.collectAsStateWithLifecycle()
+                            CustomizeDataScreen(
+                                choices = choices,
+                                customTemplates = customTemplates,
+                                isOnline = online,
+                                hubConfigured = serverConfig.isConfigured,
+                                onBack = { navController.popBackStack() },
+                                onEditChoices = { g, op, done -> viewModel.editChoices(g, op, done) },
+                                onSetDefault = viewModel::setFieldDefault,
+                                onSetTemplateHidden = viewModel::setTemplateHidden,
+                                onDeleteCustomTemplate = viewModel::deleteCustomTemplate
+                            )
+                        }
+
+                        composable(ROUTE_MANUALS) {
+                            val manuals by viewModel.manuals.collectAsStateWithLifecycle()
+                            val equipmentDocs by viewModel.equipmentDocs.collectAsStateWithLifecycle()
+                            val fileStatus by viewModel.manualFileStatus.collectAsStateWithLifecycle()
+                            val online by viewModel.isOnline.collectAsStateWithLifecycle()
+                            val equipment = remember(inventoryItems, powerStations, generators, powerDevices, vehicles) {
+                                inventoryItems.map { EquipmentOption("inventory", it.id, it.name) } +
+                                    powerStations.map { EquipmentOption("power_stations", it.id, it.name) } +
+                                    generators.map { EquipmentOption("generators", it.id, it.name) } +
+                                    powerDevices.map { EquipmentOption("power_devices", it.id, it.name) } +
+                                    vehicles.map { EquipmentOption("vehicles", it.id, it.name) }
+                            }
+                            ManualsScreen(
+                                manuals = manuals,
+                                docs = equipmentDocs,
+                                equipment = equipment,
+                                isOnline = online,
+                                hubConnected = serverConfig.isConfigured,
+                                currency = householdSettings.currency,
+                                fileStatus = fileStatus,
+                                openManual = { viewModel.openManualFile(it) },
+                                openDoc = { viewModel.openEquipmentDocFile(it) },
+                                searchManuals = { q, id -> viewModel.searchManuals(q, id) },
+                                isCached = viewModel::isHubFileCached,
+                                onUploadManual = viewModel::uploadManual,
+                                onUploadDocFile = viewModel::uploadEquipmentDocFile,
+                                onSaveManual = viewModel::saveManualFields,
+                                onDeleteManual = viewModel::deleteManual,
+                                onSaveDoc = viewModel::saveEquipmentDoc,
+                                onDeleteDoc = viewModel::deleteEquipmentDoc,
+                                onReindexManual = viewModel::reindexManual,
+                                onRefreshStatus = viewModel::refreshManualStatus,
+                                onToast = viewModel::postToast,
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+
                         composable(ROUTE_FIELD_TOOLS) {
                             FieldToolsScreen(
+                                planSettings = planSettings,
+                                meetingPoints = meetingPoints,
+                                vehicles = vehicles,
                                 guides = guides,
                                 referenceCards = referenceCards,
                                 householdSettings = householdSettings,

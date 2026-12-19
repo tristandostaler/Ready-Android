@@ -53,7 +53,8 @@ object ReadyReadinessCalculator {
         powerDevices: List<ReadyPowerDevice>,
         powerStations: List<ReadyPowerStation>,
         generators: List<ReadyGenerator> = emptyList(),
-        vehicles: List<ReadyVehicle> = emptyList()
+        vehicles: List<ReadyVehicle> = emptyList(),
+        equipmentDocs: List<com.example.data.model.ReadyEquipmentDoc> = emptyList()
     ): ReadyDashboardMetrics {
         val targetDays = settings.targetDays.coerceAtLeast(1)
         val petKinds = setOf("dog", "cat", "other_pet")
@@ -69,7 +70,7 @@ object ReadyReadinessCalculator {
         val waterPerDayL = if (memberNeeds.isEmpty()) settings.waterPerPersonL else memberNeeds.sumOf { it.waterL }
         val waterNeedL = waterPerDayL * targetDays
         val waterHaveL = inventory
-            .filter { it.category.equals("Water", ignoreCase = true) }
+            .filter { com.example.data.model.ReadyChoices.current.countsAs(it.category) == "water" }
             .sumOf { item ->
                 when {
                     item.volumeL != null && item.volumeL > 0.0 -> item.qty * item.volumeL
@@ -84,7 +85,7 @@ object ReadyReadinessCalculator {
         // Food calculation (customizable kcal/person/day + 350 kcal/pet/day)
         val foodPerDayKcal = if (memberNeeds.isEmpty()) settings.kcalPerPerson.toDouble() else memberNeeds.sumOf { it.kcal.toDouble() }
         val foodHaveKcal = inventory
-            .filter { it.category.equals("Food", ignoreCase = true) }
+            .filter { com.example.data.model.ReadyChoices.current.countsAs(it.category) == "food" }
             .sumOf { item ->
                 val kcal = item.caloriesPerUnit ?: 400.0
                 item.qty * kcal
@@ -108,11 +109,12 @@ object ReadyReadinessCalculator {
         val kitsScore: Double? = if (totalKitItems == 0) 0.0 else checkedKitItems.toDouble() / totalKitItems.toDouble()
 
         // Documents
-        val docsScore: Double? = if (documents.isEmpty()) 0.0 else {
-            documents.map { d ->
-                val checks = listOf(d.printed, d.inGoBag, d.digitalBackup, d.inSafe).count { it }
-                min(1.0, checks / 3.0)
-            }.average()
+        // Same as the Hub: each document scores the checks that apply to it (weighted),
+        // and the area is the priority-weighted mean (critical 3, high 2, normal 1, low 0.5).
+        val docPriorityW = mapOf("critical" to 3.0, "high" to 2.0, "normal" to 1.0, "low" to 0.5)
+        val scoredDocs = documents.mapNotNull { d -> d.score()?.let { it to (docPriorityW[d.priority.lowercase()] ?: 1.0) } }
+        val docsScore: Double? = if (documents.isEmpty()) 0.0 else if (scoredDocs.isEmpty()) null else {
+            scoredDocs.sumOf { it.first * it.second } / scoredDocs.sumOf { it.second }
         }
 
         // Comms
@@ -126,15 +128,19 @@ object ReadyReadinessCalculator {
 
         // Power & Batteries
         val batterySupplies = inventory.filter {
-            it.category.contains("Batter", ignoreCase = true) || it.category.contains("Power", ignoreCase = true)
+            com.example.data.model.ReadyChoices.current.countsAs(it.category) == "batteries" ||
+                it.category.contains("Batter", ignoreCase = true) || it.category.contains("Power", ignoreCase = true)
         }
         val powerTotalCount = powerDevices.size + powerStations.size + batterySupplies.size
         val powerReadyCount = powerStations.count { it.chargePct >= 50 } +
             batterySupplies.count { it.status() == InventoryStatus.STOCKED } +
             powerDevices.count { dev ->
-                batterySupplies.any { s ->
-                    s.name.contains(dev.batteryType, ignoreCase = true) && s.qty >= dev.totalCellsNeeded
-                }
+                // Supplies tagged with the battery type (Hub battery_type), or named after it for older items.
+                val onHand = batterySupplies.filter { s ->
+                    s.batteryType?.equals(dev.batteryType, ignoreCase = true)
+                        ?: s.name.contains(dev.batteryType, ignoreCase = true)
+                }.sumOf { it.qty }
+                onHand >= dev.totalCellsNeeded
             }
         val powerScore: Double? = if (powerTotalCount == 0) null else min(1.0, powerReadyCount.toDouble() / powerTotalCount.toDouble())
 
@@ -169,7 +175,7 @@ object ReadyReadinessCalculator {
             ReadyAreaMetric("food", "Food", resolveScore("food", foodScore), resolveDetail("food", "${"%.1f".format(foodDaysCovered)}d / ${targetDays}d"), "supplies_food"),
             ReadyAreaMetric("plans", "Plans", resolveScore("plans", plansScore), resolveDetail("plans", "${scenarios.size} scenarios · $doneScenarioSteps/$totalScenarioSteps do-now"), "scenarios"),
             ReadyAreaMetric("kits", "Go-bags", resolveScore("kits", kitsScore), resolveDetail("kits", "$checkedKitItems/$totalKitItems items packed"), "checklists"),
-            ReadyAreaMetric("documents", "Documents", resolveScore("documents", docsScore), resolveDetail("documents", "${documents.size} tracked"), "documents"),
+            ReadyAreaMetric("documents", "Documents", resolveScore("documents", docsScore), resolveDetail("documents", if (documents.isEmpty()) "Add documents to print" else "${documents.count { it.isComplete }}/${scoredDocs.size} complete"), "documents"),
             ReadyAreaMetric("comms", "Comms plan", resolveScore("comms", commsScore), resolveDetail("comms", "${contacts.size} contacts · ${radioChannels.size} ch"), "comms"),
             ReadyAreaMetric("power", "Batteries", resolveScore("power", powerScore), resolveDetail("power", if (powerTotalCount == 0) "Add devices to track" else "$powerReadyCount/$powerTotalCount ready"), "power"),
             ReadyAreaMetric("cash", "Cash", resolveScore("cash", cashScore), resolveDetail("cash", "${cashHave.roundToInt()} / ${cashTarget.roundToInt()} ${settings.currency}"), "cash"),
@@ -259,6 +265,12 @@ object ReadyReadinessCalculator {
                     }
                 }
             }
+            // Warranty ending within 30 days: per piece of equipment only the latest cover counts (as on the Hub).
+            equipmentDocs.filter { it.warrantyUntil != null }
+                .groupBy { d -> when { d.itemCollection != null && d.itemId != null -> "${d.itemCollection}:${d.itemId}"; d.manualId != null -> "m:${d.manualId}"; else -> "d:${d.id}" } }
+                .values.mapNotNull { g -> g.maxByOrNull { it.warrantyUntil!! } }
+                .filter { (it.warrantyDaysLeft() ?: -1L) in 0L..30L }
+                .forEach { d -> add(ReadyAlertItem("warranty", "yellow", "Warranty ends ${d.warrantyUntil}", d.name, "manuals")) }
             inventory.filter { it.status() == InventoryStatus.LOW_STOCK }.take(6).forEach {
                 add(ReadyAlertItem("low", "yellow", "${it.name} short", "${formatShortQty(it.qty)} / ${formatShortQty(it.targetQty ?: 0.0)} ${it.unit} · ${it.category}", "supplies_low"))
             }

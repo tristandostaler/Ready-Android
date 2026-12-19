@@ -78,6 +78,10 @@ fun InventoryEditorSheet(
     var expiryDate by remember { mutableStateOf(initialItem?.expiryDate) }
     var barcode by remember { mutableStateOf(initialItem?.barcode?.ifBlank { prefilledBarcode } ?: prefilledBarcode) }
     var notes by remember { mutableStateOf(initialItem?.notes ?: "") }
+    var batteryType by remember { mutableStateOf(initialItem?.batteryType) }
+    var purchasedDate by remember { mutableStateOf(initialItem?.purchasedDate) }
+    var costText by remember { mutableStateOf(initialItem?.costPerUnit?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
+    var showPurchasedPicker by remember { mutableStateOf(false) }
     var nameError by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showInlineScanner by remember { mutableStateOf(false) }
@@ -158,6 +162,42 @@ fun InventoryEditorSheet(
                         .weight(1f)
                         .testTag("editor_supply_target_input")
                 )
+            }
+
+            if (com.example.data.model.ReadyChoices.current.countsAs(category) == "batteries" || category.equals("Batteries", true)) {
+                Text("Battery type", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(com.example.data.model.ReadyChoices.current.values("battery_type")) { bt ->
+                        FilterChip(
+                            selected = batteryType == bt,
+                            onClick = { batteryType = if (batteryType == bt) null else bt },
+                            label = { Text(bt) }
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = costText,
+                    onValueChange = { costText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = { Text("Cost / unit") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(onClick = { showPurchasedPicker = true }, modifier = Modifier.weight(1f)) {
+                    Text(purchasedDate?.let { "Bought $it" } ?: "Purchase date")
+                }
+                if (purchasedDate != null) {
+                    IconButton(onClick = { purchasedDate = null }) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Clear purchase date", modifier = Modifier.size(18.dp))
+                    }
+                }
             }
 
             // Optional Ready Nutrition / Volume Specs for Food, Water, Fuel
@@ -395,7 +435,10 @@ fun InventoryEditorSheet(
                                 priority = priority,
                                 notes = notes.trim(),
                                 isDirty = true,
-                                barcode = barcode.trim()
+                                barcode = barcode.trim(),
+                                batteryType = if (com.example.data.model.ReadyChoices.current.countsAs(category) == "batteries" || category.equals("Batteries", true)) batteryType else null,
+                                purchasedDate = purchasedDate,
+                                costPerUnit = costText.toDoubleOrNull()?.takeIf { it >= 0.0 }
                             )
                         )
                     },
@@ -407,6 +450,24 @@ fun InventoryEditorSheet(
                     Text(stringResource(R.string.inventory_save))
                 }
             }
+        }
+    }
+
+    if (showPurchasedPicker) {
+        val purchasedState = rememberDatePickerState(
+            initialSelectedDateMillis = ReadyDateUtil.isoDateToMillis(purchasedDate) ?: System.currentTimeMillis()
+        )
+        DatePickerDialog(
+            onDismissRequest = { showPurchasedPicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    purchasedState.selectedDateMillis?.let { purchasedDate = ReadyDateUtil.millisToIsoDate(it) }
+                    showPurchasedPicker = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { showPurchasedPicker = false }) { Text("Cancel") } }
+        ) {
+            DatePicker(state = purchasedState)
         }
     }
 

@@ -278,6 +278,135 @@ class ReadyApiClient {
         text
     }
 
+    // ---------------- Files and other Hub routes (manuals, receipts, maps, exports) ----------------
+
+    private val fileClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .readTimeout(180, TimeUnit.SECONDS)
+            .writeTimeout(180, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Runs [makeRequest] with the session cookie, signing in again once on a passcode 401. */
+    private suspend fun <T : Any> executeRaw(
+        config: ServerConfig,
+        onNewCookie: suspend (String) -> Unit,
+        makeRequest: (base: String, cookieHeader: String) -> Request,
+        handle: (okhttp3.Response) -> T
+    ): T = withContext(Dispatchers.IO) {
+        val base = validateConfig(config)
+        var activeCookie = config.sessionCookie
+        var retried = false
+        while (true) {
+            val req = makeRequest(base, config.buildCookieHeader(overrideReadySession = activeCookie)).let { r ->
+                val b = r.newBuilder()
+                if (config.customHeaderName.isNotBlank() && config.customHeaderValue.isNotBlank()) {
+                    val n = config.customHeaderName.replace(Regex("[\\r\\n]"), "").trim()
+                    val v = config.customHeaderValue.replace(Regex("[\\r\\n]"), "").trim()
+                    if (n.isNotEmpty() && v.isNotEmpty()) b.header(n, v)
+                }
+                b.build()
+            }
+            val resp = try {
+                fileClient.newCall(req).execute()
+            } catch (e: IOException) {
+                throw ReadyApiException("Offline or server unreachable", isNetworkError = true)
+            }
+            resp.use { r ->
+                extractSessionCookie(r.headers)?.takeIf { it.isNotBlank() }?.let {
+                    activeCookie = it
+                    onNewCookie(it)
+                }
+                if (r.code == 401 && !retried && config.passcode.isNotBlank()) {
+                    retried = true
+                    activeCookie = login(config)
+                    onNewCookie(activeCookie)
+                    return@use null
+                }
+                if (r.code !in 200..299) {
+                    val text = r.body?.string().orEmpty()
+                    val parsed = runCatching { JSONObject(text) }.getOrNull()
+                    val msg = parsed?.optString("error")?.takeIf { it.isNotBlank() } ?: "Server error (HTTP ${r.code})"
+                    throw ReadyApiException(msg, statusCode = r.code, errorCode = parsed?.optString("code"))
+                }
+                handle(r)
+            }?.let { return@withContext it }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("unreachable")
+    }
+
+    /** GET any Hub path and return the body text. */
+    suspend fun getText(config: ServerConfig, onNewCookie: suspend (String) -> Unit, path: String): String =
+        executeRaw(config, onNewCookie, { base, cookie ->
+            Request.Builder().url("$base$path").header("Cookie", cookie).get().build()
+        }) { it.body?.string().orEmpty() }
+
+    /** POST JSON to any Hub path and return the body text. */
+    suspend fun postJson(config: ServerConfig, onNewCookie: suspend (String) -> Unit, path: String, body: JSONObject): String =
+        executeRaw(config, onNewCookie, { base, cookie ->
+            Request.Builder().url("$base$path").header("Cookie", cookie).header("Accept", "application/json")
+                .post(body.toString().toRequestBody(jsonMediaType)).build()
+        }) { it.body?.string().orEmpty() }
+
+    /** Uploads raw file bytes the way the web app does (body = file, `x-file-name` header). */
+    suspend fun uploadFile(
+        config: ServerConfig,
+        onNewCookie: suspend (String) -> Unit,
+        path: String,
+        bytes: ByteArray,
+        mimeType: String,
+        fileName: String
+    ): JSONObject = executeRaw(config, onNewCookie, { base, cookie ->
+        Request.Builder().url("$base$path").header("Cookie", cookie).header("Accept", "application/json")
+            .header("x-file-name", java.net.URLEncoder.encode(fileName, "UTF-8").replace("+", "%20"))
+            .post(bytes.toRequestBody(mimeType.ifBlank { "application/octet-stream" }.toMediaType()))
+            .build()
+    }) { JSONObject(it.body?.string().orEmpty().ifBlank { "{}" }) }
+
+    /** Downloads a Hub file to [dest] (written atomically). Returns the Content-Type. */
+    /** GET raw bytes from the Hub; an empty array for 204 No Content (e.g. a map tile outside the map). */
+    suspend fun getBytes(config: ServerConfig, onNewCookie: suspend (String) -> Unit, path: String): ByteArray =
+        executeRaw(config, onNewCookie, { base, cookie ->
+            Request.Builder().url("$base$path").header("Cookie", cookie).get().build()
+        }) { r -> if (r.code == 204) ByteArray(0) else r.body?.bytes() ?: ByteArray(0) }
+
+    /** Public map tiles (OpenStreetMap) with an identifying User-Agent, as its tile policy asks. */
+    /**
+     * One tile from a public tile server. OpenStreetMap's servers need a User-Agent that names the app and
+     * links to it; without that they answer 200 with an "Access blocked" picture and an x-blocked header,
+     * which must never be shown or cached.
+     */
+    fun getPublicTile(url: String): ByteArray? {
+        val req = Request.Builder().url(url)
+            .header("User-Agent", PUBLIC_TILE_USER_AGENT)
+            .header("Referer", PUBLIC_TILE_REFERER)
+            .get().build()
+        return try {
+            fileClient.newCall(req).execute().use { r ->
+                if (r.isSuccessful && r.header("x-blocked") == null) r.body?.bytes()?.takeIf { it.isNotEmpty() } else null
+            }
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    suspend fun downloadFile(
+        config: ServerConfig,
+        onNewCookie: suspend (String) -> Unit,
+        path: String,
+        dest: java.io.File
+    ): String = executeRaw(config, onNewCookie, { base, cookie ->
+        Request.Builder().url("$base$path").header("Cookie", cookie).get().build()
+    }) { r ->
+        val tmp = java.io.File(dest.parentFile, dest.name + ".part")
+        dest.parentFile?.mkdirs()
+        r.body?.byteStream()?.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            ?: throw ReadyApiException("Empty file from the Hub")
+        if (!tmp.renameTo(dest)) { tmp.copyTo(dest, overwrite = true); tmp.delete() }
+        r.header("Content-Type").orEmpty()
+    }
+
     suspend fun fetchBootstrap(
         config: ServerConfig,
         onNewCookie: suspend (String) -> Unit
@@ -380,3 +509,7 @@ class ReadyApiClient {
         }
     }
 }
+
+/** Identifies the app to public tile servers, as OpenStreetMap's tile usage policy requires. */
+internal const val PUBLIC_TILE_REFERER = "https://github.com/tristandostaler/Ready-Android"
+internal const val PUBLIC_TILE_USER_AGENT = "Ready-Android/7.0 (+$PUBLIC_TILE_REFERER)"

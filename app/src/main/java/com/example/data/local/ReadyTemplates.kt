@@ -1,5 +1,8 @@
 package com.example.data.local
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 data class ScenarioStepTemplate(
     val phase: String, // prepare, trigger, during, after (legacy: before, when)
     val title: String,
@@ -19,7 +22,8 @@ data class ScenarioTemplate(
     val impact: Int = 0,
     val durationDays: Int = 3,
     val strategy: String = "either",
-    val triggers: String = ""
+    val triggers: String = "",
+    val waterDays: Int? = null
 )
 
 data class KitItemTemplate(
@@ -224,4 +228,114 @@ object ReadyTemplates {
             )
         )
     )
+}
+
+
+/** A template as offered in the pickers, with where it came from (for the Customize page). */
+data class TemplateEntry(
+    val type: String, // "list" or "scenario"
+    val key: String,
+    val name: String,
+    val icon: String,
+    val description: String,
+    val builtin: Boolean,
+    val customized: Boolean,
+    val hidden: Boolean,
+    val customId: Long?,
+    val scenario: ScenarioTemplate? = null,
+    val kit: KitTemplate? = null
+) {
+    val countLabel: String get() = scenario?.let { "${it.steps.size} steps" } ?: kit?.let { "${it.items.size} items · ${it.kind}" } ?: ""
+}
+
+/**
+ * Built-in templates combined with the household's `custom_templates`, the same way the Hub does:
+ * a row with base_key and data replaces that built-in, base_key + hidden only hides it,
+ * a row without base_key is a template of its own (key "custom:<id>").
+ */
+object ReadyTemplateCatalog {
+    private val PHASES = listOf("prepare", "trigger", "during", "after")
+
+    fun entries(customs: List<com.example.data.model.ReadyCustomTemplate>, type: String): List<TemplateEntry> {
+        val mine = customs.filter { it.type == type }
+        val out = mutableListOf<TemplateEntry>()
+        if (type == "scenario") {
+            ReadyTemplates.SCENARIOS.forEach { b ->
+                val c = mine.firstOrNull { it.baseKey == b.id }
+                val tpl = c?.data?.let { scenarioFromData(b.id, c.name, c.icon, c.description, it) } ?: b
+                out += TemplateEntry("scenario", b.id, c?.name ?: b.title, c?.icon ?: b.icon, c?.description?.ifBlank { null } ?: b.summary,
+                    builtin = true, customized = c?.data != null, hidden = c?.hidden == true, customId = c?.id, scenario = tpl)
+            }
+        } else {
+            ReadyTemplates.KITS.forEach { b ->
+                val c = mine.firstOrNull { it.baseKey == b.id }
+                val tpl = c?.data?.let { kitFromData(b.id, c.name, c.icon, c.description, it) } ?: b
+                out += TemplateEntry("list", b.id, c?.name ?: b.name, c?.icon ?: b.icon, c?.description?.ifBlank { null } ?: b.description,
+                    builtin = true, customized = c?.data != null, hidden = c?.hidden == true, customId = c?.id, kit = tpl)
+            }
+        }
+        mine.filter { it.baseKey.isNullOrBlank() }.forEach { c ->
+            val key = "custom:${c.id}"
+            val data = c.data ?: JSONObject()
+            out += if (type == "scenario") {
+                TemplateEntry("scenario", key, c.name, c.icon, c.description, builtin = false, customized = false, hidden = c.hidden,
+                    customId = c.id, scenario = scenarioFromData(key, c.name, c.icon, c.description, data))
+            } else {
+                TemplateEntry("list", key, c.name, c.icon, c.description, builtin = false, customized = false, hidden = c.hidden,
+                    customId = c.id, kit = kitFromData(key, c.name, c.icon, c.description, data))
+            }
+        }
+        return out
+    }
+
+    fun visibleScenarios(customs: List<com.example.data.model.ReadyCustomTemplate>): List<ScenarioTemplate> =
+        entries(customs, "scenario").filter { !it.hidden }.mapNotNull { it.scenario }
+
+    fun visibleKits(customs: List<com.example.data.model.ReadyCustomTemplate>): List<KitTemplate> =
+        entries(customs, "list").filter { !it.hidden }.mapNotNull { it.kit }
+
+    fun scenarioFromData(key: String, name: String, icon: String, description: String, d: JSONObject): ScenarioTemplate {
+        val stepsObj = d.optJSONObject("steps") ?: JSONObject()
+        val steps = PHASES.flatMap { ph ->
+            val arr = stepsObj.optJSONArray(ph) ?: JSONArray()
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.opt(i)
+                when (o) {
+                    is JSONObject -> o.optString("text").takeIf { it.isNotBlank() }?.let { ScenarioStepTemplate(ph, it, priority = o.optString("priority", "normal")) }
+                    is String -> o.takeIf { it.isNotBlank() }?.let { ScenarioStepTemplate(ph, it, priority = "normal") }
+                    else -> null
+                }
+            }
+        }
+        val impact = d.optInt("impact", 3).coerceIn(1, 5)
+        return ScenarioTemplate(
+            id = key, title = name, icon = icon.ifBlank { "⚠️" },
+            severity = if (impact >= 4) "high" else if (impact >= 3) "medium" else "low",
+            summary = description, steps = steps,
+            category = d.optString("category", "natural"),
+            likelihood = d.optInt("likelihood", 3).coerceIn(1, 5),
+            impact = impact,
+            durationDays = d.optInt("duration_days", 3).coerceAtLeast(1),
+            strategy = d.optString("strategy", "either"),
+            triggers = if (d.isNull("triggers")) "" else d.optString("triggers", ""),
+            waterDays = if (d.has("water_days") && !d.isNull("water_days")) d.optInt("water_days").takeIf { it > 0 } else null
+        )
+    }
+
+    fun kitFromData(key: String, name: String, icon: String, description: String, d: JSONObject): KitTemplate {
+        val arr = d.optJSONArray("items") ?: JSONArray()
+        val items = (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val n = o.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            KitItemTemplate(
+                text = n,
+                qty = o.optDouble("qty", 1.0).takeIf { !it.isNaN() } ?: 1.0,
+                unit = if (o.isNull("unit")) "" else o.optString("unit", ""),
+                category = if (o.isNull("category")) "" else o.optString("category", ""),
+                priority = o.optString("priority", "normal").ifBlank { "normal" },
+                notes = if (o.isNull("notes")) "" else o.optString("notes", "")
+            )
+        }
+        return KitTemplate(id = key, name = name, kind = d.optString("kind", "kit"), description = description, items = items, icon = icon)
+    }
 }

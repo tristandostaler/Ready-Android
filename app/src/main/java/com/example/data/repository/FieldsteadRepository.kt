@@ -336,6 +336,18 @@ class FieldsteadRepository(
         recordDao.observeCollection(ReadyCollections.POWER_DEVICES)
             .map { rows -> rows.map(ReadyPowerDevice::fromEntity) }
 
+    val manuals: Flow<List<com.example.data.model.ReadyManual>> =
+        recordDao.observeCollection(ReadyCollections.MANUALS)
+            .map { rows -> rows.map(com.example.data.model.ReadyManual::fromRecord).sortedBy { it.name.lowercase() } }
+
+    val equipmentDocs: Flow<List<com.example.data.model.ReadyEquipmentDoc>> =
+        recordDao.observeCollection(ReadyCollections.EQUIPMENT_DOCS)
+            .map { rows -> rows.map(com.example.data.model.ReadyEquipmentDoc::fromRecord).sortedBy { it.name.lowercase() } }
+
+    val customTemplates: Flow<List<com.example.data.model.ReadyCustomTemplate>> =
+        recordDao.observeCollection(ReadyCollections.CUSTOM_TEMPLATES)
+            .map { rows -> rows.map(com.example.data.model.ReadyCustomTemplate::fromRecord) }
+
     val powerStations: Flow<List<ReadyPowerStation>> =
         recordDao.observeCollection(ReadyCollections.POWER_STATIONS)
             .map { rows -> rows.map(ReadyPowerStation::fromEntity) }
@@ -362,8 +374,12 @@ class FieldsteadRepository(
         }
 
     val inventoryCategories: Flow<List<String>> =
-        snapshotDao.observeSnapshot("meta").map { snap ->
-            parseInventoryCategoriesFromMeta(snap?.payloadJson) ?: ReadyCollections.DEFAULT_INVENTORY_CATEGORIES
+        combine(snapshotDao.observeSnapshot("meta"), snapshotDao.observeSnapshot("settings")) { meta, settings ->
+            // The household's own categories (settings.choices) win; then the Hub's schema; then the built-in list.
+            val own = runCatching { JSONObject(settings?.payloadJson ?: "{}") }.getOrNull()
+                ?.let { com.example.data.model.ReadyChoices.fromSettings(it).groups["inventory_category"] }
+                ?.takeIf { it.customized }?.values
+            own ?: parseInventoryCategoriesFromMeta(meta?.payloadJson) ?: ReadyCollections.DEFAULT_INVENTORY_CATEGORIES
         }
 
     private fun parseInventoryCategoriesFromMeta(metaJson: String?): List<String>? {
@@ -481,6 +497,14 @@ class FieldsteadRepository(
     ): Long = withContext(Dispatchers.IO) {
         val localId = allocateOfflineId()
         val stored = JSONObject(fields.toString()).apply { put("id", localId) }
+        // Household defaults for new records (settings.field_defaults) fill fields the form left out.
+        com.example.data.model.ReadyChoices.current.fieldDefaults.forEach { (key, v) ->
+            val dot = key.indexOf('.')
+            if (dot > 0 && key.substring(0, dot) == collection && v != null) {
+                val f = key.substring(dot + 1)
+                if (!stored.has(f) || stored.isNull(f) || stored.optString(f).isBlank()) stored.put(f, v)
+            }
+        }
         val now = System.currentTimeMillis()
         recordDao.upsert(
             ReadyRecordEntity(
@@ -758,6 +782,7 @@ class FieldsteadRepository(
                 .put("likelihood", template.likelihood.coerceIn(1, 5))
                 .put("impact", impact)
                 .put("duration_days", template.durationDays)
+                .apply { template.waterDays?.let { put("water_days", it) } }
                 .put("strategy", com.example.data.model.ReadyEnums.scenarioStrategy(template.strategy))
                 .apply { if (template.triggers.isNotBlank()) put("triggers", template.triggers) }
                 .put("active", false),
@@ -2563,5 +2588,403 @@ class FieldsteadRepository(
         mutationDao.clearAll()
         conflictDao.clearAll()
         snapshotDao.clearAll()
+    }
+
+    // ---------------- Hub files: manuals, receipts & warranties ----------------
+
+    private fun hubFilesDir(): java.io.File =
+        java.io.File(appContext.filesDir, "hub_files").apply { if (!exists()) mkdirs() }
+
+    /** Where a Hub file is kept for offline use (one copy per Hub file id). */
+    fun hubFileCache(kind: String, fileId: Long, ext: String): java.io.File =
+        java.io.File(hubFilesDir(), "${kind}_${fileId}.${ext.trimStart('.').ifBlank { "bin" }}")
+
+    fun cachedHubFile(kind: String, fileId: Long?): java.io.File? {
+        if (fileId == null) return null
+        return hubFilesDir().listFiles()?.firstOrNull { it.name.startsWith("${kind}_${fileId}.") && !it.name.endsWith(".part") }
+    }
+
+    private suspend fun requireHub(): ServerConfig {
+        val cfg = themePreferences.getServerConfigSnapshot()
+        if (!cfg.isConfigured) throw IllegalStateException("Connect to your Ready Hub first (Settings → Server).")
+        if (!_isNetworkOnline.value) throw IllegalStateException("You're offline. Files already saved on this device still open.")
+        return cfg
+    }
+
+    private val saveCookie: suspend (String) -> Unit = { c -> themePreferences.saveSessionCookie(c) }
+
+    /** Stores a row the Hub returned (after an upload) so it shows at once, before the next sync. */
+    private suspend fun storeHubRow(collection: String, row: JSONObject?) {
+        if (row == null) return
+        val id = row.optLong("id", -1L)
+        if (id <= 0L) return
+        recordDao.upsert(ReadyRecordEntity(collection, id, row.toString(), basePayloadJson = row.toString()))
+    }
+
+    private fun extFor(mime: String, fallbackName: String): String = when {
+        mime.contains("pdf") -> "pdf"
+        mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+        mime.contains("png") -> "png"
+        mime.contains("webp") -> "webp"
+        mime.contains("gif") -> "gif"
+        mime.contains("heic") -> "heic"
+        mime.contains("html") -> "html"
+        mime.contains("message/rfc822") -> "eml"
+        mime.contains("text") -> "txt"
+        else -> fallbackName.substringAfterLast('.', "bin").lowercase().take(5)
+    }
+
+    /** Returns the manual's PDF, downloading it from the Hub the first time. */
+    suspend fun openManualFile(manual: com.example.data.model.ReadyManual): Result<java.io.File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val fileId = manual.fileId ?: throw IllegalStateException("This manual has no PDF yet.")
+            cachedHubFile("manual", fileId)?.let { return@runCatching it }
+            val cfg = requireHub()
+            val dest = hubFileCache("manual", fileId, "pdf")
+            apiClient.downloadFile(cfg, saveCookie, "/api/manuals/${manual.id}/file", dest)
+            dest
+        }
+    }
+
+    suspend fun uploadManual(bytes: ByteArray, fileName: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = requireHub()
+            val res = apiClient.uploadFile(cfg, saveCookie, "/api/manuals", bytes, "application/pdf", fileName)
+            val row = res.optJSONObject("manual")
+            storeHubRow(ReadyCollections.MANUALS, row)
+            row?.optLong("file_id", -1L)?.takeIf { it > 0 }?.let { fid ->
+                hubFileCache("manual", fid, "pdf").writeBytes(bytes)
+            }
+            if (res.optBoolean("duplicate", false)) "This PDF is already in your manuals" else "Manual uploaded — the Hub is reading it"
+        }
+    }
+
+    data class ManualHit(val manualId: Long, val manualName: String, val page: Int, val snippet: String)
+
+    suspend fun searchManuals(query: String, manualId: Long? = null): Result<List<ManualHit>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = requireHub()
+            val q = java.net.URLEncoder.encode(query, "UTF-8")
+            val path = "/api/manuals/search?q=$q&limit=40" + (manualId?.let { "&manual_id=$it" } ?: "")
+            val arr = org.json.JSONArray(apiClient.getText(cfg, saveCookie, path))
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.let {
+                    ManualHit(it.optLong("manual_id"), it.optString("manual"), it.optInt("page", 1), it.optString("snippet"))
+                }
+            }
+        }
+    }
+
+    /** Hub reading status of each manual's PDF ("ready", "indexing", "no_text"…), keyed by file id. */
+    suspend fun manualFileStatus(): Result<Map<Long, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = requireHub()
+            val obj = JSONObject(apiClient.getText(cfg, saveCookie, "/api/manuals/files"))
+            val out = mutableMapOf<Long, String>()
+            obj.keys().forEach { k ->
+                val info = obj.optJSONObject(k) ?: return@forEach
+                val status = if (info.optBoolean("missing")) "missing" else info.optString("status")
+                k.toLongOrNull()?.let { out[it] = status }
+            }
+            out
+        }
+    }
+
+    suspend fun reindexManual(manualId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = requireHub()
+            apiClient.postJson(cfg, saveCookie, "/api/manuals/$manualId/reindex", JSONObject())
+            Unit
+        }
+    }
+
+    /** Returns the receipt / warranty file, downloading it the first time. */
+    suspend fun openEquipmentDocFile(doc: com.example.data.model.ReadyEquipmentDoc): Result<java.io.File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val fileId = doc.fileId ?: throw IllegalStateException("No file attached.")
+            cachedHubFile("doc", fileId)?.let { return@runCatching it }
+            val cfg = requireHub()
+            val tmp = hubFileCache("doc", fileId, "bin")
+            val mime = apiClient.downloadFile(cfg, saveCookie, "/api/manuals/docs/${doc.id}/file?download=1", tmp)
+            // ?download=1 hides the real type; sniff it from the first bytes.
+            val head = tmp.inputStream().use { ins -> ByteArray(12).also { ins.read(it) } }
+            val ext = when {
+                head.size >= 4 && head[0] == '%'.code.toByte() && head[1] == 'P'.code.toByte() -> "pdf"
+                head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() -> "jpg"
+                head[0] == 0x89.toByte() && head[1] == 'P'.code.toByte() -> "png"
+                head[0] == 'R'.code.toByte() && head[8] == 'W'.code.toByte() -> "webp"
+                head[0] == 'G'.code.toByte() && head[1] == 'I'.code.toByte() -> "gif"
+                else -> extFor(mime, "file.txt").let { if (it == "bin") "txt" else it }
+            }
+            val dest = hubFileCache("doc", fileId, ext)
+            if (!tmp.renameTo(dest)) { tmp.copyTo(dest, overwrite = true); tmp.delete() }
+            dest
+        }
+    }
+
+    /** Uploads a receipt / warranty file; with [docId] it replaces that record's file, else it creates a record. */
+    suspend fun uploadEquipmentDocFile(
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String,
+        docId: Long? = null,
+        itemCollection: String? = null,
+        itemId: Long? = null,
+        manualId: Long? = null,
+        kind: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = requireHub()
+            val params = buildList {
+                docId?.let { add("doc_id=$it") }
+                if (docId == null) {
+                    itemCollection?.let { add("item_collection=$it") }
+                    itemId?.let { add("item_id=$it") }
+                    manualId?.let { add("manual_id=$it") }
+                    (kind ?: if (fileName.contains("warrant", true)) "Warranty" else "Receipt")
+                        .let { add("kind=" + java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")) }
+                }
+            }.joinToString("&")
+            val res = apiClient.uploadFile(cfg, saveCookie, "/api/manuals/docs?$params", bytes, mimeType, fileName)
+            val row = res.optJSONObject("doc")
+            storeHubRow(ReadyCollections.EQUIPMENT_DOCS, row)
+            row?.optLong("file_id", -1L)?.takeIf { it > 0 }?.let { fid ->
+                hubFilesDir().listFiles()?.filter { it.name.startsWith("doc_${fid}.") }?.forEach { it.delete() }
+                hubFileCache("doc", fid, extFor(mimeType, fileName)).writeBytes(bytes)
+            }
+            Unit
+        }
+    }
+
+    // ---------------- Custom templates ----------------
+
+    /** Saves a list as a template of the household's own (custom_templates, type list). */
+    suspend fun saveListAsTemplate(listId: Long): Long? = withContext(Dispatchers.IO) {
+        val list = recordDao.getByKey(ReadyCollections.LISTS, listId)?.let { runCatching { JSONObject(it.payloadJson) }.getOrNull() } ?: return@withContext null
+        val items = recordDao.getAllForCollection(ReadyCollections.LIST_ITEMS)
+            .filter { !it.isDeleted }
+            .mapNotNull { runCatching { JSONObject(it.payloadJson) }.getOrNull() }
+            .filter { it.optLong("list_id", Long.MIN_VALUE) == listId }
+            .sortedBy { it.optDouble("sort", 0.0) }
+        val arr = org.json.JSONArray()
+        items.forEach { it0 ->
+            arr.put(JSONObject().apply {
+                put("name", it0.optString("name"))
+                put("qty", it0.optDouble("qty", 1.0).takeIf { q -> !q.isNaN() } ?: 1.0)
+                if (!it0.isNull("unit") && it0.optString("unit").isNotBlank()) put("unit", it0.optString("unit"))
+                if (!it0.isNull("category") && it0.optString("category").isNotBlank()) put("category", it0.optString("category"))
+                it0.optString("priority", "normal").takeIf { p -> p.isNotBlank() && p != "normal" }?.let { p -> put("priority", p) }
+                if (!it0.isNull("notes") && it0.optString("notes").isNotBlank()) put("notes", it0.optString("notes"))
+            })
+        }
+        val kind = list.optString("kind", "kit").let { if (it in listOf("kit", "checklist", "packing", "other")) it else "other" }
+        createRecordOfflineFirst(
+            ReadyCollections.CUSTOM_TEMPLATES,
+            JSONObject()
+                .put("type", "list")
+                .put("name", list.optString("name", "Template"))
+                .put("icon", list.optString("icon", "📋").ifBlank { "📋" })
+                .put("description", if (list.isNull("description")) "" else list.optString("description"))
+                .put("hidden", false)
+                .put("data", JSONObject().put("kind", kind).put("items", arr))
+        )
+    }
+
+    /** Saves a scenario and its steps as a template of the household's own (type scenario). */
+    suspend fun saveScenarioAsTemplate(scenarioId: Long): Long? = withContext(Dispatchers.IO) {
+        val sc = recordDao.getByKey(ReadyCollections.SCENARIOS, scenarioId)?.let { runCatching { JSONObject(it.payloadJson) }.getOrNull() } ?: return@withContext null
+        val steps = JSONObject()
+        listOf("prepare", "trigger", "during", "after").forEach { steps.put(it, org.json.JSONArray()) }
+        recordDao.getAllForCollection(ReadyCollections.SCENARIO_STEPS)
+            .filter { !it.isDeleted }
+            .mapNotNull { runCatching { JSONObject(it.payloadJson) }.getOrNull() }
+            .filter { it.optLong("scenario_id", Long.MIN_VALUE) == scenarioId }
+            .sortedBy { it.optDouble("sort", 0.0) }
+            .forEach { st ->
+                val ph = st.optString("phase", "prepare").let { if (it in listOf("prepare", "trigger", "during", "after")) it else "prepare" }
+                steps.getJSONArray(ph).put(JSONObject().put("text", st.optString("text")).put("priority", st.optString("priority", "normal")))
+            }
+        val data = JSONObject()
+        listOf("category", "likelihood", "impact", "duration_days", "water_days", "strategy", "triggers").forEach { k ->
+            if (sc.has(k) && !sc.isNull(k)) data.put(k, sc.get(k))
+        }
+        data.put("steps", steps)
+        createRecordOfflineFirst(
+            ReadyCollections.CUSTOM_TEMPLATES,
+            JSONObject()
+                .put("type", "scenario")
+                .put("name", sc.optString("name", "Template"))
+                .put("icon", sc.optString("icon", "⚠️").ifBlank { "⚠️" })
+                .put("description", if (sc.isNull("description")) "" else sc.optString("description"))
+                .put("hidden", false)
+                .put("data", data)
+        )
+    }
+
+    /** Hides or shows a template: built-in ones get (or reuse) a hiding row, own ones toggle `hidden`. */
+    suspend fun setTemplateHidden(entry: com.example.data.local.TemplateEntry, hidden: Boolean) = withContext(Dispatchers.IO) {
+        val cid = entry.customId
+        if (cid != null) {
+            patchRecordOfflineFirst(ReadyCollections.CUSTOM_TEMPLATES, cid, JSONObject().put("hidden", hidden))
+        } else if (entry.builtin) {
+            createRecordOfflineFirst(
+                ReadyCollections.CUSTOM_TEMPLATES,
+                JSONObject().put("type", entry.type).put("base_key", entry.key).put("name", entry.name)
+                    .put("icon", entry.icon).put("hidden", hidden)
+            )
+        }
+    }
+
+    // ---------------- household choices & defaults ----------------
+
+    /** Edits a choice group on the Hub (add/set/rename/remove/reorder/reset), then syncs so records and settings follow. */
+    suspend fun editChoices(group: String, op: JSONObject): Result<JSONObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = requireHub()
+            val res = runCatching { JSONObject(apiClient.postJson(cfg, saveCookie, "/api/choices/$group", op)) }.getOrDefault(JSONObject())
+            syncNow()
+            res
+        }
+    }
+
+    // ---------------- offline maps ----------------
+
+    data class HubMap(
+        val id: Long,
+        val name: String,
+        val kind: String,
+        val format: String,
+        val minZoom: Int,
+        val maxZoom: Int,
+        val bounds: DoubleArray?,
+        val centerLat: Double?,
+        val centerLon: Double?,
+        val centerZoom: Int?,
+        val attribution: String?,
+        /** True for an MBTiles file kept on the phone rather than on the Hub. */
+        val local: Boolean = false,
+        /** A GeoPDF's georeference, when the Hub found one. */
+        val georef: com.example.data.local.GeoRef? = null
+    ) {
+        /** The tile source key the map screen and tile cache use. */
+        val sourceKey: String get() = if (local) "local$id" else "hub$id"
+        val isRaster: Boolean get() = format in setOf("png", "jpg", "jpeg", "webp")
+        val isPdf: Boolean get() = kind == "pdf" || format == "pdf"
+    }
+
+    private fun parseHubMaps(raw: String?): List<HubMap> = runCatching {
+        val arr = org.json.JSONArray(raw ?: "[]")
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val b = o.optJSONArray("bounds")?.takeIf { it.length() == 4 }?.let { a -> DoubleArray(4) { a.optDouble(it) } }
+            val c = o.optJSONArray("center")
+            HubMap(
+                id = o.optLong("id"),
+                name = o.optString("name", "Map"),
+                kind = o.optString("kind", ""),
+                format = o.optString("format", "").lowercase(),
+                minZoom = o.optInt("minzoom", 0),
+                maxZoom = o.optInt("maxzoom", 18),
+                bounds = b,
+                centerLat = c?.optDouble(1)?.takeIf { !it.isNaN() },
+                centerLon = c?.optDouble(0)?.takeIf { !it.isNaN() },
+                centerZoom = c?.takeIf { it.length() > 2 }?.optInt(2),
+                attribution = o.optString("attribution").takeIf { it.isNotBlank() && it != "null" },
+                georef = com.example.data.local.GeoRef.parse(o.optJSONObject("georef"))
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    private val localMapStore by lazy { com.example.data.local.LocalMapStore(appContext) }
+    private val _localMaps = MutableStateFlow<List<HubMap>>(emptyList())
+
+    /** MBTiles files added on this phone; they need no Hub and no internet. */
+    val localMaps: StateFlow<List<HubMap>> = _localMaps.asStateFlow()
+
+    private fun com.example.data.local.LocalMap.asMap() = HubMap(
+        id = id, name = name, kind = "mbtiles", format = format, minZoom = minZoom, maxZoom = maxZoom, bounds = bounds,
+        centerLat = centerLat, centerLon = centerLon, centerZoom = centerZoom, attribution = attribution, local = true
+    )
+
+    suspend fun refreshLocalMaps() = withContext(Dispatchers.IO) {
+        _localMaps.value = localMapStore.list().map { it.asMap() }
+    }
+
+    suspend fun importLocalMap(uri: android.net.Uri, displayName: String?): Result<HubMap> = withContext(Dispatchers.IO) {
+        runCatching { localMapStore.import(uri, displayName).asMap() }.also { refreshLocalMaps() }
+    }
+
+    suspend fun deleteLocalMap(id: Long) = withContext(Dispatchers.IO) {
+        localMapStore.delete(id)
+        refreshLocalMaps()
+    }
+
+    /** Maps uploaded to the Hub, cached so the list still shows offline. */
+    val hubMaps: Flow<List<HubMap>> = snapshotDao.observeSnapshot("hub_maps").map { parseHubMaps(it?.payloadJson) }
+
+    suspend fun refreshHubMaps(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = requireHub()
+            val raw = apiClient.getText(cfg, saveCookie, "/api/maps")
+            parseHubMaps(raw) // validate before caching
+            snapshotDao.upsert(CachedSnapshotEntity("hub_maps", raw, System.currentTimeMillis()))
+        }
+    }
+
+    private fun mapTileFile(source: String, z: Int, x: Int, y: Int): java.io.File =
+        // "osm-v2": earlier builds could save OpenStreetMap's "Access blocked" tiles under "osm"; never read them.
+        java.io.File(appContext.filesDir, "map_tiles/${if (source == "osm") "osm-v2" else source}/$z/$x/$y.tile")
+
+    /** Drops OpenStreetMap tiles saved by earlier builds, which may be "Access blocked" pictures. */
+    private val staleOsmTilesCleared = java.util.concurrent.atomic.AtomicBoolean(false)
+    private fun clearStaleOsmTiles() {
+        if (staleOsmTilesCleared.compareAndSet(false, true)) {
+            java.io.File(appContext.filesDir, "map_tiles/osm").deleteRecursively()
+        }
+    }
+
+    /**
+     * One map tile: from the phone's cache, else from the Hub ("hub<id>") or OpenStreetMap ("osm") when online,
+     * saved for offline use. Null when there is no tile (outside the map, or offline and not cached).
+     */
+    suspend fun mapTile(source: String, z: Int, x: Int, y: Int, fetch: Boolean = true): ByteArray? = withContext(Dispatchers.IO) {
+        // A map file on the phone: read the tile straight from it, no cache needed.
+        if (source.startsWith("local")) {
+            return@withContext source.removePrefix("local").toLongOrNull()?.let { localMapStore.tile(it, z, x, y) }?.takeIf { it.isNotEmpty() }
+        }
+        clearStaleOsmTiles()
+        val f = mapTileFile(source, z, x, y)
+        if (f.exists()) return@withContext f.readBytes().takeIf { it.isNotEmpty() }
+        if (!fetch || !_isNetworkOnline.value) return@withContext null
+        val bytes: ByteArray? = runCatching {
+            if (source == "osm") apiClient.getPublicTile("https://tile.openstreetmap.org/$z/$x/$y.png")
+            else {
+                val cfg = themePreferences.getServerConfigSnapshot()
+                if (!cfg.isConfigured) null
+                else apiClient.getBytes(cfg, saveCookie, "/api/maps/${source.removePrefix("hub")}/tiles/$z/$x/$y")
+            }
+        }.getOrNull()
+        if (bytes != null) {
+            f.parentFile?.mkdirs()
+            f.writeBytes(bytes) // an empty file remembers "no tile here"
+        }
+        bytes?.takeIf { it.isNotEmpty() }
+    }
+
+    fun mapTileCacheBytes(): Long =
+        java.io.File(appContext.filesDir, "map_tiles").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    fun clearMapTileCache() {
+        java.io.File(appContext.filesDir, "map_tiles").deleteRecursively()
+    }
+
+    suspend fun openHubMapPdf(map: HubMap): Result<java.io.File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val dest = java.io.File(hubFilesDir(), "map_${map.id}.pdf")
+            if (dest.exists() && dest.length() > 0) return@runCatching dest
+            val cfg = requireHub()
+            apiClient.downloadFile(cfg, saveCookie, "/api/maps/${map.id}/file", dest)
+            dest
+        }
     }
 }

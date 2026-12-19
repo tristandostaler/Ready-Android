@@ -64,9 +64,12 @@ data class ReadyPlanSettings(
     val electricPanel: String = "",
     val homeLat: Double? = null,
     val homeLon: Double? = null,
+    val magneticDeclination: Double? = null,
     val radioPrimaryChannel: Long? = null,
     val radioBackupChannel: Long? = null,
-    val checkins: List<ReadyCheckin> = emptyList()
+    val checkins: List<ReadyCheckin> = emptyList(),
+    /** Contact ids printed first on every member's wallet card. */
+    val cardContactsAll: List<Long> = emptyList()
 ) {
     /** The next check-in across the schedule, with its start time. */
     fun nextCheckin(now: Long = System.currentTimeMillis()): Pair<ReadyCheckin, Long>? =
@@ -101,9 +104,14 @@ data class ReadyPlanSettings(
                 electricPanel = s("electric_panel", ""),
                 homeLat = dOrNull("home_lat"),
                 homeLon = dOrNull("home_lon"),
+                magneticDeclination = dOrNull("magnetic_declination"),
                 radioPrimaryChannel = lOrNull("radio_primary_channel"),
                 radioBackupChannel = lOrNull("radio_backup_channel"),
-                checkins = checkins
+                checkins = checkins,
+                cardContactsAll = runCatching {
+                    val arr = j.optJSONArray("card_contacts_all") ?: org.json.JSONArray()
+                    (0 until arr.length()).mapNotNull { arr.optLong(it).takeIf { v -> v > 0 } }
+                }.getOrDefault(emptyList())
             )
         }
 

@@ -125,7 +125,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
-private fun SubPageTopBar(title: String, onBack: () -> Unit) {
+internal fun SubPageTopBar(title: String, onBack: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -1262,7 +1262,10 @@ fun FieldToolsScreen(
     onCreateReferenceCard: (String, String, String) -> Unit,
     onUpdateReferenceCard: (Long, String, String, String) -> Unit,
     onDeleteReferenceCard: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    planSettings: com.example.data.model.ReadyPlanSettings = com.example.data.model.ReadyPlanSettings(),
+    meetingPoints: List<com.example.data.model.ReadyMeetingPoint> = emptyList(),
+    vehicles: List<com.example.data.model.ReadyVehicle> = emptyList()
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Manuals, 1 = Cards, 2 = Calculators, 3 = Sensors
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -1588,7 +1591,10 @@ fun FieldToolsScreen(
                     powerStations = powerStations,
                     selectedFilter = selectedCalcFilter,
                     listState = calculatorsListState,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    planSettings = planSettings,
+                    meetingPoints = meetingPoints,
+                    vehicles = vehicles
                 )
                 else -> OfflineFieldSensorsPane(
                     waypoints = waypoints,
