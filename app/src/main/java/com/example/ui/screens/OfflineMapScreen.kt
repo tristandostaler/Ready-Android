@@ -12,6 +12,8 @@ import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import kotlin.math.roundToInt
+import androidx.compose.material3.RangeSlider
 import androidx.compose.foundation.clickable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -119,6 +121,22 @@ internal object MapMath {
     }
     fun mxToLon(mx: Double) = mx * 360.0 - 180.0
     fun myToLat(my: Double) = atan(kotlin.math.sinh(PI * (1 - 2 * my))) * 180 / PI
+
+    /**
+     * How many tiles at zoom `z` cover a width×height view centred on (mx, my) and shown at `viewZoom`, without
+     * listing them (a high zoom over a wide view can be millions of tiles).
+     */
+    fun tileCount(mx: Double, my: Double, viewZoom: Float, width: Int, height: Int, z: Int): Long {
+        if (width <= 0 || height <= 0) return 0
+        val n = 1L shl z
+        val world = 256.0 * 2.0.pow(viewZoom.toDouble())
+        val hw = width / 2.0 / world
+        val hh = height / 2.0 / world
+        val cols = (floor((mx + hw) * n) - floor((mx - hw) * n) + 1).toLong().coerceAtMost(n)
+        val top = floor((my - hh) * n).toLong().coerceIn(0, n - 1)
+        val bottom = floor((my + hh) * n).toLong().coerceIn(0, n - 1)
+        return cols * (bottom - top + 1)
+    }
 
     /** Tiles (z, x wrapped into 0..2^z-1, y) covering a width×height view centred on (mx, my), drawn at `scale`. */
     fun visibleTiles(mx: Double, my: Double, z: Int, scale: Float, width: Int, height: Int): List<Triple<Int, Int, Int>> {
@@ -280,7 +298,8 @@ fun OfflineMapScreen(
     var selected by remember { mutableStateOf<MapMarker?>(null) }
     var pressed by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var adding by remember { mutableStateOf<String?>(null) } // "waypoint" | "meeting"
-    var confirmDownload by remember { mutableStateOf<List<Triple<Int, Int, Int>>?>(null) }
+    // The view (centre, zoom, size) captured when "Save this area offline" was tapped.
+    var saveArea by remember { mutableStateOf<SaveArea?>(null) }
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var pdfFile by remember { mutableStateOf<Pair<String, File>?>(null) }
 
@@ -650,11 +669,7 @@ fun OfflineMapScreen(
                 // Map files on the phone and PDFs are already offline: nothing to save.
                 if (!pdfMode && !source.startsWith("local")) SmallFloatingActionButton(onClick = {
                     if (!isOnline) { onToast("Connect to the internet or your Hub to save map tiles"); return@SmallFloatingActionButton }
-                    val top = minOf(maxZ, tileZ + if (source == "osm") 2 else 4)
-                    val list = (tileZ..top).flatMap { z ->
-                        visibleTiles(z, 2.0.pow((zoom - z).toDouble()).toFloat())
-                    }.distinct()
-                    confirmDownload = list
+                    saveArea = SaveArea(mx, my, zoom, size.width, size.height, tileZ, minZ, maxZ)
                 }) { Icon(Icons.Filled.Download, "Save this area offline") }
             }
 
@@ -723,26 +738,58 @@ fun OfflineMapScreen(
         } else adding = null
     }
 
-    confirmDownload?.let { list ->
-        val cap = if (source == "osm") 400 else 4000
+    saveArea?.let { area ->
+        val osm = source == "osm"
+        val cap = if (osm) 400 else 4000
+        fun countFor(lo: Int, hi: Int) = (lo..hi).sumOf { z -> MapMath.tileCount(area.mx, area.my, area.zoom, area.width, area.height, z) }
+        // Start at this zoom plus up to 2 (OSM) or 4 (Hub) closer levels, as many as fit under the cap.
+        var range by remember(area) {
+            val lo = area.tileZ
+            var hi = minOf(area.maxZ, lo + if (osm) 2 else 4)
+            while (hi > lo && countFor(lo, hi) > cap) hi--
+            mutableStateOf(lo.toFloat()..hi.toFloat())
+        }
+        val lo = range.start.roundToInt()
+        val hi = range.endInclusive.roundToInt()
+        val count = countFor(lo, hi)
+        val tooMany = count > cap
         AlertDialog(
-            onDismissRequest = { confirmDownload = null },
+            onDismissRequest = { saveArea = null },
             title = { Text("Save this area offline") },
             text = {
-                Text(
-                    if (list.size > cap) "This view needs ${list.size} tiles, more than the $cap allowed at once${if (source == "osm") " (OpenStreetMap does not allow bulk downloads)" else ""}. Zoom in further and try again."
-                    else "Save ${list.size} tiles (this zoom and ${if (source == "osm") "2" else "up to 4"} closer levels) so this area shows without a connection."
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Saves the area on screen. Pick the zoom levels: lower levels cover a big area with little detail, higher levels add detail but many more tiles.", style = MaterialTheme.typography.bodySmall)
+                    Text("Zoom $lo – $hi", style = MaterialTheme.typography.titleMedium)
+                    RangeSlider(
+                        value = range,
+                        onValueChange = { range = it },
+                        valueRange = area.minZ.toFloat()..area.maxZ.toFloat(),
+                        steps = (area.maxZ - area.minZ - 1).coerceAtLeast(0)
+                    )
+                    Text(zoomDetail(lo, hi), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        String.format(Locale.US, "%,d tiles · about %s", count, sizeLabel(count * if (osm) 20_000L else 30_000L)),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (tooMany) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                    )
+                    if (tooMany) Text(
+                        "More than the $cap tiles allowed at once${if (osm) " (OpenStreetMap does not allow bulk downloads)" else ""}. Lower the top zoom, or zoom in on the map to save a smaller area.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             },
             confirmButton = {
-                if (list.size <= cap) Button(onClick = {
+                Button(enabled = !tooMany && count > 0, onClick = {
+                    val list = (lo..hi).flatMap { z ->
+                        MapMath.visibleTiles(area.mx, area.my, z, 2.0.pow((area.zoom - z).toDouble()).toFloat(), area.width, area.height)
+                    }.distinct()
                     progress = 0 to list.size
                     onDownloadArea(source, list) { d, t -> progress = d to t }
-                    confirmDownload = null
+                    saveArea = null
                 }) { Text("Save") }
-                else TextButton(onClick = { confirmDownload = null }) { Text("OK") }
             },
-            dismissButton = { if (list.size <= cap) TextButton(onClick = { confirmDownload = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { saveArea = null }) { Text("Cancel") } }
         )
     }
 
@@ -820,4 +867,30 @@ private fun renderPdfPage(file: File): Triple<android.graphics.Bitmap, Float, Fl
             }
         }
     }
+}
+
+/** The map view at the moment the user asked to save it offline. */
+private data class SaveArea(
+    val mx: Double, val my: Double, val zoom: Float, val width: Int, val height: Int,
+    val tileZ: Int, val minZ: Int, val maxZ: Int
+)
+
+/** What a range of zoom levels shows, in plain words. */
+private fun zoomDetail(lo: Int, hi: Int): String {
+    fun d(z: Int) = when {
+        z <= 5 -> "countries"
+        z <= 8 -> "regions and highways"
+        z <= 11 -> "towns and main roads"
+        z <= 13 -> "all roads and villages"
+        z <= 15 -> "streets, trails and rivers"
+        z <= 17 -> "paths and buildings"
+        else -> "house numbers"
+    }
+    return if (d(lo) == d(hi)) "Shows ${d(hi)}." else "From ${d(lo)} down to ${d(hi)}."
+}
+
+private fun sizeLabel(bytes: Long): String = when {
+    bytes >= 1_000_000_000 -> String.format(Locale.US, "%.1f GB", bytes / 1e9)
+    bytes >= 1_000_000 -> String.format(Locale.US, "%.0f MB", bytes / 1e6)
+    else -> String.format(Locale.US, "%.0f KB", bytes / 1e3)
 }

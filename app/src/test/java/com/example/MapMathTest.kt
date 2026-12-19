@@ -48,4 +48,17 @@ class MapMathTest {
         assertEquals(1 - 950.0 / 2048, MapMath.clampMy(1.0, 3f, 1900), 1e-9)
         assertEquals(0.5, MapMath.clampMy(0.5, 3f, 1900), 1e-9)
     }
+
+    @Test
+    fun tileCountMatchesTheTilesListed() {
+        // A 1080×1900 view over Montréal at zoom 9.4, counted at zooms 7 to 14.
+        val mx = MapMath.lonToMx(-73.57)
+        val my = MapMath.latToMy(45.5)
+        for (z in 7..14) {
+            val listed = MapMath.visibleTiles(mx, my, z, Math.pow(2.0, 9.4 - z).toFloat(), 1080, 1900).size.toLong()
+            assertEquals("zoom $z", listed, MapMath.tileCount(mx, my, 9.4f, 1080, 1900, z))
+        }
+        // The whole world at zoom 1 is 4 tiles, however wide the view.
+        assertEquals(4L, MapMath.tileCount(0.5, 0.5, 0.5f, 3000, 3000, 1))
+    }
 }
