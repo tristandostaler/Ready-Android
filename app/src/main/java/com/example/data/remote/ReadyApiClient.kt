@@ -392,6 +392,25 @@ class ReadyApiClient {
     }
 
     /**
+     * Address search with OpenStreetMap's Nominatim, for when no Hub is connected. Only called when the user
+     * searches (their usage policy: identify the app, at most one request a second, no autocomplete).
+     */
+    fun nominatimSearch(query: String, language: String?): String? {
+        val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=" +
+            java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+        val req = Request.Builder().url(url)
+            .header("User-Agent", PUBLIC_TILE_USER_AGENT)
+            .header("Accept", "application/json")
+            .apply { if (!language.isNullOrBlank()) header("Accept-Language", language) }
+            .get().build()
+        return try {
+            fileClient.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    /**
      * Re-checks a public tile saved at `savedAt` (ms): asks the server whether it changed since then.
      * Returns (true, bytes) when it changed, (true, null) when it did not (304), and (false, null) on failure
      * or a blocked reply, so the saved copy is kept.

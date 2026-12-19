@@ -46,7 +46,9 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -173,11 +175,11 @@ private data class MapMarker(
     val glyph: String
 )
 
-private val WAYPOINT_KINDS = listOf(
+internal val MAP_WAYPOINT_KINDS = listOf(
     "water" to "💧", "cache" to "📦", "shelter" to "⛺", "medical" to "⚕️", "fuel" to "⛽",
     "food" to "🥫", "hazard" to "⚠️", "checkpoint" to "🚩", "other" to "📍"
 )
-private val MEETING_KIND_GLYPH = mapOf(
+internal val MEETING_KIND_GLYPH = mapOf(
     "home" to "🏠", "neighborhood" to "🏘️", "town" to "🏙️", "out-of-area" to "🧭", "evacuation-destination" to "🏁"
 )
 
@@ -200,8 +202,13 @@ fun OfflineMapScreen(
     loadTile: suspend (source: String, z: Int, x: Int, y: Int) -> ByteArray?,
     onDownloadArea: (source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int, Int) -> Unit) -> Unit,
     onOpenPdfMap: suspend (FieldsteadRepository.HubMap) -> Result<File>,
-    onAddWaypoint: (name: String, kind: String, lat: Double, lon: Double) -> Unit,
-    onAddMeetingPoint: (name: String, kind: String, lat: Double, lon: Double) -> Unit,
+    onAddWaypoint: (name: String, kind: String, address: String, lat: Double, lon: Double) -> Unit,
+    onAddMeetingPoint: (name: String, kind: String, address: String, lat: Double, lon: Double) -> Unit,
+    onSaveWaypoint: (ReadyWaypoint) -> Unit,
+    onSaveMeetingPoint: (id: Long, name: String, kind: String, address: String, notes: String, lat: Double?, lon: Double?) -> Unit,
+    onDeleteWaypoint: (id: Long) -> Unit,
+    onDeleteMeetingPoint: (id: Long) -> Unit,
+    geocode: suspend (String) -> Result<List<FieldsteadRepository.GeoHit>>,
     onSetHome: (lat: Double, lon: Double) -> Unit,
     onToast: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -295,12 +302,29 @@ fun OfflineMapScreen(
                 if (mp.lat != null && mp.lon != null) add(MapMarker("mp${mp.id}", mp.lat, mp.lon, mp.name, "Meeting point · ${mp.kind}", Color(0xFFD97706), MEETING_KIND_GLYPH[mp.kind] ?: "🚩"))
             }
             waypoints.forEach { w ->
-                if (w.lat != null && w.lng != null) add(MapMarker("wp${w.id}", w.lat, w.lng, w.name, "Waypoint · ${w.kind}", Color(0xFF059669), WAYPOINT_KINDS.toMap()[w.kind] ?: "📍"))
+                if (w.lat != null && w.lng != null) add(MapMarker("wp${w.id}", w.lat, w.lng, w.name, "Waypoint · ${w.kind}", Color(0xFF059669), MAP_WAYPOINT_KINDS.toMap()[w.kind] ?: "📍"))
             }
         }
     }
+    // Every place, with or without a position, for the places list and editing.
+    val places = remember(meetingPoints, waypoints, home) {
+        buildList {
+            home?.let { add(MapPlace("home", "Home", "🏠", "Home", "home", "", "", it.first, it.second)) }
+            meetingPoints.forEach { mp ->
+                add(MapPlace("mp${mp.id}", mp.name, MEETING_KIND_GLYPH[mp.kind] ?: "🚩", "Meeting point", mp.kind, mp.address, mp.notes, mp.lat, mp.lon))
+            }
+            waypoints.forEach { w ->
+                add(MapPlace("wp${w.id}", w.name, MAP_WAYPOINT_KINDS.toMap()[w.kind] ?: "📍", "Waypoint", w.kind, w.address, w.notes, w.lat, w.lng))
+            }
+        }
+    }
+    var showPlaces by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<MapPlace?>(null) }
+    var confirmDelete by remember { mutableStateOf<MapPlace?>(null) }
     var selected by remember { mutableStateOf<MapMarker?>(null) }
     var pressed by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    // What a dropped pin is, when it came from a search ("1 Main St, Town") rather than a long-press.
+    var pressedLabel by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf<String?>(null) } // "waypoint" | "meeting"
     // The view (centre, zoom, size) captured when "Save this area offline" was tapped.
     var saveArea by remember { mutableStateOf<SaveArea?>(null) }
@@ -441,6 +465,28 @@ fun OfflineMapScreen(
         if (dx > 0.5) dx -= 1.0
         if (dx < -0.5) dx += 1.0
         return Offset((size.width / 2f + dx * w).toFloat(), (size.height / 2f + (latToMy(lat) - my) * w).toFloat())
+    }
+
+    /** Centres the map on a position (on a GeoPDF only when it is inside it). */
+    fun goTo(lat: Double, lon: Double): Boolean {
+        if (pdfMode) {
+            if (activePdf?.georef?.inside(lat, lon) != true) { onToast("That place is outside this map"); return false }
+            pdfCenterOn(lat, lon)
+        } else {
+            mx = lonToMx(lon); my = latToMy(lat); if (zoom < 15f) zoom = 15f
+        }
+        return true
+    }
+
+    fun savePlace(p: MapPlace, name: String, kind: String, address: String, notes: String, lat: Double?, lon: Double?) {
+        when {
+            p.isHome -> if (lat != null && lon != null) onSetHome(lat, lon)
+            p.key.startsWith("wp") -> waypoints.firstOrNull { "wp${it.id}" == p.key }?.let { w ->
+                onSaveWaypoint(w.copy(name = name, kind = kind, address = address, notes = notes, lat = lat, lng = lon))
+            }
+            p.key.startsWith("mp") -> onSaveMeetingPoint(p.key.removePrefix("mp").toLong(), name, kind, address, notes, lat, lon)
+        }
+        selected = null
     }
 
     Column(modifier = modifier.fillMaxSize().statusBarsPadding()) {
@@ -590,7 +636,7 @@ fun OfflineMapScreen(
                                 selected = hit
                                 pressed = null
                             },
-                            onLongPress = { p -> pressed = screenToLatLon(p); selected = null },
+                            onLongPress = { p -> pressed = screenToLatLon(p); pressedLabel = null; selected = null },
                             onDoubleTap = { p ->
                                 val target = screenToLatLon(p)
                                 mx = lonToMx(target.second); my = latToMy(target.first); zoom = (zoom + 1f).coerceAtMost(20f)
@@ -683,6 +729,7 @@ fun OfflineMapScreen(
                 modifier = Modifier.align(Alignment.CenterEnd).padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                SmallFloatingActionButton(onClick = { showPlaces = true }, modifier = Modifier.testTag("map_places_button")) { Icon(Icons.Filled.Search, "Places and search") }
                 SmallFloatingActionButton(onClick = { if (pdfMode) pdfZoomBy(1.5f) else zoom = (zoom + 1f).coerceAtMost(20f) }) { Icon(Icons.Filled.Add, "Zoom in") }
                 SmallFloatingActionButton(onClick = { if (pdfMode) pdfZoomBy(1 / 1.5f) else zoom = (zoom - 1f).coerceAtLeast(1f) }) { Icon(Icons.Filled.Remove, "Zoom out") }
                 SmallFloatingActionButton(onClick = {
@@ -712,7 +759,7 @@ fun OfflineMapScreen(
             }
 
             val info = selected?.let { Triple(it.label, it.sub, it.lat to it.lon) }
-                ?: pressed?.let { Triple("Dropped pin", "Long-press anywhere to drop a pin", it) }
+                ?: pressed?.let { Triple("Dropped pin", pressedLabel ?: "Long-press anywhere to drop a pin", it) }
             info?.let { (title, sub, ll) ->
                 Surface(
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp),
@@ -734,10 +781,17 @@ fun OfflineMapScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(onClick = { adding = "waypoint" }) { Text("Waypoint") }
                                 OutlinedButton(onClick = { adding = "meeting" }) { Text("Meeting pt") }
-                                OutlinedButton(onClick = { onSetHome(ll.first, ll.second); pressed = null }) { Text("Set home") }
+                                OutlinedButton(onClick = { onSetHome(ll.first, ll.second); pressed = null; pressedLabel = null }) { Text("Set home") }
                             }
                         }
-                        TextButton(onClick = { selected = null; pressed = null }) { Text("Close") }
+                        val place = selected?.let { m -> places.firstOrNull { it.key == m.key } }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (place != null) {
+                                OutlinedButton(onClick = { editing = place }) { Text(if (place.isHome) "Move" else "Edit") }
+                                if (!place.isHome) OutlinedButton(onClick = { confirmDelete = place }) { Text("Delete") }
+                            }
+                            TextButton(onClick = { selected = null; pressed = null; pressedLabel = null }) { Text("Close") }
+                        }
                     }
                 }
             }
@@ -748,7 +802,8 @@ fun OfflineMapScreen(
         val at = pressed
         if (at != null) {
             var name by remember(what) { mutableStateOf("") }
-            val kinds = if (what == "waypoint") WAYPOINT_KINDS.map { it.first } else com.example.data.model.ReadyChoices.current.values("meeting_point_kind")
+            var address by remember(what) { mutableStateOf(pressedLabel?.takeIf { it != GPS_POSITION && it != ENTERED_POSITION } ?: "") }
+            val kinds = if (what == "waypoint") MAP_WAYPOINT_KINDS.map { it.first } else com.example.data.model.ReadyChoices.current.values("meeting_point_kind")
             var kind by remember(what) { mutableStateOf(if (what == "waypoint") "other" else kinds.firstOrNull { it == "neighborhood" } ?: kinds.first()) }
             AlertDialog(
                 onDismissRequest = { adding = null },
@@ -756,9 +811,11 @@ fun OfflineMapScreen(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") }, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Address (optional)") }, modifier = Modifier.fillMaxWidth())
+                        Text(formatLatLon(at.first, at.second), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(kinds) { k ->
-                                val glyph = if (what == "waypoint") WAYPOINT_KINDS.toMap()[k] else MEETING_KIND_GLYPH[k]
+                                val glyph = if (what == "waypoint") MAP_WAYPOINT_KINDS.toMap()[k] else MEETING_KIND_GLYPH[k]
                                 FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text("${glyph ?: ""} $k".trim()) })
                             }
                         }
@@ -766,9 +823,10 @@ fun OfflineMapScreen(
                 },
                 confirmButton = {
                     Button(enabled = name.isNotBlank(), onClick = {
-                        if (what == "waypoint") onAddWaypoint(name, kind, at.first, at.second) else onAddMeetingPoint(name, kind, at.first, at.second)
+                        if (what == "waypoint") onAddWaypoint(name, kind, address, at.first, at.second) else onAddMeetingPoint(name, kind, address, at.first, at.second)
                         adding = null
                         pressed = null
+                        pressedLabel = null
                     }) { Text("Add") }
                 },
                 dismissButton = { TextButton(onClick = { adding = null }) { Text("Cancel") } }
@@ -883,6 +941,72 @@ fun OfflineMapScreen(
                 }) { Text("Remove") }
             },
             dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Cancel") } }
+        )
+    }
+
+    val gpsPos = gps?.let { it.latitude to it.longitude }
+    if (showPlaces) {
+        MapPlacesSheet(
+            places = places,
+            from = gpsPos ?: home,
+            fromLabel = if (gpsPos != null) "from you" else "from home",
+            gps = gpsPos,
+            isOnline = isOnline,
+            geocode = geocode,
+            onGoTo = { p ->
+                if (goTo(p.lat!!, p.lon!!)) {
+                    selected = markers.firstOrNull { it.key == p.key }; pressed = null; pressedLabel = null; showPlaces = false
+                }
+            },
+            onEdit = { p -> editing = p },
+            onDropPin = { lat, lon, label ->
+                if (goTo(lat, lon)) { pressed = lat to lon; pressedLabel = label; selected = null; showPlaces = false }
+            },
+            onSetLocation = { p, lat, lon ->
+                savePlace(p, p.name, p.kind, p.address, p.notes, lat, lon)
+                goTo(lat, lon)
+                showPlaces = false
+            },
+            onDismiss = { showPlaces = false }
+        )
+    }
+
+    editing?.let { p ->
+        val kinds = when {
+            p.key.startsWith("wp") -> MAP_WAYPOINT_KINDS
+            p.key.startsWith("mp") -> com.example.data.model.ReadyChoices.current.values("meeting_point_kind").map { it to (MEETING_KIND_GLYPH[it] ?: "") }
+            else -> emptyList()
+        }
+        MapPlaceEditDialog(
+            place = p,
+            kinds = kinds,
+            gps = gpsPos,
+            isOnline = isOnline,
+            geocode = geocode,
+            onSave = { name, kind, address, notes, lat, lon ->
+                savePlace(p, name, kind, address, notes, lat, lon)
+                editing = null
+                if (lat != null && lon != null && !showPlaces) goTo(lat, lon)
+            },
+            onDelete = if (p.isHome) null else ({ confirmDelete = p; editing = null }),
+            onDismiss = { editing = null }
+        )
+    }
+
+    confirmDelete?.let { p ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete \"${p.name}\"?") },
+            text = { Text("The ${p.kindLabel.lowercase()} is removed from your plan, on this phone and on the Hub when it syncs.") },
+            confirmButton = {
+                Button(onClick = {
+                    val id = p.key.drop(2).toLong()
+                    if (p.key.startsWith("wp")) onDeleteWaypoint(id) else onDeleteMeetingPoint(id)
+                    if (selected?.key == p.key) selected = null
+                    confirmDelete = null
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } }
         )
     }
 

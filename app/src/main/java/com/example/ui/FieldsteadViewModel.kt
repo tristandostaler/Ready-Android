@@ -2176,15 +2176,32 @@ class FieldsteadViewModel(
 
     suspend fun openHubMapPdf(map: FieldsteadRepository.HubMap): Result<java.io.File> = repository.openHubMapPdf(map)
 
-    fun createMeetingPointAt(name: String, kind: String, lat: Double, lon: Double) {
+    fun createMeetingPointAt(name: String, kind: String, address: String, lat: Double, lon: Double) {
         viewModelScope.launch {
             repository.createRecordOfflineFirst(
                 ReadyCollections.MEETING_POINTS,
-                JSONObject().put("name", name.trim()).put("kind", ReadyEnums.meetingKind(kind)).put("lat", lat).put("lon", lon)
+                JSONObject().put("name", name.trim()).put("kind", ReadyEnums.meetingKind(kind))
+                    .put("address", address.trim()).put("lat", lat).put("lon", lon)
             )
             postToast("Meeting point added")
         }
     }
+
+    /** Edits a meeting point from the map: name, kind, address, notes and where it is (null = no location). */
+    fun updateMeetingPointPlace(id: Long, name: String, kind: String, address: String, notes: String, lat: Double?, lon: Double?) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.MEETING_POINTS,
+                id,
+                JSONObject().put("name", name.trim()).put("kind", ReadyEnums.meetingKind(kind.ifBlank { "neighborhood" }))
+                    .put("address", address.trim()).put("notes", notes.trim())
+                    .put("lat", lat ?: JSONObject.NULL).put("lon", lon ?: JSONObject.NULL)
+            )
+            postToast("Meeting point saved")
+        }
+    }
+
+    suspend fun geocode(query: String) = repository.geocode(query)
 
     fun setHomeLocation(lat: Double, lon: Double) {
         savePlanSettings(JSONObject().put("home_lat", lat).put("home_lon", lon), toast = "Home location set")

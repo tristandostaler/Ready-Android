@@ -2932,6 +2932,36 @@ class FieldsteadRepository(
         }
     }
 
+    /** An address search match. */
+    data class GeoHit(val name: String, val lat: Double, val lon: Double)
+
+    private val geocodeLock = kotlinx.coroutines.sync.Mutex()
+    private var lastNominatimAt = 0L
+
+    /**
+     * Up to 5 places matching an address, best first: through the Hub when one is connected (it asks
+     * OpenStreetMap's Nominatim), else straight from Nominatim. Needs internet.
+     */
+    suspend fun geocode(query: String): Result<List<GeoHit>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val q = query.replace(Regex("\\s+"), " ").trim().take(300)
+            require(q.isNotEmpty()) { "Type an address to look up" }
+            if (!_isNetworkOnline.value) throw IllegalStateException("Address search needs internet. Enter coordinates, or long-press the map, instead.")
+            val cfg = themePreferences.getServerConfigSnapshot()
+            val fromHub = if (cfg.isConfigured) runCatching {
+                apiClient.postJson(cfg, saveCookie, "/api/geocode", JSONObject().put("q", q))
+            }.getOrNull()?.takeIf { it.trimStart().startsWith("[") } else null
+            val raw = fromHub ?: geocodeLock.withLock {
+                // Nominatim allows one request a second.
+                val wait = 1100 - (System.currentTimeMillis() - lastNominatimAt)
+                if (wait > 0) kotlinx.coroutines.delay(wait)
+                lastNominatimAt = System.currentTimeMillis()
+                apiClient.nominatimSearch(q, java.util.Locale.getDefault().toLanguageTag())
+            } ?: throw IllegalStateException("The address search is not reachable right now. Enter coordinates, or long-press the map, instead.")
+            parseGeoHits(raw, q)
+        }
+    }
+
     /** Street-map tiles older than this are re-checked with OpenStreetMap when viewed online. */
     private val OSM_TILE_REFRESH_MS = 30L * 24 * 60 * 60 * 1000
 
@@ -3032,5 +3062,18 @@ class FieldsteadRepository(
             apiClient.downloadFile(cfg, saveCookie, "/api/maps/${map.id}/file", dest)
             dest
         }
+    }
+}
+
+/** Hub answers ({name, lat, lon}) and Nominatim answers ({display_name, lat, lon} as text) alike. */
+internal fun parseGeoHits(raw: String, query: String): List<FieldsteadRepository.GeoHit> {
+    val arr = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: throw IllegalStateException("The address search gave an unreadable answer")
+    return (0 until arr.length()).mapNotNull { i ->
+        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+        val lat = o.optString("lat").toDoubleOrNull() ?: return@mapNotNull null
+        val lon = o.optString("lon").toDoubleOrNull() ?: return@mapNotNull null
+        if (kotlin.math.abs(lat) > 90 || kotlin.math.abs(lon) > 180) return@mapNotNull null
+        val name = o.optString("display_name").ifBlank { o.optString("name") }.ifBlank { query }
+        FieldsteadRepository.GeoHit(name, lat, lon)
     }
 }

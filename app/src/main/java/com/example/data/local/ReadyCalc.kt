@@ -263,6 +263,18 @@ object ReadyCalc {
         return fromUtm(zone, if (south) 'S' else 'N', easting, northing)
     }
 
+    /**
+     * A position typed as lat/lon (any common form) or an MGRS reference; null when the text is neither,
+     * such as an address.
+     */
+    fun parsePosition(text: String): Pair<Double, Double>? {
+        val t = text.trim()
+        if (t.isEmpty()) return null
+        if (Regex("^\\d{1,2}[C-HJ-NP-X]\\s*[A-HJ-NP-Z][A-HJ-NP-V][\\d\\s]*$", RegexOption.IGNORE_CASE).matches(t)) return runCatching { fromMgrs(t) }.getOrNull()
+        if (Regex("^[\\d\\s.,;°'\"′″’”+\\-NSEWnsew]+$").matches(t) && t.any { it.isDigit() }) return runCatching { parseLatLon(t.replace(';', ',')) }.getOrNull()
+        return null
+    }
+
     /** Parse "45.5, -73.6", "45°30'N 73°36'W" and similar into decimal degrees. */
     fun parseLatLon(text: String): Pair<Double, Double> {
         val err = "Enter latitude and longitude, e.g. 45.5017, -73.5673"

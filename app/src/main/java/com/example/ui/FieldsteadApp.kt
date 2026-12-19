@@ -977,11 +977,19 @@ fun FieldsteadApp(
                                 loadTile = { src, z, x, y -> viewModel.mapTile(src, z, x, y) },
                                 onDownloadArea = viewModel::downloadMapArea,
                                 onOpenPdfMap = { viewModel.openHubMapPdf(it) },
-                                onAddWaypoint = { name, kind, lat, lon ->
-                                    viewModel.saveWaypoint(existingId = null, name = name, kind = kind, address = "", lat = lat, lng = lon, distanceKm = null, route = "", notes = "")
+                                onAddWaypoint = { name, kind, address, lat, lon ->
+                                    viewModel.saveWaypoint(existingId = null, name = name, kind = kind, address = address, lat = lat, lng = lon, distanceKm = null, route = "", notes = "")
                                     viewModel.postToast("Waypoint added")
                                 },
                                 onAddMeetingPoint = viewModel::createMeetingPointAt,
+                                onSaveWaypoint = { w ->
+                                    viewModel.saveWaypoint(existingId = w.id, name = w.name, kind = w.kind, address = w.address, lat = w.lat, lng = w.lng, distanceKm = w.distanceKm, route = w.route, notes = w.notes)
+                                    viewModel.postToast("Waypoint saved")
+                                },
+                                onSaveMeetingPoint = viewModel::updateMeetingPointPlace,
+                                onDeleteWaypoint = viewModel::deleteWaypoint,
+                                onDeleteMeetingPoint = viewModel::deleteMeetingPoint,
+                                geocode = { viewModel.geocode(it) },
                                 onSetHome = viewModel::setHomeLocation,
                                 onToast = viewModel::postToast
                             )
