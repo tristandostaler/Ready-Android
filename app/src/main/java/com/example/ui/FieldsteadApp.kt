@@ -195,6 +195,7 @@ fun FieldsteadApp(
     val meetingPoints by viewModel.meetingPoints.collectAsStateWithLifecycle()
     val radioChannels by viewModel.radioChannels.collectAsStateWithLifecycle()
     val members by viewModel.members.collectAsStateWithLifecycle()
+    val planSettings by viewModel.planSettings.collectAsStateWithLifecycle()
     val medications by viewModel.medications.collectAsStateWithLifecycle()
     val documents by viewModel.documents.collectAsStateWithLifecycle()
     val cashStashes by viewModel.cashStashes.collectAsStateWithLifecycle()
@@ -413,6 +414,7 @@ fun FieldsteadApp(
                     ) {
                         composable(ROUTE_DASHBOARD) {
                             DashboardScreen(
+                                planSettings = planSettings,
                                 householdSettings = householdSettings,
                                 customizeSettings = customizeSettings,
                                 metrics = metrics,
@@ -631,7 +633,13 @@ fun FieldsteadApp(
                                 onUpdateItem = viewModel::updateListItem,
                                 onDeleteItem = viewModel::deleteListItem,
                                 onResetChecklist = viewModel::resetListChecks,
-                                onDeleteChecklist = viewModel::deleteList
+                                onDeleteChecklist = viewModel::deleteList,
+                                onMarkInspected = viewModel::markListInspected,
+                                onDuplicate = { id ->
+                                    viewModel.duplicateList(id) { newId ->
+                                        navController.navigate("checklist_detail/$newId")
+                                    }
+                                }
                             )
                         }
 
@@ -644,7 +652,8 @@ fun FieldsteadApp(
                                 .collectAsStateWithLifecycle(initialValue = scenarios.find { it.scenario.id == scenarioId })
                             ScenarioDetailScreen(
                                 bundle = scenarioBundle,
-                                crisisLog = crisisLog,
+                                // This scenario's entries plus older ones that were never tied to a scenario (as on the web).
+                                crisisLog = crisisLog.filter { it.scenarioId == null || it.scenarioId == scenarioId },
                                 onBack = { navController.popBackStack() },
                                 onToggleActive = viewModel::toggleScenarioActive,
                                 onUpdateScenario = viewModel::updateScenario,
@@ -653,9 +662,15 @@ fun FieldsteadApp(
                                 onUpdateStep = viewModel::updateScenarioStep,
                                 onDeleteStep = viewModel::deleteScenarioStep,
                                 onDeleteScenario = viewModel::deleteScenario,
-                                onAddCrisisLog = viewModel::addCrisisLogEntry,
+                                onAddCrisisLog = { kind, text, who, place, channel ->
+                                    viewModel.addCrisisLogEntry(kind, text, who, place, channel, scenarioId)
+                                },
                                 onUpdateCrisisLog = viewModel::updateCrisisLogEntry,
-                                onDeleteCrisisLog = viewModel::deleteCrisisLogEntry
+                                onDeleteCrisisLog = viewModel::deleteCrisisLogEntry,
+                                members = members,
+                                onCheckIn = { name ->
+                                    viewModel.addCrisisLogEntry("checkin", "$name checked in", name, "", "", scenarioId)
+                                }
                             )
                         }
 
@@ -743,7 +758,9 @@ fun FieldsteadApp(
                                 onDeleteMeetingPoint = viewModel::deleteMeetingPoint,
                                 onCreateRadioChannel = viewModel::createRadioChannel,
                                 onUpdateRadioChannel = viewModel::updateRadioChannel,
-                                onDeleteRadioChannel = viewModel::deleteRadioChannel
+                                onDeleteRadioChannel = viewModel::deleteRadioChannel,
+                                planSettings = planSettings,
+                                onSavePlanSettings = { viewModel.savePlanSettings(it) }
                             )
                         }
 
@@ -766,7 +783,10 @@ fun FieldsteadApp(
                                     onCreateMedication = viewModel::createMedication,
                                     onUpdateMedication = viewModel::updateMedication,
                                     onUpdateMedQty = viewModel::updateMedicationQty,
-                                    onDeleteMedication = viewModel::deleteMedication
+                                    onDeleteMedication = viewModel::deleteMedication,
+                                    climate = householdSettings.climate,
+                                    adultKcal = householdSettings.kcalPerPerson,
+                                    adultWaterL = householdSettings.waterPerPersonL
                                 )
                             }
                         }
@@ -792,6 +812,7 @@ fun FieldsteadApp(
                                     onBack = { navController.popBackStack() },
                                     onToggleDocField = viewModel::toggleDocumentField,
                                     onCreateDocument = viewModel::createDocument,
+                                    onAddStandardDocuments = viewModel::applyDocumentTemplates,
                                     onUpdateDocument = viewModel::updateDocument,
                                     onDeleteDocument = viewModel::deleteDocument,
                                     onCreateCash = viewModel::createCashStash,
@@ -888,8 +909,7 @@ fun FieldsteadApp(
                                 skills = skills,
                                 onBack = { navController.popBackStack() },
                                 onCycleLevel = viewModel::cycleSkillLevel,
-                                onCreateSkill = viewModel::createSkill,
-                                onUpdateSkill = viewModel::updateSkill,
+                                onSaveSkill = viewModel::saveSkill,
                                 onDeleteSkill = viewModel::deleteSkill
                             )
                         }

@@ -168,44 +168,94 @@ data class AiConflictMergeProposal(
 
 // ---------------- Additional Ready Domain Models ----------------
 
+/**
+ * A skill on the Hub's 0–5 scale (0 = none, 5 = expert) against a target level.
+ * Older Android builds stored words ("learning", "confident"…); those are read and mapped.
+ */
 data class ReadySkill(
     val id: Long,
     val name: String,
     val category: String,
-    val level: String, // "none", "learning", "confident", "can_teach"
+    val levelNum: Int,
     val lastPracticed: String?,
     val notes: String,
-    val isDirty: Boolean = false
+    val isDirty: Boolean = false,
+    val targetLevel: Int = 3,
+    val who: String = "",
+    val resources: String = ""
 ) {
-    val levelScore: Float
-        get() = when (level.lowercase()) {
-            "can_teach" -> 1.0f
-            "confident" -> 0.85f
-            "learning" -> 0.45f
-            else -> 0.1f
+    /** Coarse bucket kept for search and older callers. */
+    val level: String
+        get() = when {
+            levelNum >= 4 -> "can_teach"
+            levelNum >= 3 -> "confident"
+            levelNum >= 1 -> "learning"
+            else -> "none"
         }
 
-    val levelLabel: String
-        get() = when (level.lowercase()) {
-            "can_teach" -> "Can teach"
-            "confident" -> "Confident"
-            "learning" -> "Learning"
-            else -> "Not started"
-        }
+    val atTarget: Boolean get() = levelNum >= targetLevel
+
+    /** Progress toward the target level, 0–1 (what the Hub's skills score averages). */
+    val levelScore: Float
+        get() = if (targetLevel <= 0) 1f else (levelNum.toFloat() / targetLevel).coerceIn(0f, 1f)
+
+    val levelLabel: String get() = "${LEVEL_NAMES[levelNum.coerceIn(0, 5)]} · $levelNum/5"
 
     companion object {
+        val LEVEL_NAMES = listOf("None", "Aware", "Beginner", "Competent", "Proficient", "Expert")
+
+        private fun legacyLevel(word: String): Int = when (word.lowercase()) {
+            "can_teach" -> 5
+            "confident" -> 3
+            "learning" -> 2
+            else -> 0
+        }
+
         fun fromEntity(e: ReadyRecordEntity): ReadySkill {
             val j = JSONObject(e.payloadJson)
+            val rawLevel = j.opt("level")
+            val levelNum = when (rawLevel) {
+                is Number -> rawLevel.toInt()
+                is String -> rawLevel.toIntOrNull() ?: legacyLevel(rawLevel)
+                else -> 0
+            }.coerceIn(0, 5)
+            fun str(k: String) = if (!j.has(k) || j.isNull(k)) "" else j.optString(k, "")
             return ReadySkill(
                 id = e.recordId,
                 name = j.optString("name", "Skill"),
-                category = j.optString("category", "General"),
-                level = j.optString("level", "learning"),
-                lastPracticed = j.optString("last_practiced", "").ifBlank { null },
-                notes = j.optString("notes", ""),
-                isDirty = e.isDirty
+                category = str("category").ifBlank { "General" },
+                levelNum = levelNum,
+                lastPracticed = str("last_practiced").ifBlank { null },
+                notes = str("notes"),
+                isDirty = e.isDirty,
+                targetLevel = (if (j.has("target_level") && !j.isNull("target_level")) j.optInt("target_level", 3) else 3).coerceIn(0, 5),
+                who = str("who"),
+                resources = str("resources")
             )
         }
+    }
+}
+
+/** What the Skills editor saves. */
+data class SkillFields(
+    val name: String,
+    val category: String,
+    val level: Int,
+    val targetLevel: Int,
+    val who: String,
+    val resources: String,
+    val lastPracticed: String?,
+    val notes: String
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("name", name.trim())
+        put("category", category.ifBlank { "General" })
+        put("level", level.coerceIn(0, 5))
+        put("target_level", targetLevel.coerceIn(0, 5))
+        put("who", who.trim())
+        put("resources", resources.trim())
+        put("last_practiced", lastPracticed?.trim()?.ifBlank { null } ?: JSONObject.NULL)
+        put("notes", notes.trim())
     }
 }
 
@@ -217,9 +267,20 @@ data class ReadyPowerDevice(
     val deviceCount: Int,
     val watts: Double?,
     val notes: String,
-    val isDirty: Boolean = false
+    val isDirty: Boolean = false,
+    val runtimeHours: Double = 10.0,
+    val hoursPerDay: Double = 2.0,
+    val rechargeable: Boolean = false
 ) {
     val totalCellsNeeded: Int get() = (cellsPerDevice * deviceCount).coerceAtLeast(0)
+
+    /** Batteries needed for [days] of use, same formula as the server (sets used × cells per set). */
+    fun batteriesFor(days: Int): Int {
+        if (rechargeable) return totalCellsNeeded
+        val rt = runtimeHours.takeIf { it > 0.0 } ?: return totalCellsNeeded
+        val sets = kotlin.math.ceil(hoursPerDay * days / rt).toInt().coerceAtLeast(1)
+        return sets * cellsPerDevice * deviceCount
+    }
 
     companion object {
         fun fromEntity(e: ReadyRecordEntity): ReadyPowerDevice {
@@ -228,11 +289,14 @@ data class ReadyPowerDevice(
                 id = e.recordId,
                 name = j.optString("name", "Device"),
                 batteryType = j.optString("battery_type", "AA"),
-                cellsPerDevice = j.optInt("cells", j.optInt("battery_count", 2)).coerceAtLeast(0),
-                deviceCount = j.optInt("qty", 1).coerceAtLeast(1),
+                cellsPerDevice = j.optInt("batteries_per_set", j.optInt("cells", j.optInt("battery_count", 2))).coerceAtLeast(0),
+                deviceCount = j.optInt("quantity", j.optInt("qty", 1)).coerceAtLeast(1),
                 watts = if (j.has("watts") && !j.isNull("watts")) j.optDouble("watts") else null,
-                notes = j.optString("notes", ""),
-                isDirty = e.isDirty
+                notes = j.optString("notes", "").let { if (it == "null") "" else it },
+                isDirty = e.isDirty,
+                runtimeHours = j.optDouble("runtime_hours", 10.0).let { if (it.isNaN()) 10.0 else it },
+                hoursPerDay = j.optDouble("hours_per_day", 2.0).let { if (it.isNaN()) 2.0 else it },
+                rechargeable = j.optBoolean("rechargeable", false)
             )
         }
     }
@@ -246,8 +310,32 @@ data class ReadyPowerStation(
     val chargePct: Int,
     val solarWatts: Double,
     val location: String,
-    val isDirty: Boolean = false
+    val isDirty: Boolean = false,
+    val model: String = "",
+    val surgeW: Double? = null,
+    val chemistry: String = "LiFePO4",
+    val quantity: Int = 1,
+    val usablePercent: Int = 85,
+    val solarPanelW: Double = 0.0,
+    val generatorCharging: Boolean = false,
+    val acChargeW: Double? = null,
+    val lastCharged: String? = null,
+    val rechargeEveryDays: Int = 90,
+    val notes: String = ""
 ) {
+    /** Watt-hours available right now (all units, after inverter losses). */
+    val usableWhNow: Double get() = capacityWh * quantity.coerceAtLeast(1) * usablePercent / 100.0 * chargePct / 100.0
+
+    /** Solar energy it can take per day with the panels owned, capped by its solar input. */
+    fun solarWhPerDay(sunHours: Double): Double {
+        val panels = if (solarPanelW > 0.0) solarPanelW else 0.0
+        val cap = if (solarWatts > 0.0) solarWatts else panels
+        return minOf(panels, cap) * quantity.coerceAtLeast(1) * sunHours * 0.75
+    }
+
+    fun daysSinceCharged(): Long? = lastCharged?.let { ReadyDateUtil.daysSinceIsoDate(it) }
+    fun rechargeDue(): Boolean = (daysSinceCharged() ?: Long.MAX_VALUE) >= rechargeEveryDays || chargePct < 50
+
     companion object {
         fun fromEntity(e: ReadyRecordEntity): ReadyPowerStation {
             val j = JSONObject(e.payloadJson)
@@ -255,11 +343,22 @@ data class ReadyPowerStation(
                 id = e.recordId,
                 name = j.optString("name", "Power Station"),
                 capacityWh = j.optDouble("capacity_wh", 500.0).coerceAtLeast(0.0),
-                maxWatts = j.optDouble("max_watts", 600.0).coerceAtLeast(0.0),
-                chargePct = j.optInt("charge_pct", 80).coerceIn(0, 100),
-                solarWatts = j.optDouble("solar_watts", 0.0).coerceAtLeast(0.0),
-                location = j.optString("location", ""),
-                isDirty = e.isDirty
+                maxWatts = j.numOr("output_w", j.numOr("max_watts", 600.0)).coerceAtLeast(0.0),
+                chargePct = (if (j.has("charge_percent") && !j.isNull("charge_percent")) j.optInt("charge_percent") else j.optInt("charge_pct", 80)).coerceIn(0, 100),
+                solarWatts = j.numOr("solar_input_w", j.numOr("solar_watts", 0.0)).coerceAtLeast(0.0),
+                location = j.optString("location", "").let { if (it == "null") "" else it },
+                isDirty = e.isDirty,
+                model = j.optString("model", "").let { if (it == "null") "" else it },
+                surgeW = if (j.has("surge_w") && !j.isNull("surge_w")) j.optDouble("surge_w") else null,
+                chemistry = j.optString("chemistry", "LiFePO4").let { if (it == "null" || it.isBlank()) "LiFePO4" else it },
+                quantity = j.optInt("quantity", 1).coerceAtLeast(1),
+                usablePercent = j.optInt("usable_percent", 85).coerceIn(50, 100),
+                solarPanelW = j.numOr("solar_panel_w", 0.0).coerceAtLeast(0.0),
+                generatorCharging = j.optBoolean("generator_charging", false),
+                acChargeW = if (j.has("ac_charge_w") && !j.isNull("ac_charge_w")) j.optDouble("ac_charge_w") else null,
+                lastCharged = j.optString("last_charged", "").takeIf { it.isNotBlank() && it != "null" },
+                rechargeEveryDays = j.optInt("recharge_every_days", 90).coerceAtLeast(1),
+                notes = j.optString("notes", "").let { if (it == "null") "" else it }
             )
         }
     }
@@ -304,3 +403,7 @@ data class ReadyDashboardMetrics(
 ) {
     val overallPercent: Int get() = (overallScore * 100.0).toInt().coerceIn(0, 100)
 }
+
+
+private fun JSONObject.numOr(key: String, default: Double): Double =
+    if (!has(key) || isNull(key)) default else optDouble(key, default).let { if (it.isNaN()) default else it }

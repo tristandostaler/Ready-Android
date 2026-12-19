@@ -30,6 +30,10 @@ import com.example.data.model.ReadinessSummary
 import com.example.data.model.SyncConflictEntity
 import com.example.data.model.ReadyCashStash
 import com.example.data.model.ReadyCollections
+import com.example.data.model.SkillFields
+import com.example.data.model.ReadyPlanSettings
+import com.example.data.model.MemberExtras
+import com.example.data.model.ReadyEnums
 import com.example.data.model.ReadyContact
 import com.example.data.model.ReadyCrisisLogEntry
 import com.example.data.model.ReadyDashboardMetrics
@@ -73,6 +77,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -547,6 +552,28 @@ class FieldsteadViewModel(
         viewModelScope.launch { repository.resetListChecksOfflineFirst(listId) }
     }
 
+    /** "Inspected today": stamps last_checked so kit-inspection reminders reset. */
+    fun markListInspected(listId: Long) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.LISTS,
+                listId,
+                JSONObject().put("last_checked", ReadyDateUtil.todayIso())
+            )
+            _syncToast.value = "Marked as inspected today"
+        }
+    }
+
+    fun duplicateList(listId: Long, onCreated: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val newId = repository.duplicateListOfflineFirst(listId)
+            if (newId != null) {
+                _syncToast.value = "List duplicated"
+                onCreated(newId)
+            }
+        }
+    }
+
     // ---------------- Scenarios & Crisis Log ----------------
 
     fun scenarioFlow(scenarioId: Long): Flow<ReadyScenarioWithSteps?> =
@@ -567,8 +594,8 @@ class FieldsteadViewModel(
                 JSONObject().apply {
                     put("name", name.trim())
                     put("icon", "⚠️")
-                    put("category", category)
-                    put("strategy", strategy)
+                    put("category", ReadyEnums.scenarioCategory(category))
+                    put("strategy", ReadyEnums.scenarioStrategy(strategy))
                     put("duration_days", durationDays.coerceAtLeast(1))
                     put("likelihood", 3)
                     put("impact", 3)
@@ -612,8 +639,8 @@ class FieldsteadViewModel(
                 JSONObject().apply {
                     put("name", name.trim())
                     put("icon", icon.ifBlank { "⚠️" })
-                    put("category", category)
-                    put("strategy", strategy)
+                    put("category", ReadyEnums.scenarioCategory(category))
+                    put("strategy", ReadyEnums.scenarioStrategy(strategy))
                     put("duration_days", durationDays.coerceAtLeast(1))
                     put("likelihood", likelihood.coerceIn(1, 5))
                     put("impact", impact.coerceIn(1, 5))
@@ -673,12 +700,13 @@ class FieldsteadViewModel(
         viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.SCENARIO_STEPS, stepId) }
     }
 
-    fun addCrisisLogEntry(kind: String, text: String, who: String, place: String, channel: String) {
+    fun addCrisisLogEntry(kind: String, text: String, who: String, place: String, channel: String, scenarioId: Long? = null) {
         viewModelScope.launch {
             repository.createRecordOfflineFirst(
                 ReadyCollections.CRISIS_LOG,
                 JSONObject().apply {
                     put("at", ReadyDateUtil.nowIsoUtc())
+                    if (scenarioId != null && scenarioId > 0L) put("scenario_id", scenarioId)
                     put("kind", kind)
                     put("text", text.trim())
                     if (who.isNotBlank()) put("who", who.trim())
@@ -714,9 +742,20 @@ class FieldsteadViewModel(
     fun toggleTask(task: ReadyTask) {
         viewModelScope.launch {
             val nextDone = !task.done
+            val interval = task.intervalDays ?: 0
             val patch = JSONObject().apply {
-                put("done", nextDone)
-                if (nextDone) put("last_done", ReadyDateUtil.todayIso())
+                if (nextDone && interval > 0) {
+                    // Recurring: completing it reschedules instead of closing it (same as the server).
+                    put("done", false)
+                    put("last_done", ReadyDateUtil.todayIso())
+                    put(
+                        "due_date",
+                        ReadyDateUtil.millisToIsoDate(System.currentTimeMillis() + interval * 86_400_000L)
+                    )
+                } else {
+                    put("done", nextDone)
+                    if (nextDone) put("last_done", ReadyDateUtil.todayIso())
+                }
             }
             repository.patchRecordOfflineFirst(ReadyCollections.TASKS, task.id, patch)
         }
@@ -768,7 +807,7 @@ class FieldsteadViewModel(
                 ReadyCollections.CONTACTS,
                 JSONObject().apply {
                     put("name", name.trim())
-                    put("role", role)
+                    put("role", ReadyEnums.contactRole(role))
                     put("phone", phone.trim())
                     put("radio", radio.trim())
                     put("is_ice", isIce)
@@ -797,7 +836,7 @@ class FieldsteadViewModel(
                 id,
                 JSONObject().apply {
                     put("name", name.trim())
-                    put("role", role.ifBlank { "family" })
+                    put("role", ReadyEnums.contactRole(role.ifBlank { "family" }))
                     put("relation", relation.trim())
                     put("phone", phone.trim())
                     put("alt_phone", altPhone.trim())
@@ -821,7 +860,7 @@ class FieldsteadViewModel(
                 ReadyCollections.MEETING_POINTS,
                 JSONObject().apply {
                     put("name", name.trim())
-                    put("kind", kind)
+                    put("kind", ReadyEnums.meetingKind(kind))
                     put("address", address.trim())
                     put("route", route.trim())
                 }
@@ -836,7 +875,7 @@ class FieldsteadViewModel(
                 id,
                 JSONObject().apply {
                     put("name", name.trim())
-                    put("kind", kind.ifBlank { "neighborhood" })
+                    put("kind", ReadyEnums.meetingKind(kind.ifBlank { "neighborhood" }))
                     put("address", address.trim())
                     put("route", route.trim())
                     if (distanceKm != null) put("distance_km", distanceKm) else put("distance_km", JSONObject.NULL)
@@ -900,11 +939,11 @@ class FieldsteadViewModel(
 
     // ---------------- Household & Meds ----------------
 
-    fun createMember(name: String, kind: String, bloodType: String, allergies: String, medical: String) {
+    fun createMember(name: String, kind: String, bloodType: String, allergies: String, medical: String, extras: MemberExtras = MemberExtras()) {
         viewModelScope.launch {
             repository.createRecordOfflineFirst(
                 ReadyCollections.MEMBERS,
-                JSONObject().apply {
+                extras.toJson().apply {
                     put("name", name.trim())
                     put("kind", kind)
                     put("blood_type", bloodType.trim())
@@ -915,12 +954,12 @@ class FieldsteadViewModel(
         }
     }
 
-    fun updateMember(id: Long, name: String, kind: String, bloodType: String, allergies: String, medical: String, notes: String) {
+    fun updateMember(id: Long, name: String, kind: String, bloodType: String, allergies: String, medical: String, notes: String, extras: MemberExtras? = null) {
         viewModelScope.launch {
             repository.patchRecordOfflineFirst(
                 ReadyCollections.MEMBERS,
                 id,
-                JSONObject().apply {
+                (extras?.toJson() ?: JSONObject()).apply {
                     put("name", name.trim())
                     put("kind", kind)
                     put("blood_type", bloodType.trim())
@@ -975,7 +1014,9 @@ class FieldsteadViewModel(
                     put("qty", qty.coerceAtLeast(0.0))
                     put("unit", unit.ifBlank { "tablets" })
                     put("per_day", perDay.coerceAtLeast(0.0))
-                    put("counted_on", ReadyDateUtil.todayIso())
+                    // A new count restarts the countdown; editing other fields must not.
+                    val previous = medications.value.firstOrNull { it.id == id }
+                    if (previous == null || previous.qty != qty.coerceAtLeast(0.0)) put("counted_on", ReadyDateUtil.todayIso())
                     if (!expiryDate.isNullOrBlank()) put("expiry_date", expiryDate.trim()) else put("expiry_date", JSONObject.NULL)
                     put("notes", notes.trim())
                 }
@@ -1018,7 +1059,7 @@ class FieldsteadViewModel(
                 ReadyCollections.DOCUMENTS,
                 JSONObject().apply {
                     put("name", name.trim())
-                    put("category", category)
+                    put("category", ReadyEnums.documentCategory(category))
                     put("priority", priority)
                     put("location", location.trim())
                 }
@@ -1033,7 +1074,7 @@ class FieldsteadViewModel(
                 id,
                 JSONObject().apply {
                     put("name", name.trim())
-                    put("category", category.ifBlank { "Identity" })
+                    put("category", ReadyEnums.documentCategory(category.ifBlank { "Identity" }))
                     put("priority", priority.ifBlank { "normal" })
                     put("location", location.trim())
                     put("notes", notes.trim())
@@ -1248,6 +1289,18 @@ class FieldsteadViewModel(
 
     // ---------------- Household Settings, Skills, Power, Shortfalls ----------------
 
+    /** PACE plan, check-in schedule, emergency numbers, shut-offs… (Hub settings, kept offline-first). */
+    val planSettings: StateFlow<ReadyPlanSettings> = repository.observePlanSettings()
+        .map { ReadyPlanSettings.fromJson(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReadyPlanSettings())
+
+    fun savePlanSettings(changes: JSONObject, toast: String? = "Saved") {
+        viewModelScope.launch {
+            repository.savePlanSettings(changes)
+            if (toast != null) _syncToast.value = toast
+        }
+    }
+
     fun saveHouseholdSettings(settings: HouseholdSettings) {
         viewModelScope.launch {
             repository.saveHouseholdSettingsOfflineFirst(settings)
@@ -1309,40 +1362,20 @@ class FieldsteadViewModel(
         }
     }
 
-    fun createSkill(name: String, category: String, level: String, notes: String) {
+    fun saveSkill(existingId: Long?, fields: SkillFields) {
+        if (fields.name.isBlank()) return
         viewModelScope.launch {
-            repository.createRecordOfflineFirst(
-                ReadyCollections.SKILLS,
-                JSONObject().apply {
-                    put("name", name.trim())
-                    put("category", category.ifBlank { "General" })
-                    put("level", level)
-                    put("last_practiced", ReadyDateUtil.todayIso())
-                    put("notes", notes.trim())
-                }
-            )
+            if (existingId == null) {
+                repository.createRecordOfflineFirst(ReadyCollections.SKILLS, fields.toJson())
+            } else {
+                repository.patchRecordOfflineFirst(ReadyCollections.SKILLS, existingId, fields.toJson())
+            }
         }
     }
 
-    fun updateSkill(id: Long, name: String, category: String, level: String, lastPracticed: String?, notes: String) {
-        viewModelScope.launch {
-            repository.patchRecordOfflineFirst(
-                ReadyCollections.SKILLS,
-                id,
-                JSONObject().apply {
-                    put("name", name.trim())
-                    put("category", category.ifBlank { "General" })
-                    put("level", level)
-                    if (!lastPracticed.isNullOrBlank()) put("last_practiced", lastPracticed.trim()) else put("last_practiced", JSONObject.NULL)
-                    put("notes", notes.trim())
-                }
-            )
-        }
-    }
-
+    /** Tap on a skill: one level up (wrapping 5 → 0) and practiced today. */
     fun cycleSkillLevel(skill: ReadySkill) {
-        val order = listOf("none", "learning", "confident", "can_teach")
-        val next = order[(order.indexOf(skill.level.lowercase()) + 1) % order.size]
+        val next = (skill.levelNum + 1) % 6
         viewModelScope.launch {
             repository.patchRecordOfflineFirst(
                 ReadyCollections.SKILLS,
@@ -1366,8 +1399,8 @@ class FieldsteadViewModel(
                 JSONObject().apply {
                     put("name", name.trim())
                     put("battery_type", batteryType.ifBlank { "AA" })
-                    put("cells", cells.coerceAtLeast(1))
-                    put("qty", qty.coerceAtLeast(1))
+                    put("batteries_per_set", cells.coerceAtLeast(1))
+                    put("quantity", qty.coerceAtLeast(1))
                     put("notes", notes.trim())
                 }
             )
@@ -1382,8 +1415,8 @@ class FieldsteadViewModel(
                 JSONObject().apply {
                     put("name", name.trim())
                     put("battery_type", batteryType.ifBlank { "AA" })
-                    put("cells", cells.coerceAtLeast(1))
-                    put("qty", qty.coerceAtLeast(1))
+                    put("batteries_per_set", cells.coerceAtLeast(1))
+                    put("quantity", qty.coerceAtLeast(1))
                     if (watts != null) put("watts", watts) else put("watts", JSONObject.NULL)
                     put("notes", notes.trim())
                 }
@@ -1402,9 +1435,9 @@ class FieldsteadViewModel(
                 JSONObject().apply {
                     put("name", name.trim())
                     put("capacity_wh", capacityWh.coerceAtLeast(0.0))
-                    put("max_watts", maxWatts.coerceAtLeast(0.0))
-                    put("charge_pct", chargePct.coerceIn(0, 100))
-                    put("solar_watts", solarWatts.coerceAtLeast(0.0))
+                    put("output_w", maxWatts.coerceAtLeast(0.0))
+                    put("charge_percent", chargePct.coerceIn(0, 100))
+                    put("solar_input_w", solarWatts.coerceAtLeast(0.0))
                     put("location", location.trim())
                 }
             )
@@ -1419,9 +1452,9 @@ class FieldsteadViewModel(
                 JSONObject().apply {
                     put("name", name.trim())
                     put("capacity_wh", capacityWh.coerceAtLeast(0.0))
-                    put("max_watts", maxWatts.coerceAtLeast(0.0))
-                    put("charge_pct", chargePct.coerceIn(0, 100))
-                    put("solar_watts", solarWatts.coerceAtLeast(0.0))
+                    put("output_w", maxWatts.coerceAtLeast(0.0))
+                    put("charge_percent", chargePct.coerceIn(0, 100))
+                    put("solar_input_w", solarWatts.coerceAtLeast(0.0))
                     put("location", location.trim())
                 }
             )
@@ -1433,7 +1466,10 @@ class FieldsteadViewModel(
             repository.patchRecordOfflineFirst(
                 ReadyCollections.POWER_STATIONS,
                 station.id,
-                JSONObject().put("charge_pct", newPct.coerceIn(0, 100))
+                JSONObject().apply {
+                    put("charge_percent", newPct.coerceIn(0, 100))
+                    if (newPct >= 100) put("last_charged", ReadyDateUtil.todayIso())
+                }
             )
         }
     }
@@ -1651,9 +1687,9 @@ class FieldsteadViewModel(
         viewModelScope.launch {
             val body = JSONObject()
                 .put("name", name.trim())
-                .put("fuel_type", fuelType.ifBlank { "gasoline" })
-                .put("running_watts", runningWatts.coerceAtLeast(0.0))
-                .put("starting_watts", startingWatts.coerceAtLeast(0.0))
+                .put("fuel", fuelType.ifBlank { "gasoline" }.let { if (it in ReadyGenerator.FUELS) it else "gasoline" })
+                .put("running_w", runningWatts.coerceAtLeast(0.0))
+                .put("surge_w", startingWatts.coerceAtLeast(0.0))
                 .put("tank_liters", tankLiters.coerceAtLeast(0.0))
                 .put("runtime_hours", runtimeHours.coerceAtLeast(0.0))
                 .put("last_run", lastRun?.trim()?.ifBlank { null } ?: JSONObject.NULL)
@@ -1691,7 +1727,9 @@ class FieldsteadViewModel(
         watts: Double,
         hoursPerDay: Double,
         priority: String,
-        notes: String
+        notes: String,
+        quantity: Int = 1,
+        source: String = "battery"
     ) {
         if (name.isBlank()) return
         viewModelScope.launch {
@@ -1700,6 +1738,9 @@ class FieldsteadViewModel(
                 .put("watts", watts.coerceAtLeast(0.0))
                 .put("hours_per_day", hoursPerDay.coerceIn(0.0, 24.0))
                 .put("priority", priority.ifBlank { "important" })
+                .put("essential", priority != "optional")
+                .put("quantity", quantity.coerceAtLeast(1))
+                .put("source", if (source == "generator") "generator" else "battery")
                 .put("notes", notes.trim())
             if (existingId == null) {
                 repository.createRecordOfflineFirst(ReadyCollections.POWER_LOADS, body)
@@ -1732,10 +1773,12 @@ class FieldsteadViewModel(
             val body = JSONObject()
                 .put("name", name.trim())
                 .put("make_model", makeModel.trim())
-                .put("fuel_type", fuelType.ifBlank { "gasoline" })
-                .put("tank_liters", tankLiters.coerceAtLeast(0.0))
+                .put("fuel", fuelType.ifBlank { "gasoline" }.let { if (it in listOf("gasoline", "diesel", "electric", "other")) it else "other" })
+                .put("tank_l", tankLiters.coerceAtLeast(0.0))
                 .put("fuel_pct", fuelPct.coerceIn(0, 100))
                 .put("range_km", rangeKm.coerceAtLeast(0.0))
+                // Server keeps consumption; full-tank range is derived from it on read.
+                .put("l_per_100km", if (rangeKm > 0.0 && tankLiters > 0.0) tankLiters / rangeKm * 100.0 else JSONObject.NULL)
                 .put("has_kit", hasKit)
                 .put("last_service", lastService?.trim()?.ifBlank { null } ?: JSONObject.NULL)
                 .put("notes", notes.trim())
@@ -1778,10 +1821,10 @@ class FieldsteadViewModel(
         viewModelScope.launch {
             val body = JSONObject()
                 .put("name", name.trim())
-                .put("kind", kind.ifBlank { "evac" })
+                .put("kind", kind.ifBlank { "other" }.let { if (it in WAYPOINT_KINDS) it else "other" })
                 .put("address", address.trim())
                 .put("lat", lat ?: JSONObject.NULL)
-                .put("lng", lng ?: JSONObject.NULL)
+                .put("lon", lng ?: JSONObject.NULL)
                 .put("distance_km", distanceKm ?: JSONObject.NULL)
                 .put("route", route.trim())
                 .put("notes", notes.trim())
@@ -1792,6 +1835,9 @@ class FieldsteadViewModel(
             }
         }
     }
+
+    /** Waypoint kinds the server accepts. */
+    private val WAYPOINT_KINDS = setOf("water", "cache", "shelter", "medical", "fuel", "food", "hazard", "checkpoint", "other")
 
     fun deleteWaypoint(id: Long) {
         viewModelScope.launch {
@@ -1806,6 +1852,13 @@ class FieldsteadViewModel(
             val id = repository.applyScenarioTemplate(template)
             _syncToast.value = "Added plan: ${template.title}"
             onCreated(id)
+        }
+    }
+
+    fun applyDocumentTemplates() {
+        viewModelScope.launch {
+            val added = repository.applyDocumentTemplates()
+            _syncToast.value = if (added == 0) "All standard documents are already listed" else "Added $added standard documents"
         }
     }
 

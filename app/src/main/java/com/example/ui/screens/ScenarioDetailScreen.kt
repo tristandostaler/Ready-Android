@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.AssistChip
+import com.example.data.model.ReadyMember
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -86,8 +89,9 @@ import kotlin.math.roundToInt
 
 private val ScenarioPhases = ScenarioPhase.ORDERED
 private val CrisisLogKinds = listOf("note", "checkin", "decision", "radio", "supplies", "medical", "damage")
-private val ScenarioCategories = listOf("natural", "infrastructure", "weather", "health", "civil", "economic", "other")
-private val ScenarioStrategies = listOf("bug_in", "bug_out", "either")
+// Same values as the Hub's scenarios schema (anything else makes the Hub reject the change).
+private val ScenarioCategories = listOf("natural", "infrastructure", "health", "economic", "security", "personal")
+private val ScenarioStrategies = listOf("shelter-in-place", "evacuate", "either")
 private val ScenarioIcons = listOf("⚠️", "⚡", "❄️", "🔥", "🌊", "🌪️", "🌋", "🩺", "🚗", "📡")
 
 @Composable
@@ -105,6 +109,8 @@ fun ScenarioDetailScreen(
     onAddCrisisLog: (String, String, String, String, String) -> Unit,
     onUpdateCrisisLog: (Long, String, String, String, String, String) -> Unit,
     onDeleteCrisisLog: (Long) -> Unit,
+    members: List<ReadyMember> = emptyList(),
+    onCheckIn: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (bundle == null) {
@@ -157,6 +163,45 @@ fun ScenarioDetailScreen(
     }
 
     val readinessPercent = (bundle.progress * 100f).roundToInt()
+
+    // Crisis-mode banner: first item of each tab's list so it scrolls away instead of pinning.
+    val crisisBanner: @Composable () -> Unit = {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            color = if (sc.active) statusColors.criticalContainer else MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, if (sc.active) statusColors.critical else MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = if (sc.active) Icons.Filled.NotificationsActive else Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = if (sc.active) statusColors.critical else MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (sc.active) "Crisis Mode ACTIVE" else "Crisis Mode Standby",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (sc.active) statusColors.critical else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "${sc.strategy.replace('_', ' ').uppercase()} • ${sc.durationDays} days • Risk ${sc.likelihood}×${sc.impact}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = sc.active,
+                    onCheckedChange = { onToggleActive(sc) },
+                    modifier = Modifier.testTag("scenario_crisis_mode_switch")
+                )
+            }
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -224,45 +269,6 @@ fun ScenarioDetailScreen(
                     }
                 }
 
-                // Crisis Mode Toggle Banner
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    shape = MaterialTheme.shapes.medium,
-                    color = if (sc.active) statusColors.criticalContainer else MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, if (sc.active) statusColors.critical else MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (sc.active) Icons.Filled.NotificationsActive else Icons.Filled.Warning,
-                            contentDescription = null,
-                            tint = if (sc.active) statusColors.critical else MaterialTheme.colorScheme.primary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (sc.active) "Crisis Mode ACTIVE" else "Crisis Mode Standby",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (sc.active) statusColors.critical else MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "${sc.strategy.replace('_', ' ').uppercase()} • ${sc.durationDays} days • Risk ${sc.likelihood}×${sc.impact}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = sc.active,
-                            onCheckedChange = { onToggleActive(sc) },
-                            modifier = Modifier.testTag("scenario_crisis_mode_switch")
-                        )
-                    }
-                }
-
                 TabRow(
                     selectedTabIndex = selectedTab,
                     containerColor = MaterialTheme.colorScheme.background,
@@ -273,35 +279,37 @@ fun ScenarioDetailScreen(
                 }
 
                 if (selectedTab == 0) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        item {
-                            FilterChip(
-                                selected = selectedPhase == "ALL",
-                                onClick = { selectedPhase = "ALL" },
-                                label = { Text("All (${bundle.steps.size})") },
-                                modifier = Modifier.testTag("scenario_phase_chip_all")
-                            )
-                        }
-                        items(allPhaseKeys, key = { "chip_$it" }) { p ->
-                            val count = groupedByPhase[p].orEmpty().size
-                            val chipLabel = if (count > 0) "${ScenarioPhase.displayLabel(p)} ($count)" else ScenarioPhase.displayLabel(p)
-                            FilterChip(
-                                selected = selectedPhase == p,
-                                onClick = { selectedPhase = p },
-                                label = { Text(chipLabel) },
-                                modifier = Modifier.testTag("scenario_phase_chip_$p")
-                            )
-                        }
-                    }
-
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        item(key = "crisis_banner", contentType = "banner") { crisisBanner() }
+                        item(key = "phase_chips", contentType = "chips") {
+                            LazyRow(
+                                contentPadding = PaddingValues(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                item {
+                                    FilterChip(
+                                        selected = selectedPhase == "ALL",
+                                        onClick = { selectedPhase = "ALL" },
+                                        label = { Text("All (${bundle.steps.size})") },
+                                        modifier = Modifier.testTag("scenario_phase_chip_all")
+                                    )
+                                }
+                                items(allPhaseKeys, key = { "chip_$it" }) { p ->
+                                    val count = groupedByPhase[p].orEmpty().size
+                                    val chipLabel = if (count > 0) "${ScenarioPhase.displayLabel(p)} ($count)" else ScenarioPhase.displayLabel(p)
+                                    FilterChip(
+                                        selected = selectedPhase == p,
+                                        onClick = { selectedPhase = p },
+                                        label = { Text(chipLabel) },
+                                        modifier = Modifier.testTag("scenario_phase_chip_$p")
+                                    )
+                                }
+                            }
+                        }
                         // Do-now-only Readiness Progress Summary Card
                         item(key = "do_now_summary") {
                             Surface(
@@ -562,6 +570,31 @@ fun ScenarioDetailScreen(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        item(key = "crisis_banner", contentType = "banner") { crisisBanner() }
+                        if (members.isNotEmpty()) {
+                            item(key = "checkins", contentType = "checkins") {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        "Family check-in · tap who just checked in",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(members, key = { "checkin_${it.id}" }) { m ->
+                                            val last = crisisLog
+                                                .filter { it.kind == "checkin" && it.who.equals(m.name, ignoreCase = true) }
+                                                .maxByOrNull { it.at }
+                                            AssistChip(
+                                                onClick = { onCheckIn(m.name) },
+                                                label = { Text("${m.name} · ${last?.let { formatSince(it.at) } ?: "not yet"}") },
+                                                leadingIcon = { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                                modifier = Modifier.testTag("checkin_${m.id}")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (crisisLog.isEmpty()) {
                             item {
                                 FieldEmptyState(
@@ -935,5 +968,23 @@ private fun ScenarioStepRow(
                 Icon(Icons.Filled.DeleteOutline, "Delete step", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
             }
         }
+    }
+}
+
+
+/** "5 min ago" / "3 h ago" / "2 d ago" for an ISO date-time; blank if it can't be read. */
+private fun formatSince(iso: String): String {
+    // minSdk 24: no java.time without desugaring.
+    val t = listOf("yyyy-MM-dd'T'HH:mm:ss.SSSX", "yyyy-MM-dd'T'HH:mm:ssX", "yyyy-MM-dd'T'HH:mmX").firstNotNullOfOrNull { pattern ->
+        runCatching {
+            java.text.SimpleDateFormat(pattern, java.util.Locale.US).apply { isLenient = false }.parse(iso.trim())?.time
+        }.getOrNull()
+    } ?: return "logged"
+    val mins = ((System.currentTimeMillis() - t) / 60_000L).coerceAtLeast(0L)
+    return when {
+        mins < 1 -> "just now"
+        mins < 60 -> "$mins min ago"
+        mins < 48 * 60 -> "${mins / 60} h ago"
+        else -> "${mins / 1440} d ago"
     }
 }

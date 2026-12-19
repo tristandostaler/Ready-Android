@@ -1,9 +1,10 @@
 package com.example.data.local
 
 data class ScenarioStepTemplate(
-    val phase: String, // before, when, during, after
+    val phase: String, // prepare, trigger, during, after (legacy: before, when)
     val title: String,
-    val detail: String = ""
+    val detail: String = "",
+    val priority: String = ""
 )
 
 data class ScenarioTemplate(
@@ -12,14 +13,22 @@ data class ScenarioTemplate(
     val icon: String,
     val severity: String, // high, medium, low
     val summary: String,
-    val steps: List<ScenarioStepTemplate>
+    val steps: List<ScenarioStepTemplate>,
+    val category: String = "natural",
+    val likelihood: Int = 3,
+    val impact: Int = 0,
+    val durationDays: Int = 3,
+    val strategy: String = "either",
+    val triggers: String = ""
 )
 
 data class KitItemTemplate(
     val text: String,
     val qty: Double = 1.0,
     val unit: String = "pcs",
-    val category: String = "General"
+    val category: String = "General",
+    val priority: String = "normal",
+    val notes: String = ""
 )
 
 data class KitTemplate(
@@ -27,11 +36,18 @@ data class KitTemplate(
     val name: String,
     val kind: String, // kit, go_bag, checklist
     val description: String,
-    val items: List<KitItemTemplate>
+    val items: List<KitItemTemplate>,
+    val icon: String = ""
 )
 
 object ReadyTemplates {
-    val SCENARIOS: List<ScenarioTemplate> = listOf(
+    /** The web app's starter content, so both apps offer the same templates. */
+    val SCENARIOS: List<ScenarioTemplate> get() = ReadyHubTemplates.SCENARIOS
+    val KITS: List<KitTemplate> get() = ReadyHubTemplates.KITS
+    val DOCUMENTS: List<List<String>> get() = ReadyHubTemplates.DOCUMENTS
+
+    /** Earlier Android-only starter content, kept for reference. */
+    val LEGACY_SCENARIOS: List<ScenarioTemplate> = listOf(
         ScenarioTemplate(
             id = "power_outage_72h",
             title = "72-Hour Power Outage",
@@ -124,7 +140,7 @@ object ReadyTemplates {
         )
     )
 
-    val KITS: List<KitTemplate> = listOf(
+    val LEGACY_KITS: List<KitTemplate> = listOf(
         KitTemplate(
             id = "go_bag_72h",
             name = "72-Hour Go-Bag",

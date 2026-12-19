@@ -81,8 +81,9 @@ import com.example.ui.theme.LocalFieldsteadStatusColors
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val VEHICLE_FUEL_TYPES = listOf("gasoline", "diesel", "hybrid", "electric", "lpg")
-private val WAYPOINT_KINDS = listOf("evac", "rally", "water", "fuel", "shelter", "medical", "cache")
+private val VEHICLE_FUEL_TYPES = listOf("gasoline", "diesel", "electric", "other")
+// Same kinds as the server's waypoints schema, so they survive a Hub sync.
+private val WAYPOINT_KINDS = listOf("water", "cache", "shelter", "medical", "fuel", "food", "hazard", "checkpoint", "other")
 
 @Composable
 fun VehiclesRoutesScreen(
@@ -516,7 +517,7 @@ fun VehiclesRoutesScreen(
         val context = LocalContext.current
         val target = editingWaypoint
         var name by remember(target?.id) { mutableStateOf(target?.name ?: "") }
-        var kind by remember(target?.id) { mutableStateOf(target?.kind ?: "evac") }
+        var kind by remember(target?.id) { mutableStateOf(target?.kind ?: "other") }
         var address by remember(target?.id) { mutableStateOf(target?.address ?: "") }
         var lat by remember(target?.id) { mutableStateOf(target?.lat?.toString() ?: "") }
         var lng by remember(target?.id) { mutableStateOf(target?.lng?.toString() ?: "") }

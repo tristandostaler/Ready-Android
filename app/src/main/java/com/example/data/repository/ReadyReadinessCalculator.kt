@@ -16,6 +16,7 @@ import com.example.data.model.ReadyListWithItems
 import com.example.data.model.ReadyMedication
 import com.example.data.model.ReadyMeetingPoint
 import com.example.data.model.ReadyMember
+import com.example.data.model.ReadyNutrition
 import com.example.data.model.ReadyPowerDevice
 import com.example.data.model.ReadyPowerStation
 import com.example.data.model.ReadyRadioChannel
@@ -59,8 +60,13 @@ object ReadyReadinessCalculator {
         val people = members.count { it.kind.lowercase() !in petKinds }.coerceAtLeast(1)
         val pets = members.count { it.kind.lowercase() in petKinds }
 
-        // Water calculation (customizable L/person/day + 0.5 L/pet/day)
-        val waterPerDayL = people * settings.waterPerPersonL + pets * 0.5
+        // Per-member needs (age, weight, sex, activity, overrides; climate for water), as on the Hub.
+        val memberNeeds = members.map {
+            ReadyNutrition.need(it, settings.climate, settings.kcalPerPerson, settings.waterPerPersonL)
+        }
+
+        // Water: sum of member needs; with nobody entered yet, one adult at the household default.
+        val waterPerDayL = if (memberNeeds.isEmpty()) settings.waterPerPersonL else memberNeeds.sumOf { it.waterL }
         val waterNeedL = waterPerDayL * targetDays
         val waterHaveL = inventory
             .filter { it.category.equals("Water", ignoreCase = true) }
@@ -76,7 +82,7 @@ object ReadyReadinessCalculator {
         val waterScore = min(1.0, waterDaysCovered / targetDays)
 
         // Food calculation (customizable kcal/person/day + 350 kcal/pet/day)
-        val foodPerDayKcal = people * settings.kcalPerPerson.toDouble() + pets * 350.0
+        val foodPerDayKcal = if (memberNeeds.isEmpty()) settings.kcalPerPerson.toDouble() else memberNeeds.sumOf { it.kcal.toDouble() }
         val foodHaveKcal = inventory
             .filter { it.category.equals("Food", ignoreCase = true) }
             .sumOf { item ->
@@ -168,7 +174,7 @@ object ReadyReadinessCalculator {
             ReadyAreaMetric("power", "Batteries", resolveScore("power", powerScore), resolveDetail("power", if (powerTotalCount == 0) "Add devices to track" else "$powerReadyCount/$powerTotalCount ready"), "power"),
             ReadyAreaMetric("cash", "Cash", resolveScore("cash", cashScore), resolveDetail("cash", "${cashHave.roundToInt()} / ${cashTarget.roundToInt()} ${settings.currency}"), "cash"),
             ReadyAreaMetric("maintenance", "Maintenance", resolveScore("maintenance", maintenanceScore), resolveDetail("maintenance", if (overdueTasks.isNotEmpty()) "${overdueTasks.size} overdue" else "${openTasks.size} open"), "tasks"),
-            ReadyAreaMetric("skills", "Skills", resolveScore("skills", skillsScore), resolveDetail("skills", if (skills.isEmpty()) "Add household skills" else "${skills.count { it.level == "confident" || it.level == "can_teach" }}/${skills.size} confident"), "skills")
+            ReadyAreaMetric("skills", "Skills", resolveScore("skills", skillsScore), resolveDetail("skills", if (skills.isEmpty()) "Add household skills" else "${skills.count { it.atTarget }}/${skills.size} at target"), "skills")
         )
         val areas = allAreas.filter { customize.isAreaVisible(it.key) }
 
@@ -216,6 +222,42 @@ object ReadyReadinessCalculator {
                 d != null && d in 0L..warnDays
             }.forEach {
                 add(ReadyAlertItem("expiring", "yellow", "${it.name} expiring soon", "Expires ${it.expiryDate ?: ""} · ${it.category}", "supplies_expiring"))
+            }
+            if (customize.isModuleVisible("household")) {
+                medications.forEach { m ->
+                    val d = ReadyDateUtil.daysUntilIsoDate(m.expiryDate) ?: return@forEach
+                    if (d < 0L) add(ReadyAlertItem("expired", "red", "${m.name} expired", "Medication expired ${m.expiryDate}", "household"))
+                    else if (d <= warnDays) add(ReadyAlertItem("expiring", "yellow", "${m.name} expiring soon", "Medication expires ${m.expiryDate}", "household"))
+                }
+            }
+            if (customize.isModuleVisible("tasks")) {
+                tasks.filter { !it.done && it.dueDate != null }.forEach { t ->
+                    val d = ReadyDateUtil.daysUntilIsoDate(t.dueDate) ?: return@forEach
+                    if (d in 0L..7L) add(ReadyAlertItem("due", "yellow", t.title, "Task due ${t.dueDate}", "tasks"))
+                }
+            }
+            // Kits not inspected in 6 months (new kits get two weeks' grace), as on the Hub.
+            lists.map { it.list }.filter { it.kind == "kit" }.forEach { l ->
+                val since = l.lastChecked?.let { ReadyDateUtil.daysSinceIsoDate(it) }
+                val isNew = l.lastChecked == null && (l.id < 0L || (l.createdAt != null && ReadyDateUtil.daysSinceIsoDate(l.createdAt) < 14L))
+                if (!isNew && (since == null || since > 180L)) {
+                    add(
+                        ReadyAlertItem(
+                            "kit_check", "yellow", "Inspect kit \"${l.name}\"",
+                            if (l.lastChecked != null) "Last inspected ${l.lastChecked}" else "Never inspected",
+                            "checklists"
+                        )
+                    )
+                }
+            }
+            if (customize.isModuleVisible("power")) {
+                powerStations.forEach { st ->
+                    if (st.chargePct < 50) {
+                        add(ReadyAlertItem("station_low", "yellow", "${st.name} at ${st.chargePct}%", "Charge it while you have power", "power"))
+                    } else if (st.lastCharged != null && (st.daysSinceCharged() ?: 0L) >= st.rechargeEveryDays) {
+                        add(ReadyAlertItem("station_charge", "yellow", "Top up ${st.name}", "Last charged ${st.lastCharged}", "power"))
+                    }
+                }
             }
             inventory.filter { it.status() == InventoryStatus.LOW_STOCK }.take(6).forEach {
                 add(ReadyAlertItem("low", "yellow", "${it.name} short", "${formatShortQty(it.qty)} / ${formatShortQty(it.targetQty ?: 0.0)} ${it.unit} · ${it.category}", "supplies_low"))

@@ -743,7 +743,7 @@ class FieldsteadRepository(
     // ---------------- Built-In Scenario & Starter Kit Templates ----------------
 
     suspend fun applyScenarioTemplate(template: ScenarioTemplate): Long = withContext(Dispatchers.IO) {
-        val impact = when (template.severity.lowercase()) {
+        val impact = template.impact.takeIf { it in 1..5 } ?: when (template.severity.lowercase()) {
             "high" -> 5
             "medium" -> 3
             else -> 2
@@ -753,24 +753,28 @@ class FieldsteadRepository(
             fields = JSONObject()
                 .put("name", template.title)
                 .put("icon", template.icon)
-                .put("category", "natural")
+                .put("category", com.example.data.model.ReadyEnums.scenarioCategory(template.category))
                 .put("description", template.summary)
-                .put("likelihood", 3)
+                .put("likelihood", template.likelihood.coerceIn(1, 5))
                 .put("impact", impact)
-                .put("duration_days", 3)
-                .put("strategy", "either")
+                .put("duration_days", template.durationDays)
+                .put("strategy", com.example.data.model.ReadyEnums.scenarioStrategy(template.strategy))
+                .apply { if (template.triggers.isNotBlank()) put("triggers", template.triggers) }
                 .put("active", false),
             source = "template"
         )
         template.steps.forEachIndexed { idx, step ->
             val mappedPhase = when (step.phase.lowercase()) {
-                "before" -> "prepare"
-                "when" -> "trigger"
+                "before", "prepare" -> "prepare"
+                "when", "trigger" -> "trigger"
                 "during" -> "during"
                 "after" -> "after"
                 else -> "prepare"
             }
             val stepText = if (step.detail.isNotBlank()) "${step.title} — ${step.detail}" else step.title
+            val priority = step.priority.ifBlank {
+                if (mappedPhase == "trigger" || mappedPhase == "during") "high" else "normal"
+            }
             createRecordOfflineFirst(
                 collection = ReadyCollections.SCENARIO_STEPS,
                 fields = JSONObject()
@@ -778,8 +782,8 @@ class FieldsteadRepository(
                     .put("phase", mappedPhase)
                     .put("text", stepText)
                     .put("done", false)
-                    .put("priority", if (mappedPhase == "trigger" || mappedPhase == "during") "high" else "normal")
-                    .put("sort_order", idx),
+                    .put("priority", priority)
+                    .put("sort", idx),
                 recordHistory = false,
                 source = "template"
             )
@@ -793,7 +797,7 @@ class FieldsteadRepository(
             fields = JSONObject()
                 .put("name", template.name)
                 .put("kind", if (template.kind == "go_bag") "kit" else template.kind)
-                .put("icon", if (template.kind == "go_bag") "🎒" else "🧰")
+                .put("icon", template.icon.ifBlank { if (template.kind == "go_bag") "🎒" else "🧰" })
                 .put("description", template.description),
             source = "template"
         )
@@ -804,16 +808,67 @@ class FieldsteadRepository(
                     .put("list_id", listId)
                     .put("name", item.text)
                     .put("qty", item.qty)
-                    .put("unit", item.unit)
-                    .put("category", item.category)
+                    .apply { if (item.unit.isNotBlank()) put("unit", item.unit) }
+                    .apply { if (item.category.isNotBlank()) put("category", item.category) }
+                    .apply { if (item.notes.isNotBlank()) put("notes", item.notes) }
                     .put("checked", false)
-                    .put("priority", "normal")
-                    .put("sort_order", idx),
+                    .put("priority", item.priority.ifBlank { "normal" })
+                    .put("sort", idx),
                 recordHistory = false,
                 source = "template"
             )
         }
         listId
+    }
+
+    /** Adds the web app's standard document checklist, skipping names already tracked. Returns how many were added. */
+    suspend fun applyDocumentTemplates(): Int = withContext(Dispatchers.IO) {
+        val existing = recordDao.getAllForCollection(ReadyCollections.DOCUMENTS)
+            .filter { !it.isDeleted }
+            .mapNotNull { runCatching { JSONObject(it.payloadJson).optString("name") }.getOrNull()?.trim()?.lowercase() }
+            .toSet()
+        var added = 0
+        com.example.data.local.ReadyTemplates.DOCUMENTS.forEachIndexed { idx, d ->
+            val (name, category, priority, why) = d
+            if (name.trim().lowercase() in existing) return@forEachIndexed
+            createRecordOfflineFirst(
+                collection = ReadyCollections.DOCUMENTS,
+                fields = JSONObject()
+                    .put("name", name)
+                    .put("category", category)
+                    .put("priority", priority)
+                    .put("why", why),
+                recordHistory = false,
+                source = "template"
+            )
+            added++
+        }
+        added
+    }
+
+    /** Copies a list and its items (unchecked), like "Duplicate" on the web Lists page. */
+    suspend fun duplicateListOfflineFirst(listId: Long): Long? = withContext(Dispatchers.IO) {
+        val src = recordDao.getByKey(ReadyCollections.LISTS, listId) ?: return@withContext null
+        val srcJson = runCatching { JSONObject(src.payloadJson) }.getOrNull() ?: return@withContext null
+        val copy = JSONObject()
+        listOf("kind", "icon", "description", "owner", "location", "scenario_id", "sort").forEach { k ->
+            if (srcJson.has(k) && !srcJson.isNull(k)) copy.put(k, srcJson.get(k))
+        }
+        copy.put("name", "${srcJson.optString("name", "List")} (copy)")
+        val newId = createRecordOfflineFirst(ReadyCollections.LISTS, copy)
+        recordDao.getAllForCollection(ReadyCollections.LIST_ITEMS)
+            .filter { !it.isDeleted }
+            .mapNotNull { rec -> runCatching { JSONObject(rec.payloadJson) }.getOrNull() }
+            .filter { it.optLong("list_id", Long.MIN_VALUE) == listId }
+            .forEach { item ->
+                val itemCopy = JSONObject()
+                listOf("name", "qty", "unit", "category", "priority", "notes", "sort").forEach { k ->
+                    if (item.has(k) && !item.isNull(k)) itemCopy.put(k, item.get(k))
+                }
+                itemCopy.put("list_id", newId).put("checked", false)
+                createRecordOfflineFirst(ReadyCollections.LIST_ITEMS, itemCopy, recordHistory = false)
+            }
+        newId
     }
 
     // ---------------- Offline Document Attachment Vault ----------------
@@ -1386,6 +1441,9 @@ class FieldsteadRepository(
             }
 
             try {
+                // Plan settings edited offline (PACE, check-ins, emergency numbers…) go up first.
+                runCatching { pushPendingPlanSettings(activeConfig, onNewCookie) }
+
                 // Phase 1: Pull Hub's authoritative snapshot FIRST so we can detect 3-way conflicts before pushing
                 val initialBootstrap = try {
                     apiClient.fetchBootstrap(activeConfig, onNewCookie)
@@ -1630,6 +1688,9 @@ class FieldsteadRepository(
                 val now = System.currentTimeMillis()
 
                 if (settingsObj != null) {
+                    val stillPending = pendingPlanSettings()
+                    val pk = stillPending.keys()
+                    while (pk.hasNext()) { val k = pk.next(); settingsObj.put(k, stillPending.get(k)) }
                     snapshotDao.upsert(CachedSnapshotEntity("settings", settingsObj.toString(), now))
                     val cur = themePreferences.getHouseholdSettingsSnapshot()
                     themePreferences.saveHouseholdSettings(
@@ -1653,6 +1714,19 @@ class FieldsteadRepository(
                         mutationDao.getAllOrdered().map { it.collection to it.recordId } +
                             conflictDao.getAll().map { it.collection to it.recordId }
                         ).toSet()
+
+                    // The Hub drops fields its schema doesn't know (barcode, generator last run, vehicle make…).
+                    // Remember them so the Hub copy doesn't erase what this device keeps on its own.
+                    val localOnlyFields = HashMap<Pair<String, Long>, JSONObject>()
+                    ReadyCollections.ALL_SYNCED.forEach { col ->
+                        recordDao.getAllForCollection(col).forEach { rec ->
+                            if (rec.recordId > 0L) {
+                                runCatching { JSONObject(rec.payloadJson) }.getOrNull()?.let {
+                                    localOnlyFields[col to rec.recordId] = it
+                                }
+                            }
+                        }
+                    }
 
                     // Hub is the source of truth: replace ALL non-queued local data (including starter seed data!)
                     // while keeping queued offline mutations & open conflicts intact.
@@ -1678,6 +1752,13 @@ class FieldsteadRepository(
                             val id = row.optLong("id", -1L)
                             if (id <= 0L) continue
                             if ((colName to id) in protectedKeys) continue
+                            localOnlyFields[colName to id]?.let { old ->
+                                val oldKeys = old.keys()
+                                while (oldKeys.hasNext()) {
+                                    val k = oldKeys.next()
+                                    if (!row.has(k)) row.put(k, old.get(k))
+                                }
+                            }
                             val rowStr = row.toString()
                             toUpsert.add(
                                 ReadyRecordEntity(
@@ -2301,6 +2382,52 @@ class FieldsteadRepository(
         }
     }
 
+    // ---------------- Hub plan settings (PACE, check-ins, emergency numbers, shut-offs…) ----------------
+    // The Hub's own settings keys, cached from the last bootstrap. Edits apply locally at once, are kept
+    // in "settings_pending" until the Hub accepts them, and are re-applied over any Hub copy until then.
+
+    fun observePlanSettings(): Flow<JSONObject> =
+        snapshotDao.observeSnapshot("settings").map { snap ->
+            runCatching { JSONObject(snap?.payloadJson ?: "{}") }.getOrDefault(JSONObject())
+        }
+
+    private suspend fun pendingPlanSettings(): JSONObject =
+        runCatching { JSONObject(snapshotDao.getSnapshot("settings_pending")?.payloadJson ?: "{}") }.getOrDefault(JSONObject())
+
+    suspend fun savePlanSettings(changes: JSONObject) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val current = runCatching { JSONObject(snapshotDao.getSnapshot("settings")?.payloadJson ?: "{}") }.getOrDefault(JSONObject())
+        val pending = pendingPlanSettings()
+        val keys = changes.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            current.put(k, changes.get(k))
+            pending.put(k, changes.get(k))
+        }
+        snapshotDao.upsert(CachedSnapshotEntity("settings", current.toString(), now))
+        snapshotDao.upsert(CachedSnapshotEntity("settings_pending", pending.toString(), now))
+        val cfg = themePreferences.getServerConfigSnapshot()
+        if (cfg.isConfigured && _isNetworkOnline.value) {
+            repoScope.launch {
+                runCatching { pushPendingPlanSettings(cfg) { c -> themePreferences.saveSessionCookie(c) } }
+            }
+        }
+    }
+
+    private suspend fun pushPendingPlanSettings(cfg: ServerConfig, onNewCookie: suspend (String) -> Unit) {
+        val pending = pendingPlanSettings()
+        if (pending.length() == 0) return
+        apiClient.updateSettings(cfg, onNewCookie, pending.toString())
+        // Only clear what was sent; anything edited meanwhile stays queued.
+        val after = pendingPlanSettings()
+        val sent = pending.keys()
+        while (sent.hasNext()) {
+            val k = sent.next()
+            if (after.has(k) && after.get(k).toString() == pending.get(k).toString()) after.remove(k)
+        }
+        snapshotDao.upsert(CachedSnapshotEntity("settings_pending", after.toString(), System.currentTimeMillis()))
+    }
+
     // ---------------- Household Settings Sync & Backup / Import ----------------
 
     suspend fun saveHouseholdSettingsOfflineFirst(settings: HouseholdSettings) = withContext(Dispatchers.IO) {
@@ -2314,12 +2441,11 @@ class FieldsteadRepository(
                         put("location", settings.location.trim())
                         put("climate", settings.climate.trim().ifBlank { "temperate" })
                         put("target_days", settings.targetDays.coerceIn(1, 365))
-                        put("water_per_person_l", settings.waterPerPersonL.coerceIn(1.0, 20.0))
-                        put("kcal_per_person", settings.kcalPerPerson.coerceIn(800, 5000))
+                        // water/kcal per person and expiry warning days are phone-only: the Hub rejects the
+                        // whole update when it sees a setting it doesn't know.
                         put("cash_target", settings.cashTarget.coerceAtLeast(0.0))
                         put("currency", settings.currency.trim().uppercase().ifBlank { "USD" })
                         put("units", if (settings.isImperial) "imperial" else "metric")
-                        put("expiry_warn_days", settings.expiryWarnDays.coerceIn(7, 365))
                     }
                     apiClient.updateSettings(cfg, { c -> themePreferences.saveSessionCookie(c) }, payload.toString())
                 }

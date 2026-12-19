@@ -1,5 +1,15 @@
 package com.example.ui.screens
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.AnnotatedString
+import com.example.data.local.BuiltInReferenceCard
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -233,10 +243,11 @@ fun ReferenceCardsList(
     onEdit: (ReadyReferenceCard) -> Unit,
     onDelete: (Long) -> Unit,
     onAddCard: () -> Unit,
+    builtInCards: List<BuiltInReferenceCard> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        if (cards.isEmpty()) {
+        if (cards.isEmpty() && builtInCards.isEmpty()) {
             Box(modifier = Modifier.widthIn(max = 840.dp).padding(16.dp)) {
                 FieldEmptyState(
                     icon = Icons.Filled.MenuBook,
@@ -255,6 +266,17 @@ fun ReferenceCardsList(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Built-in cards first (read-only, same as the web Field tools → Reference), then the household's own.
+                items(builtInCards, key = { "builtin_${it.key}" }) { card ->
+                    BuiltInReferenceCardItem(card)
+                }
+                if (cards.isEmpty()) {
+                    item(key = "own_cards_empty") {
+                        OutlinedButton(onClick = onAddCard, modifier = Modifier.fillMaxWidth()) {
+                            Text("Add your own card (gas shut-off, well pump reset…)")
+                        }
+                    }
+                }
                 items(cards, key = { it.id }) { card ->
                     ReferenceCardItem(
                         card = card,
@@ -263,6 +285,57 @@ fun ReferenceCardsList(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BuiltInReferenceCardItem(card: BuiltInReferenceCard) {
+    var expanded by rememberSaveable(card.key) { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .clickable { expanded = !expanded }
+            .testTag("builtin_reference_${card.key}"),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(text = card.icon, style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = card.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (expanded) {
+                Text(
+                    text = markdownLite(card.body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+/** **bold**, "- " bullets and "1. " lines, the subset reference cards use. */
+internal fun markdownLite(text: String): AnnotatedString = buildAnnotatedString {
+    text.lines().forEachIndexed { i, raw ->
+        if (i > 0) append("\n")
+        val line = if (raw.startsWith("- ")) "•  " + raw.removePrefix("- ") else raw
+        val parts = line.split("**")
+        parts.forEachIndexed { idx, part ->
+            if (idx % 2 == 1) withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(part) } else append(part)
         }
     }
 }
@@ -332,7 +405,7 @@ private fun ReferenceCardItem(
                 }
             }
             Text(
-                text = card.body.replace("**", ""),
+                text = markdownLite(card.body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

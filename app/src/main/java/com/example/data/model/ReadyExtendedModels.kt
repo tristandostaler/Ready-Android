@@ -42,24 +42,40 @@ data class ReadyGenerator(
     val oilChanged: String?,
     val location: String,
     val notes: String,
-    val isDirty: Boolean
+    val isDirty: Boolean,
+    // Server (shtf-planner) fields
+    val model: String = "",
+    val kind: String = "inverter",
+    val runsOn: String = "gasoline",
+    val runningWattsPropane: Double? = null,
+    val surgeWattsPropane: Double? = null,
+    val inventoryId: Long? = null
 ) {
     companion object {
+        /** Server fuel enum: gasoline, dual-fuel, tri-fuel, propane, diesel. */
+        val FUELS = listOf("gasoline", "dual-fuel", "tri-fuel", "propane", "diesel")
+
         fun fromRecord(rec: ReadyRecordEntity): ReadyGenerator {
             val j = runCatching { JSONObject(rec.payloadJson) }.getOrDefault(JSONObject())
             return ReadyGenerator(
                 id = rec.recordId,
                 name = j.extStr("name", "Generator"),
-                fuelType = j.extStr("fuel_type", "gasoline"),
-                runningWatts = j.extDbl("running_watts", 0.0),
-                startingWatts = j.extDbl("starting_watts", 0.0),
+                fuelType = j.extStrOrNull("fuel") ?: j.extStr("fuel_type", "gasoline"),
+                runningWatts = j.extDblOrNull("running_w") ?: j.extDbl("running_watts", 0.0),
+                startingWatts = j.extDblOrNull("surge_w") ?: j.extDbl("starting_watts", 0.0),
                 tankLiters = j.extDbl("tank_liters", 0.0),
                 runtimeHours = j.extDbl("runtime_hours", 0.0),
                 lastRun = j.extStrOrNull("last_run"),
                 oilChanged = j.extStrOrNull("oil_changed"),
                 location = j.extStr("location", ""),
                 notes = j.extStr("notes", ""),
-                isDirty = rec.isDirty
+                isDirty = rec.isDirty,
+                model = j.extStr("model", ""),
+                kind = j.extStr("kind", "inverter"),
+                runsOn = j.extStr("runs_on", "gasoline"),
+                runningWattsPropane = j.extDblOrNull("running_w_propane"),
+                surgeWattsPropane = j.extDblOrNull("surge_w_propane"),
+                inventoryId = if (j.isNull("inventory_id") || !j.has("inventory_id")) null else j.optLong("inventory_id")
             )
         }
     }
@@ -72,9 +88,13 @@ data class ReadyPowerLoad(
     val hoursPerDay: Double,
     val priority: String,
     val notes: String,
-    val isDirty: Boolean
+    val isDirty: Boolean,
+    val quantity: Int = 1,
+    /** "battery" (stored power) or "generator" (counts toward fuel), as on the server. */
+    val source: String = "battery",
+    val essential: Boolean = priority != "optional"
 ) {
-    val whPerDay: Double get() = watts * hoursPerDay
+    val whPerDay: Double get() = watts * hoursPerDay * quantity.coerceAtLeast(1)
 
     companion object {
         fun fromRecord(rec: ReadyRecordEntity): ReadyPowerLoad {
@@ -84,9 +104,17 @@ data class ReadyPowerLoad(
                 name = j.extStr("name", "Power Load"),
                 watts = j.extDbl("watts", 0.0),
                 hoursPerDay = j.extDbl("hours_per_day", 1.0),
-                priority = j.extStr("priority", "important"),
+                // The server keeps "essential" (bool); "priority" is the older Android-only key.
+                priority = when {
+                    j.has("essential") && !j.isNull("essential") -> if (j.extBool("essential", true)) "critical" else "optional"
+                    else -> j.extStr("priority", "important")
+                },
                 notes = j.extStr("notes", ""),
-                isDirty = rec.isDirty
+                isDirty = rec.isDirty,
+                quantity = j.extInt("quantity", 1).coerceAtLeast(1),
+                source = j.extStr("source", "battery").ifBlank { "battery" },
+                essential = if (j.has("essential") && !j.isNull("essential")) j.extBool("essential", true)
+                    else j.extStr("priority", "important") != "optional"
             )
         }
     }
@@ -103,9 +131,20 @@ data class ReadyVehicle(
     val hasKit: Boolean,
     val lastService: String?,
     val notes: String,
-    val isDirty: Boolean
+    val isDirty: Boolean,
+    val lPer100km: Double? = null,
+    val extraL: Double = 0.0,
+    val seats: Int = 5
 ) {
-    val estimatedRangeKm: Double get() = rangeKm * (fuelPct.coerceIn(0, 100) / 100.0)
+    /** Range on the current tank plus fuel carried in cans. */
+    val estimatedRangeKm: Double get() {
+        val per100 = lPer100km
+        return if (per100 != null && per100 > 0.0) {
+            (tankLiters * fuelPct.coerceIn(0, 100) / 100.0 + extraL) / per100 * 100.0
+        } else {
+            rangeKm * (fuelPct.coerceIn(0, 100) / 100.0)
+        }
+    }
 
     companion object {
         fun fromRecord(rec: ReadyRecordEntity): ReadyVehicle {
@@ -114,14 +153,22 @@ data class ReadyVehicle(
                 id = rec.recordId,
                 name = j.extStr("name", "Vehicle"),
                 makeModel = j.extStr("make_model", ""),
-                fuelType = j.extStr("fuel_type", "gasoline"),
-                tankLiters = j.extDbl("tank_liters", 55.0),
+                fuelType = j.extStrOrNull("fuel") ?: j.extStr("fuel_type", "gasoline"),
+                tankLiters = j.extDblOrNull("tank_l") ?: j.extDbl("tank_liters", 55.0),
                 fuelPct = j.extInt("fuel_pct", 75).coerceIn(0, 100),
-                rangeKm = j.extDbl("range_km", 550.0),
+                rangeKm = run {
+                    // Server stores consumption (l_per_100km); full-tank range is derived from it.
+                    val tank = j.extDblOrNull("tank_l") ?: j.extDbl("tank_liters", 55.0)
+                    val per100 = j.extDblOrNull("l_per_100km")
+                    if (per100 != null && per100 > 0.0) tank / per100 * 100.0 else j.extDbl("range_km", 550.0)
+                },
                 hasKit = j.extBool("has_kit", false),
                 lastService = j.extStrOrNull("last_service"),
                 notes = j.extStr("notes", ""),
-                isDirty = rec.isDirty
+                isDirty = rec.isDirty,
+                lPer100km = j.extDblOrNull("l_per_100km"),
+                extraL = j.extDbl("extra_l", 0.0),
+                seats = j.extInt("seats", 5)
             )
         }
     }
@@ -145,10 +192,10 @@ data class ReadyWaypoint(
             return ReadyWaypoint(
                 id = rec.recordId,
                 name = j.extStr("name", "Waypoint"),
-                kind = j.extStr("kind", "evac"),
+                kind = j.extStr("kind", "other"),
                 address = j.extStr("address", ""),
                 lat = j.extDblOrNull("lat"),
-                lng = j.extDblOrNull("lng"),
+                lng = j.extDblOrNull("lon") ?: j.extDblOrNull("lng"),
                 distanceKm = j.extDblOrNull("distance_km"),
                 route = j.extStr("route", ""),
                 notes = j.extStr("notes", ""),

@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.data.model.SkillFields
+import com.example.data.local.ReadyBuiltInReference
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -163,7 +165,7 @@ fun PowerScreen(
     onSaveGenerator: (Long?, String, String, Double, Double, Double, Double, String?, String?, String, String) -> Unit,
     onExerciseGenerator: (ReadyGenerator) -> Unit,
     onDeleteGenerator: (Long) -> Unit,
-    onSavePowerLoad: (Long?, String, Double, Double, String, String) -> Unit,
+    onSavePowerLoad: (Long?, String, Double, Double, String, String, Int, String) -> Unit,
     onDeletePowerLoad: (Long) -> Unit,
     onCreateDevice: (String, String, Int, Int, String) -> Unit,
     onUpdateDevice: (Long, String, String, Int, Int, Double?, String) -> Unit,
@@ -177,12 +179,15 @@ fun PowerScreen(
     var editingLoad by remember { mutableStateOf<ReadyPowerLoad?>(null) }
     var editingDevice by remember { mutableStateOf<ReadyPowerDevice?>(null) }
 
-    val totalLoadWhPerDay = remember(powerLoads) { powerLoads.sumOf { it.whPerDay } }
-    val criticalLoadWhPerDay = remember(powerLoads) {
-        powerLoads.filter { it.priority.equals("critical", true) }.sumOf { it.whPerDay }
-    }
-    val totalStoredWh = remember(powerStations) {
-        powerStations.sumOf { it.capacityWh * (it.chargePct / 100.0) }
+    // Same rules as the web Power page: only battery-sourced loads drain stored power,
+    // and stored power is what is usable now (units × usable % × charge).
+    val batteryLoads = remember(powerLoads) { powerLoads.filter { !it.source.equals("generator", true) } }
+    val totalLoadWhPerDay = remember(batteryLoads) { batteryLoads.sumOf { it.whPerDay } }
+    val criticalLoadWhPerDay = remember(batteryLoads) { batteryLoads.filter { it.essential }.sumOf { it.whPerDay } }
+    val totalStoredWh = remember(powerStations) { powerStations.sumOf { it.usableWhNow } }
+    val solarWhPerDay = remember(powerStations) { powerStations.sumOf { it.solarWhPerDay(4.0) } }
+    val generatorLoadW = remember(powerLoads) {
+        powerLoads.filter { it.source.equals("generator", true) }.sumOf { it.watts * it.quantity.coerceAtLeast(1) }
     }
 
     Scaffold(
@@ -295,11 +300,41 @@ fun PowerScreen(
                                                 },
                                                 height = 6.dp
                                             )
+                                            var draftPct by remember(st.id, st.chargePct) { mutableStateOf(st.chargePct.toFloat()) }
                                             Slider(
-                                                value = st.chargePct.toFloat(),
-                                                onValueChange = { onUpdateStationCharge(st, it.roundToInt()) },
+                                                value = draftPct,
+                                                onValueChange = { draftPct = it },
+                                                onValueChangeFinished = {
+                                                    val pct = draftPct.roundToInt()
+                                                    if (pct != st.chargePct) onUpdateStationCharge(st, pct)
+                                                },
                                                 valueRange = 0f..100f
                                             )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                val since = st.daysSinceCharged()
+                                                ReadyBadge(
+                                                    text = when {
+                                                        since == null -> "Never logged a full charge"
+                                                        since == 0L -> "Charged today"
+                                                        else -> "Charged $since d ago"
+                                                    },
+                                                    tone = if (st.rechargeDue()) ReadyTone.YELLOW else ReadyTone.GREEN
+                                                )
+                                                Text(
+                                                    "${st.usableWhNow.roundToInt()} Wh usable",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Spacer(Modifier.weight(1f))
+                                                if (st.chargePct < 100 || since != 0L) {
+                                                    OutlinedButton(onClick = { onUpdateStationCharge(st, 100) }) {
+                                                        Text("Fully charged")
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -397,7 +432,7 @@ fun PowerScreen(
                                     ) {
                                         Text("Daily Power Budget", style = MaterialTheme.typography.titleSmall)
                                         Text(
-                                            text = "Total: ${totalLoadWhPerDay.roundToInt()} Wh/day · Critical: ${criticalLoadWhPerDay.roundToInt()} Wh/day",
+                                            text = "On batteries: ${totalLoadWhPerDay.roundToInt()} Wh/day · Essentials: ${criticalLoadWhPerDay.roundToInt()} Wh/day",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -407,11 +442,34 @@ fun PowerScreen(
                                             Text(
                                                 text = String.format(
                                                     java.util.Locale.US,
-                                                    "Stored %.0f Wh covers %.1f days all loads (%.1f days critical only)",
+                                                    "Usable %.0f Wh covers %.1f days all loads (%.1f days essentials only)",
                                                     totalStoredWh, days, critDays
                                                 ),
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        if (solarWhPerDay > 0) {
+                                            val net = solarWhPerDay - criticalLoadWhPerDay
+                                            Text(
+                                                text = "Solar adds ~${solarWhPerDay.roundToInt()} Wh/day (4 sun-hours)" +
+                                                    if (net >= 0) " — enough for essentials indefinitely" else " — essentials still use ${(-net).roundToInt()} Wh/day from storage",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (generatorLoadW > 0) {
+                                            val maxGen = generators.maxOfOrNull { it.runningWatts } ?: 0.0
+                                            Text(
+                                                text = "Generator loads: ${generatorLoadW.roundToInt()} W at once" +
+                                                    when {
+                                                        generators.isEmpty() -> " — no generator listed"
+                                                        generatorLoadW > maxGen -> " — over the largest generator's ${maxGen.roundToInt()} W running rating"
+                                                        else -> ""
+                                                    },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (generators.isEmpty() || generatorLoadW > maxGen) LocalFieldsteadStatusColors.current.critical
+                                                else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }
@@ -455,7 +513,7 @@ fun PowerScreen(
                                                     ReadyBadge(load.priority.uppercase(), tone)
                                                 }
                                                 Text(
-                                                    "${load.watts.roundToInt()} W × ${String.format(java.util.Locale.US, "%.1f", load.hoursPerDay)} h/day = ${load.whPerDay.roundToInt()} Wh/day",
+                                                    (if (load.quantity > 1) "${load.quantity} × " else "") + "${load.watts.roundToInt()} W × ${String.format(java.util.Locale.US, "%.1f", load.hoursPerDay)} h/day = ${load.whPerDay.roundToInt()} Wh/day" + if (load.source == "generator") " · generator" else "",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -609,7 +667,7 @@ fun PowerScreen(
                 ) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name (e.g. Honda EU2200i) *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("gasoline", "propane", "dual-fuel", "diesel", "inverter")) { f ->
+                        items(ReadyGenerator.FUELS) { f ->
                             FilterChip(selected = fuelType.equals(f, true), onClick = { fuelType = f }, label = { Text(f) })
                         }
                     }
@@ -663,6 +721,8 @@ fun PowerScreen(
         var hoursPerDay by remember(target?.id) { mutableStateOf(target?.hoursPerDay?.toString() ?: "6") }
         var priority by remember(target?.id) { mutableStateOf(target?.priority ?: "critical") }
         var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
+        var quantity by remember(target?.id) { mutableStateOf((target?.quantity ?: 1).toString()) }
+        var source by remember(target?.id) { mutableStateOf(target?.source ?: "battery") }
 
         AlertDialog(
             onDismissRequest = { showAdd = false; editingLoad = null },
@@ -682,6 +742,18 @@ fun PowerScreen(
                             FilterChip(selected = priority.equals(p, true), onClick = { priority = p }, label = { Text(p.replaceFirstChar { it.uppercase() }) })
                         }
                     }
+                    Text(
+                        if (priority == "optional") "Nice to have — left out of the essentials runtime" else "Essential — counted in the essentials runtime",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(value = quantity, onValueChange = { quantity = it.filter { c -> c.isDigit() } }, label = { Text("Quantity") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text("Runs from", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("battery" to "Stored power", "generator" to "Generator").forEach { (v, label) ->
+                            FilterChip(selected = source == v, onClick = { source = v }, label = { Text(label) })
+                        }
+                    }
                     OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth())
                 }
             },
@@ -695,7 +767,9 @@ fun PowerScreen(
                             watts.toDoubleOrNull() ?: 0.0,
                             hoursPerDay.toDoubleOrNull() ?: 1.0,
                             priority,
-                            notes
+                            notes,
+                            quantity.toIntOrNull()?.coerceAtLeast(1) ?: 1,
+                            source
                         )
                         showAdd = false
                         editingLoad = null
@@ -767,8 +841,7 @@ fun SkillsScreen(
     skills: List<ReadySkill>,
     onBack: () -> Unit,
     onCycleLevel: (ReadySkill) -> Unit,
-    onCreateSkill: (String, String, String, String) -> Unit,
-    onUpdateSkill: (Long, String, String, String, String?, String) -> Unit,
+    onSaveSkill: (Long?, SkillFields) -> Unit,
     onDeleteSkill: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -817,9 +890,9 @@ fun SkillsScreen(
                     }
                 } else {
                     items(skills, key = { it.id }) { sk ->
-                        val tone = when (sk.level.lowercase()) {
-                            "can_teach", "confident" -> ReadyTone.GREEN
-                            "learning" -> ReadyTone.YELLOW
+                        val tone = when {
+                            sk.atTarget -> ReadyTone.GREEN
+                            sk.levelNum > 0 -> ReadyTone.YELLOW
                             else -> ReadyTone.NEUTRAL
                         }
                         ReadyCard(
@@ -835,12 +908,20 @@ fun SkillsScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(sk.name, style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        "${sk.category}${sk.lastPracticed?.let { " · Practiced $it" } ?: ""}",
+                                        listOfNotNull(
+                                            sk.category,
+                                            sk.who.takeIf { it.isNotBlank() },
+                                            if (sk.atTarget) "at target" else "target ${sk.targetLevel}/5",
+                                            sk.lastPracticed?.let { "practiced $it" }
+                                        ).joinToString(" · "),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     if (sk.notes.isNotBlank()) {
                                         Text(sk.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    if (sk.resources.isNotBlank()) {
+                                        Text("Resources: ${sk.resources}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                                 ReadyBadge(sk.levelLabel, tone)
@@ -865,10 +946,12 @@ fun SkillsScreen(
         val target = editingSkill
         var name by remember(target?.id) { mutableStateOf(target?.name ?: "") }
         var cat by remember(target?.id) { mutableStateOf(target?.category ?: "First Aid") }
-        var level by remember(target?.id) { mutableStateOf(target?.level ?: "learning") }
+        var level by remember(target?.id) { mutableStateOf(target?.levelNum ?: 0) }
+        var targetLevel by remember(target?.id) { mutableStateOf(target?.targetLevel ?: 3) }
+        var who by remember(target?.id) { mutableStateOf(target?.who ?: "") }
+        var resources by remember(target?.id) { mutableStateOf(target?.resources ?: "") }
         var lastPracticed by remember(target?.id) { mutableStateOf(target?.lastPracticed ?: "") }
         var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
-        val levels = listOf("none" to "Not started", "learning" to "Learning", "confident" to "Confident", "can_teach" to "Can teach")
         AlertDialog(
             onDismissRequest = { showAdd = false; editingSkill = null },
             title = { Text(if (target == null) "Add Skill" else "Edit Skill") },
@@ -879,11 +962,20 @@ fun SkillsScreen(
                 ) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Skill (e.g. Stop the Bleed / Gas shutoff)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = cat, onValueChange = { cat = it }, label = { Text("Category") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text("Level: ${ReadySkill.LEVEL_NAMES[level]}", style = MaterialTheme.typography.labelMedium)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(levels) { (lv, lbl) ->
-                            FilterChip(selected = level.equals(lv, true), onClick = { level = lv }, label = { Text(lbl) })
+                        items((0..5).toList()) { lv ->
+                            FilterChip(selected = level == lv, onClick = { level = lv }, label = { Text("$lv") })
                         }
                     }
+                    Text("Target: ${ReadySkill.LEVEL_NAMES[targetLevel]}", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items((0..5).toList()) { lv ->
+                            FilterChip(selected = targetLevel == lv, onClick = { targetLevel = lv }, label = { Text("$lv") })
+                        }
+                    }
+                    OutlinedTextField(value = who, onValueChange = { who = it }, label = { Text("Who has it") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = resources, onValueChange = { resources = it }, label = { Text("Courses, books, videos") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         value = lastPracticed,
                         onValueChange = { lastPracticed = it },
@@ -898,11 +990,10 @@ fun SkillsScreen(
             confirmButton = {
                 Button(onClick = {
                     if (name.isNotBlank()) {
-                        if (target == null) {
-                            onCreateSkill(name, cat, level, notes)
-                        } else {
-                            onUpdateSkill(target.id, name, cat, level, lastPracticed.trim().ifBlank { null }, notes)
-                        }
+                        onSaveSkill(
+                            target?.id,
+                            SkillFields(name, cat, level, targetLevel, who, resources, lastPracticed.trim().ifBlank { null }, notes)
+                        )
                         showAdd = false
                         editingSkill = null
                     }
@@ -930,6 +1021,22 @@ fun ShoppingScreen(
     var quickItem by rememberSaveable { mutableStateOf("") }
     var editingItem by remember { mutableStateOf<ReadyListItem?>(null) }
     val primaryList = shoppingLists.firstOrNull()
+    var confirmClear by remember { mutableStateOf(false) }
+    val boughtToClear = shoppingLists.flatMap { it.items }.filter { it.checked }
+    if (confirmClear && boughtToClear.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Remove ${boughtToClear.size} bought items?") },
+            text = { Text("Remember to update quantities in Supplies.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    boughtToClear.forEach { onDeleteItem(it.id) }
+                    confirmClear = false
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
+        )
+    }
 
     Scaffold(
         modifier = modifier
@@ -1020,6 +1127,15 @@ fun ShoppingScreen(
                     }
 
                     val allItems = shoppingLists.flatMap { it.items }.sortedBy { it.checked }
+                    val boughtItems = allItems.filter { it.checked }
+                    if (boughtItems.isNotEmpty()) {
+                        item(key = "clear_bought") {
+                            OutlinedButton(
+                                onClick = { confirmClear = true },
+                                shape = RoundedCornerShape(10.dp)
+                            ) { Text("Clear ${boughtItems.size} bought") }
+                        }
+                    }
                     if (allItems.isEmpty()) {
                         item {
                             Text(
@@ -1182,6 +1298,13 @@ fun FieldToolsScreen(
         }
     }
 
+    val filteredBuiltInCards = remember(searchQuery) {
+        val query = searchQuery.trim().lowercase()
+        ReadyBuiltInReference.CARDS.filter { card ->
+            query.isEmpty() || card.title.lowercase().contains(query) || card.body.lowercase().contains(query)
+        }
+    }
+
     val filteredCards = remember(referenceCards, searchQuery) {
         val query = searchQuery.trim().lowercase()
         referenceCards.filter { card ->
@@ -1261,8 +1384,8 @@ fun FieldToolsScreen(
             if (searchQuery.isNotBlank()) "Manuals · \"${searchQuery.trim()}\" (${filteredGuides.size})"
             else "Field Manuals · $filterLabel (${filteredGuides.size})"
         }
-        1 -> if (searchQuery.isNotBlank()) "Cards · \"${searchQuery.trim()}\" (${filteredCards.size})"
-        else "Household Cards (${filteredCards.size})"
+        1 -> if (searchQuery.isNotBlank()) "Cards · \"${searchQuery.trim()}\" (${filteredBuiltInCards.size + filteredCards.size})"
+        else "Reference cards (${filteredBuiltInCards.size + filteredCards.size})"
         2 -> "Calculators · ${selectedCalcFilter.label}"
         else -> "Compass & Offline GPS"
     }
@@ -1452,6 +1575,7 @@ fun FieldToolsScreen(
                 )
                 1 -> ReferenceCardsList(
                     cards = filteredCards,
+                    builtInCards = filteredBuiltInCards,
                     listState = cardsListState,
                     onEdit = { editingCard = it },
                     onDelete = onDeleteReferenceCard,

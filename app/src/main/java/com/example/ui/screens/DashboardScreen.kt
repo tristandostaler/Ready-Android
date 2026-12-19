@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import com.example.data.model.ReadyPlanSettings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -96,9 +99,17 @@ fun DashboardScreen(
     onNavigateRoute: (String) -> Unit,
     onNavigateSupplies: (InventoryQuickFilter, String?) -> Unit,
     onOpenScenario: (Long) -> Unit,
+    planSettings: ReadyPlanSettings = ReadyPlanSettings(),
     modifier: Modifier = Modifier
 ) {
     val statusColors = LocalFieldsteadStatusColors.current
+    // Ticks once a minute so the crisis clock stays current.
+    val nowMillis by produceState(System.currentTimeMillis()) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            value = System.currentTimeMillis()
+        }
+    }
     val activeScenarios = scenarios.filter { it.scenario.active }
     val sortedScenarios = scenarios.sortedByDescending { it.scenario.likelihood * it.scenario.impact }
     val cardSpacing = if (customizeSettings.compactMode) 10.dp else 16.dp
@@ -154,6 +165,26 @@ fun DashboardScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Spacer(modifier = Modifier.height(6.dp))
+                                        val since = crisisElapsed(scBundle.scenario.activatedAt, nowMillis)
+                                        val next = planSettings.nextCheckin(nowMillis)
+                                        val clock = listOfNotNull(
+                                            since?.let { "Started $it ago" },
+                                            next?.let { (c, at) ->
+                                                val mins = ((at - nowMillis) / 60_000L).coerceAtLeast(0L)
+                                                val whenText = if (mins == 0L) "now" else if (mins < 60) "in $mins min" else "at " +
+                                                    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(at))
+                                                "Radio check-in $whenText" + (c.channel.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
+                                            }
+                                        )
+                                        if (clock.isNotEmpty()) {
+                                            Text(
+                                                text = clock.joinToString(" · "),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = statusColors.critical,
+                                                modifier = Modifier.testTag("dashboard_crisis_clock")
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                        }
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             ReadyBadge(
                                                 text = "Water ${"%.1f".format(metrics.waterDaysCovered)}d",
@@ -1006,4 +1037,19 @@ private fun formatMoneyShort(amount: Double, currency: String): String {
         else -> "$currency "
     }
     return "$sym${amount.roundToInt()}"
+}
+
+
+/** "3 h 20 min" since a scenario's activated_at; null if unknown. */
+private fun crisisElapsed(activatedAt: String?, now: Long): String? {
+    if (activatedAt.isNullOrBlank()) return null
+    val t = listOf("yyyy-MM-dd'T'HH:mm:ss.SSSX", "yyyy-MM-dd'T'HH:mm:ssX").firstNotNullOfOrNull { p ->
+        runCatching { java.text.SimpleDateFormat(p, java.util.Locale.US).parse(activatedAt.trim())?.time }.getOrNull()
+    } ?: return null
+    val mins = ((now - t) / 60_000L).coerceAtLeast(0L)
+    return when {
+        mins < 60 -> "$mins min"
+        mins < 48 * 60 -> "${mins / 60} h ${mins % 60} min"
+        else -> "${mins / 1440} d ${(mins % 1440) / 60} h"
+    }
 }

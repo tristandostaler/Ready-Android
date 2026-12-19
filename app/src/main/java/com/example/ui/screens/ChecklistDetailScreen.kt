@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import com.example.data.model.ReadyDateUtil
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -94,6 +100,8 @@ fun ChecklistDetailScreen(
     onDeleteItem: (Long) -> Unit,
     onResetChecklist: (Long) -> Unit,
     onDeleteChecklist: (Long) -> Unit,
+    onMarkInspected: (Long) -> Unit = {},
+    onDuplicate: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (bundle == null) {
@@ -118,6 +126,7 @@ fun ChecklistDetailScreen(
     var showEditListDialog by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
 
     val statusColors = LocalFieldsteadStatusColors.current
 
@@ -228,115 +237,170 @@ fun ChecklistDetailScreen(
                             tint = MaterialTheme.colorScheme.error
                         )
                     }
+
+                    Box {
+                        IconButton(
+                            onClick = { showMoreMenu = true },
+                            modifier = Modifier.testTag("checklist_more_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = "More actions",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Inspected today") },
+                                leadingIcon = { Icon(Icons.Filled.FactCheck, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onMarkInspected(bundle.list.id)
+                                },
+                                modifier = Modifier.testTag("checklist_inspected_today")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Duplicate") },
+                                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onDuplicate(bundle.list.id)
+                                },
+                                modifier = Modifier.testTag("checklist_duplicate")
+                            )
+                        }
+                    }
                 }
 
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 0.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val meta = listOfNotNull(
-                            bundle.list.kind.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() },
-                            bundle.list.location.takeIf { it.isNotBlank() },
-                            bundle.list.owner.takeIf { it.isNotBlank() }?.let { "Owner: $it" }
-                        ).joinToString(" • ")
-                        if (meta.isNotBlank()) {
+                    // Summary and filters scroll with the items so the list gets the whole screen.
+                    item(key = "checklist_header", contentType = "header") {
+                        Column(modifier = Modifier.padding(bottom = 2.dp)) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    val meta = listOfNotNull(
+                                        bundle.list.kind.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() },
+                                        bundle.list.location.takeIf { it.isNotBlank() },
+                                        bundle.list.owner.takeIf { it.isNotBlank() }?.let { "Owner: $it" }
+                                    ).joinToString(" • ")
+                                    if (meta.isNotBlank()) {
+                                        Text(
+                                            text = meta,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    if (bundle.list.kind == "kit") {
+                            val lastChecked = bundle.list.lastChecked
+                            val daysAgo = lastChecked?.let { ReadyDateUtil.daysSinceIsoDate(it) }
+                            val (label, overdue) = when {
+                                daysAgo == null -> "Never inspected" to true
+                                daysAgo == 0L -> "Inspected today" to false
+                                daysAgo == 1L -> "Inspected yesterday" to false
+                                else -> "Inspected $daysAgo days ago" to (daysAgo > 180L)
+                            }
                             Text(
-                                text = meta,
+                                text = if (overdue) "$label · due for an inspection" else label,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = if (overdue) statusColors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("checklist_inspection_badge")
                             )
                         }
                         if (bundle.list.description.isNotBlank()) {
-                            Text(
-                                text = bundle.list.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                                        Text(
+                                            text = bundle.list.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${bundle.checkedCount} / ${bundle.totalCount} PACKED",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "${(bundle.progress * 100).toInt()}%",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 16.sp,
+                                            color = if (bundle.progress >= 1f) statusColors.ready else MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { bundle.progress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .clip(RoundedCornerShape(4.dp)),
+                                        color = if (bundle.progress >= 1f) statusColors.ready else MaterialTheme.colorScheme.primary,
+                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        strokeCap = StrokeCap.Round
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(ChecklistItemFilter.entries) { filter ->
+                                    FilterChip(
+                                        selected = selectedFilter == filter,
+                                        onClick = { selectedFilter = filter },
+                                        label = { Text(filter.label) },
+                                        modifier = Modifier.testTag("checklist_filter_${filter.name.lowercase()}")
+                                    )
+                                }
+                            }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${bundle.checkedCount} / ${bundle.totalCount} PACKED",
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "${(bundle.progress * 100).toInt()}%",
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                                color = if (bundle.progress >= 1f) statusColors.ready else MaterialTheme.colorScheme.primary
-                            )
+                    }
+                    if (displayedItems.isEmpty()) {
+                        item(key = "checklist_empty", contentType = "empty") {
+                            Box(modifier = Modifier.padding(16.dp)) {
+                                FieldEmptyState(
+                                    icon = Icons.Filled.Checklist,
+                                    title = stringResource(R.string.checklist_empty_title),
+                                    subtitle = stringResource(R.string.checklist_empty_subtitle),
+                                    actionLabel = if (selectedFilter != ChecklistItemFilter.ALL) "Show All" else null,
+                                    onAction = if (selectedFilter != ChecklistItemFilter.ALL) {
+                                        { selectedFilter = ChecklistItemFilter.ALL }
+                                    } else null
+                                )
+                            }
                         }
-                        LinearProgressIndicator(
-                            progress = { bundle.progress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            color = if (bundle.progress >= 1f) statusColors.ready else MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            strokeCap = StrokeCap.Round
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(ChecklistItemFilter.entries) { filter ->
-                        FilterChip(
-                            selected = selectedFilter == filter,
-                            onClick = { selectedFilter = filter },
-                            label = { Text(filter.label) },
-                            modifier = Modifier.testTag("checklist_filter_${filter.name.lowercase()}")
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                if (displayedItems.isEmpty()) {
-                    Box(modifier = Modifier.padding(16.dp)) {
-                        FieldEmptyState(
-                            icon = Icons.Filled.Checklist,
-                            title = stringResource(R.string.checklist_empty_title),
-                            subtitle = stringResource(R.string.checklist_empty_subtitle),
-                            actionLabel = if (selectedFilter != ChecklistItemFilter.ALL) "Show All" else null,
-                            onAction = if (selectedFilter != ChecklistItemFilter.ALL) {
-                                { selectedFilter = ChecklistItemFilter.ALL }
-                            } else null
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    } else {
                         items(displayedItems, key = { it.id }) { item ->
-                            ReadyListItemRow(
-                                item = item,
-                                onToggle = { onToggleItem(item) },
-                                onEdit = { editingItem = item },
-                                onDelete = { onDeleteItem(item.id) }
-                            )
+                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                ReadyListItemRow(
+                                    item = item,
+                                    onToggle = { onToggleItem(item) },
+                                    onEdit = { editingItem = item },
+                                    onDelete = { onDeleteItem(item.id) }
+                                )
+                            }
                         }
                     }
                 }

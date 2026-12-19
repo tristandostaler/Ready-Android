@@ -160,182 +160,179 @@ fun InventoryScreen(
                 .padding(bottom = innerPadding.calculateBottomPadding()),
             contentAlignment = Alignment.TopCenter
         ) {
-            Column(
+            // Header, search and filters are list items so they scroll away with the supplies
+            // instead of pinning a third of the screen.
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 840.dp)
+                    .widthIn(max = 840.dp),
+                contentPadding = PaddingValues(bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.inventory_title),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = "${items.size} tracked items • $alertCount requiring attention",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { showBarcodeScanner = true },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier.testTag("inventory_scan_barcode_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.QrCodeScanner,
-                            contentDescription = "Scan barcode",
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Scan")
-                    }
-                }
-
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .testTag("inventory_search_input"),
-                    placeholder = {
-                        Text(
-                            text = stringResource(R.string.inventory_search_placeholder),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = { searchQuery = "" },
-                                modifier = Modifier.testTag("inventory_clear_search_button")
+                item(key = "inventory_header", contentType = "header") {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.inventory_title),
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = "${items.size} tracked items • $alertCount requiring attention",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { showBarcodeScanner = true },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.testTag("inventory_scan_barcode_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = stringResource(R.string.cd_clear_search)
+                                    imageVector = Icons.Filled.QrCodeScanner,
+                                    contentDescription = "Scan barcode",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Scan")
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .testTag("inventory_search_input"),
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.inventory_search_placeholder),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { searchQuery = "" },
+                                        modifier = Modifier.testTag("inventory_clear_search_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = stringResource(R.string.cd_clear_search)
+                                        )
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                            )
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(InventoryQuickFilter.entries) { filter ->
+                                val label = if (filter == InventoryQuickFilter.ALERTS && alertCount > 0) {
+                                    "${filter.label} ($alertCount)"
+                                } else {
+                                    filter.label
+                                }
+                                FilterChip(
+                                    selected = quickFilter == filter,
+                                    onClick = { onQuickFilterChange(filter) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("inventory_quick_filter_${filter.name.lowercase()}"),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
                                 )
                             }
                         }
-                    },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                    )
-                )
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(InventoryQuickFilter.entries) { filter ->
-                        val label = if (filter == InventoryQuickFilter.ALERTS && alertCount > 0) {
-                            "${filter.label} ($alertCount)"
-                        } else {
-                            filter.label
-                        }
-                        FilterChip(
-                            selected = quickFilter == filter,
-                            onClick = { onQuickFilterChange(filter) },
-                            label = { Text(label) },
-                            modifier = Modifier.testTag("inventory_quick_filter_${filter.name.lowercase()}"),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        )
-                    }
-                }
-
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item {
-                        FilterChip(
-                            selected = selectedCategory == "ALL",
-                            onClick = { selectedCategory = "ALL" },
-                            label = { Text("All Categories") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        )
-                    }
-                    items(categories) { category ->
-                        FilterChip(
-                            selected = selectedCategory.equals(category, ignoreCase = true),
-                            onClick = { selectedCategory = category },
-                            label = { Text(category) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                if (filteredItems.isEmpty()) {
-                    Box(modifier = Modifier.padding(16.dp)) {
-                        FieldEmptyState(
-                            icon = Icons.Filled.Inventory2,
-                            title = stringResource(R.string.inventory_empty_title),
-                            subtitle = stringResource(R.string.inventory_empty_subtitle),
-                            actionLabel = "Reset Filters",
-                            actionTestTag = "inventory_reset_filters_button",
-                            onAction = {
-                                searchQuery = ""
-                                selectedCategory = "ALL"
-                                onQuickFilterChange(InventoryQuickFilter.ALL)
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            item {
+                                FilterChip(
+                                    selected = selectedCategory == "ALL",
+                                    onClick = { selectedCategory = "ALL" },
+                                    label = { Text("All Categories") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                )
                             }
-                        )
+                            items(categories) { category ->
+                                FilterChip(
+                                    selected = selectedCategory.equals(category, ignoreCase = true),
+                                    onClick = { selectedCategory = category },
+                                    label = { Text(category) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                if (filteredItems.isEmpty()) {
+                    item(key = "inventory_empty", contentType = "empty") {
+                        Box(modifier = Modifier.padding(16.dp)) {
+                            FieldEmptyState(
+                                icon = Icons.Filled.Inventory2,
+                                title = stringResource(R.string.inventory_empty_title),
+                                subtitle = stringResource(R.string.inventory_empty_subtitle),
+                                actionLabel = "Reset Filters",
+                                actionTestTag = "inventory_reset_filters_button",
+                                onAction = {
+                                    searchQuery = ""
+                                    selectedCategory = "ALL"
+                                    onQuickFilterChange(InventoryQuickFilter.ALL)
+                                }
+                            )
+                        }
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 4.dp,
-                            bottom = 96.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(filteredItems, key = { it.id }) { item ->
-                            InventoryItemCard(
-                                item = item,
-                                onClick = {
-                                    editingItem = item
-                                    showEditorSheet = true
-                                },
-                                onDecrease = { onAdjustQuantity(item, -1.0) },
-                                onIncrease = { onAdjustQuantity(item, 1.0) }
-                            )
-                        }
+                    items(filteredItems, key = { it.id }) { item ->
+                        InventoryItemCard(
+                            item = item,
+                            onClick = {
+                                editingItem = item
+                                showEditorSheet = true
+                            },
+                            onDecrease = { onAdjustQuantity(item, -1.0) },
+                            onIncrease = { onAdjustQuantity(item, 1.0) },
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
                     }
                 }
             }
@@ -440,7 +437,8 @@ private fun InventoryItemCard(
     item: ReadyInventoryItem,
     onClick: () -> Unit,
     onDecrease: () -> Unit,
-    onIncrease: () -> Unit
+    onIncrease: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val statusColors = LocalFieldsteadStatusColors.current
     val status = item.status()
@@ -454,7 +452,7 @@ private fun InventoryItemCard(
     }
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
             .clickable(onClick = onClick)

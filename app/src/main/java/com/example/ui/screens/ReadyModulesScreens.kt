@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.material3.ScrollableTabRow
+import org.json.JSONObject
+import com.example.data.model.ReadyPlanSettings
+import com.example.data.model.ReadyNutrition
+import com.example.data.model.MemberExtras
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -372,9 +377,12 @@ fun CommsScreen(
     onCreateRadioChannel: (String, Double, String, String) -> Unit,
     onUpdateRadioChannel: (Long, String, Double, String, String, String, Double?, String, String) -> Unit,
     onDeleteRadioChannel: (Long) -> Unit,
+    planSettings: ReadyPlanSettings = ReadyPlanSettings(),
+    onSavePlanSettings: (JSONObject) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var editingCheckinIndex by remember { mutableStateOf<Int?>(null) }
     val statusColors = LocalFieldsteadStatusColors.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
@@ -399,7 +407,7 @@ fun CommsScreen(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
-            ExtendedFloatingActionButton(
+            if (tab != 3) ExtendedFloatingActionButton(
                 onClick = { showAdd = true },
                 icon = { Icon(Icons.Filled.Add, null) },
                 text = { Text(when (tab) { 0 -> "Add Contact"; 1 -> "Add Rally Point"; else -> "Add Channel" }) },
@@ -422,17 +430,25 @@ fun CommsScreen(
                     .statusBarsPadding()
             ) {
                 ModuleTopBar("Comms & Radio", onBack)
-                TabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.background) {
+                ScrollableTabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.background, edgePadding = 8.dp) {
                     Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Contacts (${contacts.size})") })
                     Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Rally (${meetingPoints.size})") })
                     Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Radio (${radioChannels.size})") })
+                    Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Plan") }, modifier = Modifier.testTag("comms_tab_plan"))
                 }
 
                 LazyColumn(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    when (tab) {
+                    if (tab == 3) {
+                        commsPlanItems(
+                            plan = planSettings,
+                            radioChannels = radioChannels,
+                            onSave = onSavePlanSettings,
+                            onEditCheckin = { editingCheckinIndex = it }
+                        )
+                    } else when (tab) {
                         0 -> {
                             if (contacts.isEmpty()) {
                                 item {
@@ -752,7 +768,7 @@ fun CommsScreen(
                 ) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("family", "emergency", "medical", "neighbor", "relay", "other")) { r ->
+                        items(listOf("family", "out-of-area", "neighbor", "friend", "medical", "utility", "emergency-service", "work", "school", "other")) { r ->
                             FilterChip(selected = role.equals(r, true), onClick = { role = r }, label = { Text(r.replaceFirstChar { it.uppercase() }) })
                         }
                     }
@@ -805,7 +821,7 @@ fun CommsScreen(
                 ) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("home", "neighborhood", "city", "out_of_area", "shelter")) { k ->
+                        items(listOf("home", "neighborhood", "town", "out-of-area", "evacuation-destination")) { k ->
                             FilterChip(selected = kind.equals(k, true), onClick = { kind = k }, label = { Text(k.replace('_', ' ')) })
                         }
                     }
@@ -868,12 +884,12 @@ fun CommsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("GMRS", "FRS", "NOAA", "Amateur", "MURS", "CB", "Other")) { s ->
+                        items(listOf("GMRS", "FRS", "NOAA", "Amateur", "MURS", "CB", "Marine", "Scanner", "Other")) { s ->
                             FilterChip(selected = service.equals(s, true), onClick = { service = s }, label = { Text(s) })
                         }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("FM", "NFM", "AM", "USB", "LSB")) { m ->
+                        items(listOf("FM", "NFM", "AM", "USB", "LSB", "CW", "DIG")) { m ->
                             FilterChip(selected = mode.equals(m, true), onClick = { mode = m }, label = { Text(m) })
                         }
                     }
@@ -915,6 +931,20 @@ fun CommsScreen(
             dismissButton = { TextButton(onClick = { showAdd = false; editingChannel = null }) { Text("Cancel") } }
         )
     }
+
+    editingCheckinIndex?.let { idx ->
+        CheckinEditorDialog(
+            initial = planSettings.checkins.getOrNull(idx),
+            channels = radioChannels,
+            onDismiss = { editingCheckinIndex = null },
+            onSave = { c ->
+                val updated = planSettings.checkins.toMutableList()
+                if (idx in updated.indices) updated[idx] = c else updated.add(c)
+                onSavePlanSettings(JSONObject().put("checkins", ReadyPlanSettings.checkinsJson(updated)))
+                editingCheckinIndex = null
+            }
+        )
+    }
 }
 
 // ---------------- 3. Household & Medications Screen ----------------
@@ -924,13 +954,16 @@ fun HouseholdScreen(
     members: List<ReadyMember>,
     medications: List<ReadyMedication>,
     onBack: () -> Unit,
-    onCreateMember: (String, String, String, String, String) -> Unit,
-    onUpdateMember: (Long, String, String, String, String, String, String) -> Unit,
+    onCreateMember: (String, String, String, String, String, MemberExtras) -> Unit,
+    onUpdateMember: (Long, String, String, String, String, String, String, MemberExtras?) -> Unit,
     onDeleteMember: (Long) -> Unit,
     onCreateMedication: (Long, String, String, Double, String, Double) -> Unit,
     onUpdateMedication: (Long, Long, String, String, Double, String, Double, String?, String) -> Unit,
     onUpdateMedQty: (ReadyMedication, Double) -> Unit,
     onDeleteMedication: (Long) -> Unit,
+    climate: String = "temperate",
+    adultKcal: Int = 2200,
+    adultWaterL: Double = 3.8,
     modifier: Modifier = Modifier
 ) {
     val statusColors = LocalFieldsteadStatusColors.current
@@ -1014,6 +1047,22 @@ fun HouseholdScreen(
                                                 if (m.isDirty) StatusPillBadge("QUEUED", statusColors.warning, statusColors.warningContainer)
                                             }
                                             Text(m.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                                            val need = ReadyNutrition.need(m, climate, adultKcal, adultWaterL)
+                                            Text(
+                                                text = listOfNotNull(
+                                                    ReadyNutrition.ageLabel(need.ageMonths),
+                                                    m.weightKg?.let { "${"%.0f".format(it)} kg" },
+                                                    "${need.kcal} kcal/day" + when (need.kcalBasis) {
+                                                        ReadyNutrition.Basis.OVERRIDE -> " (set)"
+                                                        ReadyNutrition.Basis.FORMULA -> ""
+                                                        ReadyNutrition.Basis.DEFAULT -> " (default — add weight)"
+                                                    },
+                                                    "${"%.1f".format(need.waterL)} L water/day"
+                                                ).joinToString(" · "),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.testTag("member_needs_${m.id}")
+                                            )
                                             if (m.allergies.isNotBlank()) Text("Allergies: ${m.allergies}", style = MaterialTheme.typography.bodySmall, color = statusColors.warning)
                                             if (m.medical.isNotBlank()) Text("Medical: ${m.medical}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             if (m.notes.isNotBlank()) Text(m.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1119,6 +1168,13 @@ fun HouseholdScreen(
         var allergies by remember(target?.id) { mutableStateOf(target?.allergies ?: "") }
         var medical by remember(target?.id) { mutableStateOf(target?.medical ?: "") }
         var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
+        var birthDate by remember(target?.id) { mutableStateOf(target?.birthDate ?: "") }
+        var sex by remember(target?.id) { mutableStateOf(target?.sex ?: "") }
+        var weight by remember(target?.id) { mutableStateOf(target?.weightKg?.let { "%.1f".format(it).removeSuffix(".0") } ?: "") }
+        var activity by remember(target?.id) { mutableStateOf(target?.activity ?: "moderate") }
+        var kcalOverride by remember(target?.id) { mutableStateOf(target?.caloriesPerDay?.toString() ?: "") }
+        var waterOverride by remember(target?.id) { mutableStateOf(target?.waterLPerDay?.toString() ?: "") }
+        val isPet = kind in ReadyNutrition.PET_KINDS
         AlertDialog(
             onDismissRequest = { showAdd = false; editingMember = null },
             title = { Text(if (target == null) "Add Household Member" else "Edit Member") },
@@ -1129,9 +1185,61 @@ fun HouseholdScreen(
                 ) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("adult", "senior", "teen", "child", "infant", "dog", "cat")) { k ->
-                            FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k) })
+                        items(listOf("adult", "senior", "teen", "child", "infant", "dog", "cat", "other_pet")) { k ->
+                            FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k.replace('_', ' ')) })
                         }
+                    }
+                    Text(
+                        "Food & water needs",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    OutlinedTextField(
+                        value = birthDate,
+                        onValueChange = { birthDate = it },
+                        label = { Text("Birth date (YYYY-MM-DD)") },
+                        supportingText = { Text(if (isPet) "An estimate is fine" else "Age and life stage come from it") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!isPet) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("" to "Not set", "female" to "Female", "male" to "Male").forEach { (v, label) ->
+                                FilterChip(selected = sex == v, onClick = { sex = v }, label = { Text(label) })
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = weight,
+                        onValueChange = { weight = it.filter { c -> c.isDigit() || c == '.' } },
+                        label = { Text("Weight (kg)") },
+                        supportingText = { Text("Daily calories are calculated from it") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ReadyNutrition.ACTIVITY_LEVELS.forEach { a ->
+                            FilterChip(selected = activity == a, onClick = { activity = a }, label = { Text("$a activity") })
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = kcalOverride,
+                            onValueChange = { kcalOverride = it.filter { c -> c.isDigit() } },
+                            label = { Text("kcal/day override") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = waterOverride,
+                            onValueChange = { waterOverride = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("Water L/day override") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                     OutlinedTextField(value = blood, onValueChange = { blood = it }, label = { Text("Blood Type") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = allergies, onValueChange = { allergies = it }, label = { Text("Allergies") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -1142,10 +1250,18 @@ fun HouseholdScreen(
             confirmButton = {
                 Button(onClick = {
                     if (name.isNotBlank()) {
+                        val extras = MemberExtras(
+                            birthDate = birthDate.trim().ifBlank { null },
+                            sex = if (isPet) "" else sex,
+                            weightKg = weight.toDoubleOrNull(),
+                            activity = activity,
+                            caloriesPerDay = kcalOverride.toIntOrNull(),
+                            waterLPerDay = waterOverride.toDoubleOrNull()
+                        )
                         if (target == null) {
-                            onCreateMember(name, kind, blood, allergies, medical)
+                            onCreateMember(name, kind, blood, allergies, medical, extras)
                         } else {
-                            onUpdateMember(target.id, name, kind, blood, allergies, medical, notes)
+                            onUpdateMember(target.id, name, kind, blood, allergies, medical, notes, extras)
                         }
                         showAdd = false
                         editingMember = null
@@ -1264,6 +1380,7 @@ fun DocumentsCashScreen(
     onCreateCash: (String, Double, String, String) -> Unit,
     onUpdateCash: (Long, String, Double, String, String, String) -> Unit,
     onDeleteCash: (Long) -> Unit,
+    onAddStandardDocuments: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1429,12 +1546,17 @@ fun DocumentsCashScreen(
                                 FieldEmptyState(
                                     Icons.Filled.Description,
                                     "No documents tracked",
-                                    "Track printed, go-bag, digital, and safe copies offline, and attach scans or PDFs.",
-                                    actionLabel = "Add Document",
-                                    onAction = { showAdd = true }
+                                    "Start from the standard checklist (passports, insurance, medication list, maps…) or add your own.",
+                                    actionLabel = "Add standard checklist",
+                                    onAction = onAddStandardDocuments
                                 )
                             }
                         } else {
+                            item(key = "docs_standard") {
+                                TextButton(onClick = onAddStandardDocuments) {
+                                    Text("Add missing standard documents")
+                                }
+                            }
                             items(documents, key = { it.id }) { doc ->
                                 val docFiles = attachmentsByDoc[doc.id].orEmpty()
                                 Surface(
@@ -1459,6 +1581,9 @@ fun DocumentsCashScreen(
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                                if (doc.why.isNotBlank()) {
+                                                    Text(doc.why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
                                                 if (doc.notes.isNotBlank()) {
                                                     Text(doc.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                 }
@@ -1638,7 +1763,7 @@ fun DocumentsCashScreen(
                 ) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Document Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("Identity", "Medical", "Financial", "Insurance", "Property", "Legal", "Other")) { c ->
+                        items(listOf("Identity", "Financial", "Medical", "Property & Insurance", "Legal", "Contacts", "Maps & Routes", "Reference & Manuals", "Family & Pets")) { c ->
                             FilterChip(selected = category.equals(c, true), onClick = { category = c }, label = { Text(c) })
                         }
                     }

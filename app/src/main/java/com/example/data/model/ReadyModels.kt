@@ -274,7 +274,9 @@ data class ReadyList(
     val owner: String,
     val location: String,
     val lastChecked: String?,
-    val isDirty: Boolean
+    val isDirty: Boolean,
+    val createdAt: String? = null,
+    val scenarioId: Long? = null
 ) {
     companion object {
         fun fromRecord(rec: ReadyRecordEntity): ReadyList {
@@ -288,7 +290,9 @@ data class ReadyList(
                 owner = j.str("owner", ""),
                 location = j.str("location", ""),
                 lastChecked = j.strOrNull("last_checked"),
-                isDirty = rec.isDirty
+                isDirty = rec.isDirty,
+                createdAt = j.strOrNull("created_at"),
+                scenarioId = j.lngOrNull("scenario_id")
             )
         }
     }
@@ -468,7 +472,8 @@ data class ReadyCrisisLogEntry(
     val who: String,
     val place: String,
     val channel: String,
-    val isDirty: Boolean
+    val isDirty: Boolean,
+    val scenarioId: Long? = null
 ) {
     companion object {
         fun fromRecord(rec: ReadyRecordEntity): ReadyCrisisLogEntry {
@@ -481,7 +486,8 @@ data class ReadyCrisisLogEntry(
                 who = j.str("who", ""),
                 place = j.str("place", ""),
                 channel = j.str("channel", ""),
-                isDirty = rec.isDirty
+                isDirty = rec.isDirty,
+                scenarioId = j.lngOrNull("scenario_id")
             )
         }
     }
@@ -649,7 +655,17 @@ data class ReadyMember(
     val medical: String,
     val allergies: String,
     val notes: String,
-    val isDirty: Boolean
+    val isDirty: Boolean,
+    val birthDate: String? = null,
+    val age: Int? = null,
+    /** "female", "male" or "" (average of both). */
+    val sex: String = "",
+    val weightKg: Double? = null,
+    val activity: String = "moderate",
+    val caloriesPerDay: Int? = null,
+    val waterLPerDay: Double? = null,
+    /** Contact ids printed on this person's wallet card. */
+    val cardContacts: List<Long> = emptyList()
 ) {
     companion object {
         fun fromRecord(rec: ReadyRecordEntity): ReadyMember {
@@ -662,7 +678,23 @@ data class ReadyMember(
                 medical = j.str("medical", ""),
                 allergies = j.str("allergies", ""),
                 notes = j.str("notes", ""),
-                isDirty = rec.isDirty
+                isDirty = rec.isDirty,
+                birthDate = j.strOrNull("birth_date"),
+                age = j.lngOrNull("age")?.toInt(),
+                sex = j.str("sex", ""),
+                weightKg = j.dblOrNull("weight_kg"),
+                activity = j.str("activity", "moderate").ifBlank { "moderate" },
+                caloriesPerDay = j.lngOrNull("calories_per_day")?.toInt()?.takeIf { it > 0 },
+                waterLPerDay = j.dblOrNull("water_l_per_day")?.takeIf { it > 0.0 },
+                cardContacts = runCatching {
+                    val raw = j.opt("card_contacts")
+                    val arr = when (raw) {
+                        is JSONArray -> raw
+                        is String -> if (raw.isBlank()) JSONArray() else JSONArray(raw)
+                        else -> JSONArray()
+                    }
+                    (0 until arr.length()).map { arr.getLong(it) }
+                }.getOrDefault(emptyList())
             )
         }
     }
@@ -723,7 +755,8 @@ data class ReadyDocument(
     val inSafe: Boolean,
     val location: String,
     val notes: String,
-    val isDirty: Boolean
+    val isDirty: Boolean,
+    val why: String = ""
 ) {
     companion object {
         fun fromRecord(rec: ReadyRecordEntity): ReadyDocument {
@@ -739,7 +772,8 @@ data class ReadyDocument(
                 inSafe = j.boolVal("in_safe", false),
                 location = j.str("location", ""),
                 notes = j.str("notes", ""),
-                isDirty = rec.isDirty
+                isDirty = rec.isDirty,
+                why = j.str("why", "")
             )
         }
     }
