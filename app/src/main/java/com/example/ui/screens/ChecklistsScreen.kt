@@ -642,20 +642,32 @@ private fun ScenarioOverviewCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val summary = buildString {
+                    append("${bundle.doNowDoneCount}/${bundle.doNowTotalCount} do-now")
+                    if (bundle.otherStepsCount > 0) {
+                        append(" · ${bundle.otherStepsCount} later")
+                    }
+                }
                 Text(
-                    text = "${bundle.doneCount}/${bundle.totalCount} action steps done",
+                    text = summary,
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (sc.active) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(Icons.Filled.NotificationsActive, null, tint = statusColors.critical, modifier = Modifier.size(14.dp))
-                        Text("OPEN PLAN & LOG", style = MaterialTheme.typography.labelSmall, color = statusColors.critical)
-                    }
+                Text(
+                    text = "${(bundle.progress * 100).toInt()}%",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 12.sp,
+                    color = if (sc.active) statusColors.critical else MaterialTheme.colorScheme.primary
+                )
+            }
+            if (sc.active) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Filled.NotificationsActive, null, tint = statusColors.critical, modifier = Modifier.size(14.dp))
+                    Text("OPEN PLAN & LOG", style = MaterialTheme.typography.labelSmall, color = statusColors.critical)
                 }
             }
         }

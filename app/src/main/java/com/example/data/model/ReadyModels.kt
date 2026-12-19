@@ -375,6 +375,44 @@ data class ReadyScenario(
     }
 }
 
+object ScenarioPhase {
+    const val PREPARE = "prepare"
+    const val TRIGGER = "trigger"
+    const val DURING = "during"
+    const val AFTER = "after"
+
+    val ORDERED = listOf(PREPARE, TRIGGER, DURING, AFTER)
+
+    fun normalize(raw: String): String {
+        val clean = raw.trim().lowercase().replace('-', '_').replace(' ', '_')
+        return when (clean) {
+            "", "prepare", "before", "now", "do_now", "prep", "pre", "ready", "ready_now" -> PREPARE
+            "trigger", "when", "when_it_hits", "hit", "hits", "alert", "immediate", "warning", "on_trigger" -> TRIGGER
+            "during", "active", "response", "respond", "ongoing", "in_progress", "while_active" -> DURING
+            "after", "recovery", "recover", "followup", "follow_up", "post", "cleanup" -> AFTER
+            else -> clean
+        }
+    }
+
+    fun countsTowardReadiness(raw: String): Boolean = normalize(raw) == PREPARE
+
+    fun displayLabel(raw: String): String = when (val norm = normalize(raw)) {
+        PREPARE -> "Do now"
+        TRIGGER -> "When it hits"
+        DURING -> "During"
+        AFTER -> "After"
+        else -> norm.split('_')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { part -> part.replaceFirstChar { it.uppercase() } }
+            .ifBlank { "Other" }
+    }
+
+    fun sortOrder(raw: String): Int {
+        val idx = ORDERED.indexOf(normalize(raw))
+        return if (idx >= 0) idx else ORDERED.size
+    }
+}
+
 data class ReadyScenarioStep(
     val id: Long,
     val scenarioId: Long,
@@ -385,13 +423,17 @@ data class ReadyScenarioStep(
     val assignee: String,
     val isDirty: Boolean
 ) {
+    val canonicalPhase: String get() = ScenarioPhase.normalize(phase)
+    val isDoNow: Boolean get() = ScenarioPhase.countsTowardReadiness(phase)
+    val phaseLabel: String get() = ScenarioPhase.displayLabel(phase)
+
     companion object {
         fun fromRecord(rec: ReadyRecordEntity): ReadyScenarioStep {
             val j = runCatching { JSONObject(rec.payloadJson) }.getOrDefault(JSONObject())
             return ReadyScenarioStep(
                 id = rec.recordId,
                 scenarioId = j.lngOrNull("scenario_id") ?: 0L,
-                phase = j.str("phase", "prepare"),
+                phase = j.str("phase", ScenarioPhase.PREPARE),
                 text = j.str("text", ""),
                 done = j.boolVal("done", false),
                 priority = j.str("priority", "normal"),
@@ -406,9 +448,15 @@ data class ReadyScenarioWithSteps(
     val scenario: ReadyScenario,
     val steps: List<ReadyScenarioStep>
 ) {
-    val totalCount: Int get() = steps.size
-    val doneCount: Int get() = steps.count { it.done }
-    val progress: Float get() = if (steps.isEmpty()) 0f else doneCount.toFloat() / steps.size.toFloat()
+    val doNowSteps: List<ReadyScenarioStep> get() = steps.filter { it.isDoNow }
+    val doNowTotalCount: Int get() = doNowSteps.size
+    val doNowDoneCount: Int get() = doNowSteps.count { it.done }
+    val otherStepsCount: Int get() = steps.size - doNowTotalCount
+
+    /** Only "Do now" (prepare) steps count toward scenario readiness percentage. */
+    val totalCount: Int get() = doNowTotalCount
+    val doneCount: Int get() = doNowDoneCount
+    val progress: Float get() = if (doNowSteps.isEmpty()) 0f else doNowDoneCount.toFloat() / doNowTotalCount.toFloat()
     val hasPendingSync: Boolean get() = scenario.isDirty || steps.any { it.isDirty }
 }
 

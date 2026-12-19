@@ -161,7 +161,7 @@ object ReadyReadinessCalculator {
         val allAreas = listOf(
             ReadyAreaMetric("water", "Water", resolveScore("water", waterScore), resolveDetail("water", "${"%.1f".format(waterDaysCovered)}d / ${targetDays}d"), "supplies_water"),
             ReadyAreaMetric("food", "Food", resolveScore("food", foodScore), resolveDetail("food", "${"%.1f".format(foodDaysCovered)}d / ${targetDays}d"), "supplies_food"),
-            ReadyAreaMetric("plans", "Plans", resolveScore("plans", plansScore), resolveDetail("plans", "${scenarios.size} scenarios · $doneScenarioSteps/$totalScenarioSteps steps"), "scenarios"),
+            ReadyAreaMetric("plans", "Plans", resolveScore("plans", plansScore), resolveDetail("plans", "${scenarios.size} scenarios · $doneScenarioSteps/$totalScenarioSteps do-now"), "scenarios"),
             ReadyAreaMetric("kits", "Go-bags", resolveScore("kits", kitsScore), resolveDetail("kits", "$checkedKitItems/$totalKitItems items packed"), "checklists"),
             ReadyAreaMetric("documents", "Documents", resolveScore("documents", docsScore), resolveDetail("documents", "${documents.size} tracked"), "documents"),
             ReadyAreaMetric("comms", "Comms plan", resolveScore("comms", commsScore), resolveDetail("comms", "${contacts.size} contacts · ${radioChannels.size} ch"), "comms"),

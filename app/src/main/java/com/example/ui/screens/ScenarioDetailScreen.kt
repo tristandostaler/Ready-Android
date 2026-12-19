@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -18,15 +19,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -36,6 +44,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -56,8 +65,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,12 +78,13 @@ import com.example.data.model.ReadyCrisisLogEntry
 import com.example.data.model.ReadyScenario
 import com.example.data.model.ReadyScenarioStep
 import com.example.data.model.ReadyScenarioWithSteps
+import com.example.data.model.ScenarioPhase
 import com.example.ui.components.FieldEmptyState
 import com.example.ui.components.StatusPillBadge
 import com.example.ui.theme.LocalFieldsteadStatusColors
 import kotlin.math.roundToInt
 
-private val ScenarioPhases = listOf("prepare", "trigger", "during", "after")
+private val ScenarioPhases = ScenarioPhase.ORDERED
 private val CrisisLogKinds = listOf("note", "checkin", "decision", "radio", "supplies", "medical", "damage")
 private val ScenarioCategories = listOf("natural", "infrastructure", "weather", "health", "civil", "economic", "other")
 private val ScenarioStrategies = listOf("bug_in", "bug_out", "either")
@@ -108,31 +120,57 @@ fun ScenarioDetailScreen(
     }
 
     val sc = bundle.scenario
+    val colorScheme = MaterialTheme.colorScheme
     val statusColors = LocalFieldsteadStatusColors.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var selectedPhase by rememberSaveable { mutableStateOf("ALL") }
     var showEditScenario by remember { mutableStateOf(false) }
     var showAddStep by remember { mutableStateOf(false) }
+    var newStepInitialPhase by remember { mutableStateOf(ScenarioPhase.PREPARE) }
     var editingStep by remember { mutableStateOf<ReadyScenarioStep?>(null) }
+    var collapsedPhases by rememberSaveable { mutableStateOf(setOf<String>()) }
     var showAddLog by remember { mutableStateOf(false) }
     var editingLog by remember { mutableStateOf<ReadyCrisisLogEntry?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val filteredSteps = remember(bundle.steps, selectedPhase) {
-        bundle.steps.filter { selectedPhase == "ALL" || it.phase.equals(selectedPhase, true) }
-            .sortedWith(
-                compareBy<ReadyScenarioStep> {
-                    ScenarioPhases.indexOf(it.phase.lowercase()).let { i -> if (i < 0) 99 else i }
-                }.thenBy { it.done }
-            )
+    val groupedByPhase = remember(bundle.steps) {
+        bundle.steps
+            .groupBy { it.canonicalPhase }
+            .mapValues { (_, list) -> list.sortedBy { it.done } }
     }
+
+    val allPhaseKeys = remember(groupedByPhase) {
+        val extras = groupedByPhase.keys
+            .filter { it !in ScenarioPhases }
+            .sorted()
+        ScenarioPhases + extras
+    }
+
+    val visiblePhaseSections = remember(allPhaseKeys, groupedByPhase, selectedPhase) {
+        val candidates = if (selectedPhase == "ALL") allPhaseKeys else listOf(selectedPhase)
+        candidates.filter { key ->
+            selectedPhase != "ALL" ||
+                key == ScenarioPhase.PREPARE ||
+                key == ScenarioPhase.TRIGGER ||
+                !groupedByPhase[key].isNullOrEmpty()
+        }
+    }
+
+    val readinessPercent = (bundle.progress * 100f).roundToInt()
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { if (selectedTab == 0) showAddStep = true else showAddLog = true },
+                onClick = {
+                    if (selectedTab == 0) {
+                        newStepInitialPhase = if (selectedPhase == "ALL") ScenarioPhase.PREPARE else selectedPhase
+                        showAddStep = true
+                    } else {
+                        showAddLog = true
+                    }
+                },
                 icon = { Icon(Icons.Filled.Add, null) },
                 text = { Text(if (selectedTab == 0) "Add Step" else "Log Event") },
                 containerColor = MaterialTheme.colorScheme.primary,
@@ -243,14 +281,18 @@ fun ScenarioDetailScreen(
                             FilterChip(
                                 selected = selectedPhase == "ALL",
                                 onClick = { selectedPhase = "ALL" },
-                                label = { Text("All Phases") }
+                                label = { Text("All (${bundle.steps.size})") },
+                                modifier = Modifier.testTag("scenario_phase_chip_all")
                             )
                         }
-                        items(ScenarioPhases) { p ->
+                        items(allPhaseKeys, key = { "chip_$it" }) { p ->
+                            val count = groupedByPhase[p].orEmpty().size
+                            val chipLabel = if (count > 0) "${ScenarioPhase.displayLabel(p)} ($count)" else ScenarioPhase.displayLabel(p)
                             FilterChip(
                                 selected = selectedPhase == p,
                                 onClick = { selectedPhase = p },
-                                label = { Text(p.uppercase()) }
+                                label = { Text(chipLabel) },
+                                modifier = Modifier.testTag("scenario_phase_chip_$p")
                             )
                         }
                     }
@@ -260,8 +302,70 @@ fun ScenarioDetailScreen(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        // Do-now-only Readiness Progress Summary Card
+                        item(key = "do_now_summary") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Do now readiness",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = if (bundle.doNowTotalCount == 0) {
+                                                    "Add Do now steps to track readiness %"
+                                                } else {
+                                                    "${bundle.doNowDoneCount} of ${bundle.doNowTotalCount} do-now steps completed"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = "$readinessPercent%",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (bundle.progress >= 1f && bundle.doNowTotalCount > 0) statusColors.ready else MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { bundle.progress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(7.dp)
+                                            .clip(RoundedCornerShape(4.dp)),
+                                        color = if (bundle.progress >= 1f && bundle.doNowTotalCount > 0) statusColors.ready else MaterialTheme.colorScheme.primary,
+                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        strokeCap = StrokeCap.Round
+                                    )
+                                    if (bundle.otherStepsCount > 0) {
+                                        Text(
+                                            text = "${bundle.otherStepsCount} step(s) in When it hits / later sections are not counted in %",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         if (sc.description.isNotBlank() || sc.notes.isNotBlank()) {
-                            item {
+                            item(key = "scenario_desc") {
                                 Surface(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = MaterialTheme.shapes.medium,
@@ -281,7 +385,7 @@ fun ScenarioDetailScreen(
                         }
 
                         if (sc.triggers.isNotBlank()) {
-                            item {
+                            item(key = "scenario_triggers") {
                                 Surface(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = MaterialTheme.shapes.medium,
@@ -296,66 +400,157 @@ fun ScenarioDetailScreen(
                             }
                         }
 
-                        items(filteredSteps, key = { it.id }) { step ->
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .clickable { onToggleStep(step) },
-                                shape = MaterialTheme.shapes.medium,
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            ) {
-                                Row(
+                        visiblePhaseSections.forEach { phaseKey ->
+                            val sectionSteps = groupedByPhase[phaseKey].orEmpty()
+                            val isDoNow = phaseKey == ScenarioPhase.PREPARE
+                            val isCollapsed = phaseKey in collapsedPhases
+                            val doneInSection = sectionSteps.count { it.done }
+
+                            val (sectionIcon, accentColor, badgeBg) = when (phaseKey) {
+                                ScenarioPhase.PREPARE -> Triple(
+                                    Icons.Filled.CheckCircle,
+                                    colorScheme.primary,
+                                    colorScheme.primaryContainer
+                                )
+                                ScenarioPhase.TRIGGER -> Triple(
+                                    Icons.Filled.Bolt,
+                                    if (sc.active) statusColors.critical else statusColors.warning,
+                                    if (sc.active) statusColors.criticalContainer else statusColors.warningContainer
+                                )
+                                ScenarioPhase.DURING -> Triple(
+                                    Icons.Filled.Shield,
+                                    colorScheme.secondary,
+                                    colorScheme.secondaryContainer
+                                )
+                                ScenarioPhase.AFTER -> Triple(
+                                    Icons.Filled.Restore,
+                                    colorScheme.onSurfaceVariant,
+                                    colorScheme.surfaceContainerHighest
+                                )
+                                else -> Triple(
+                                    Icons.Filled.NotificationsActive,
+                                    colorScheme.tertiary,
+                                    colorScheme.tertiaryContainer
+                                )
+                            }
+
+                            item(key = "header_$phaseKey") {
+                                Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .padding(top = 6.dp)
+                                        .clip(MaterialTheme.shapes.small)
+                                        .clickable {
+                                            collapsedPhases = if (isCollapsed) collapsedPhases - phaseKey else collapsedPhases + phaseKey
+                                        }
+                                        .testTag("scenario_section_header_$phaseKey"),
+                                    shape = MaterialTheme.shapes.small,
+                                    color = badgeBg.copy(alpha = 0.42f),
+                                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f))
                                 ) {
-                                    Checkbox(
-                                        checked = step.done,
-                                        onCheckedChange = { onToggleStep(step) },
-                                        colors = CheckboxDefaults.colors(checkedColor = statusColors.ready)
-                                    )
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            StatusPillBadge(
-                                                text = step.phase.uppercase(),
-                                                contentColor = MaterialTheme.colorScheme.secondary,
-                                                containerColor = MaterialTheme.colorScheme.secondaryContainer
-                                            )
-                                            if (step.priority.equals("critical", true) || step.priority.equals("high", true)) {
+                                        Icon(
+                                            imageVector = sectionIcon,
+                                            contentDescription = null,
+                                            tint = accentColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = ScenarioPhase.displayLabel(phaseKey),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
                                                 StatusPillBadge(
-                                                    text = step.priority.uppercase(),
-                                                    contentColor = if (step.priority.equals("critical", true)) statusColors.critical else statusColors.warning,
-                                                    containerColor = if (step.priority.equals("critical", true)) statusColors.criticalContainer else statusColors.warningContainer
+                                                    text = if (isDoNow) "COUNTS IN %" else "NOT IN %",
+                                                    contentColor = accentColor,
+                                                    containerColor = badgeBg
                                                 )
                                             }
-                                            if (step.isDirty) {
-                                                StatusPillBadge("QUEUED", statusColors.warning, statusColors.warningContainer)
-                                            }
+                                            Text(
+                                                text = when {
+                                                    sectionSteps.isEmpty() -> "No steps yet"
+                                                    isDoNow -> "$doneInSection/${sectionSteps.size} done"
+                                                    else -> "$doneInSection/${sectionSteps.size} checked · reference playbook"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
-                                        Text(
-                                            text = step.text,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = if (step.done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                            textDecoration = if (step.done) TextDecoration.LineThrough else TextDecoration.None
+                                        IconButton(
+                                            onClick = {
+                                                newStepInitialPhase = phaseKey
+                                                showAddStep = true
+                                            },
+                                            modifier = Modifier.testTag("scenario_section_add_$phaseKey")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Add,
+                                                contentDescription = "Add ${ScenarioPhase.displayLabel(phaseKey)} step",
+                                                tint = accentColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = if (isCollapsed) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
+                                            contentDescription = if (isCollapsed) "Expand section" else "Collapse section",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .padding(end = 10.dp)
+                                                .size(20.dp)
                                         )
-                                        if (step.assignee.isNotBlank()) {
-                                            Text("Assigned: ${step.assignee}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+
+                            if (!isCollapsed) {
+                                if (sectionSteps.isEmpty()) {
+                                    item(key = "empty_$phaseKey") {
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(MaterialTheme.shapes.medium)
+                                                .clickable {
+                                                    newStepInitialPhase = phaseKey
+                                                    showAddStep = true
+                                                },
+                                            shape = MaterialTheme.shapes.medium,
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                        ) {
+                                            Text(
+                                                text = if (isDoNow) {
+                                                    "No Do now steps yet — tap to add one (counts toward readiness %)."
+                                                } else {
+                                                    "No ${ScenarioPhase.displayLabel(phaseKey)} steps yet — tap to add one (not counted in %)."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                            )
                                         }
                                     }
-                                    IconButton(
-                                        onClick = { editingStep = step },
-                                        modifier = Modifier.testTag("scenario_step_edit_${step.id}")
-                                    ) {
-                                        Icon(Icons.Filled.Edit, "Edit step", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = { onDeleteStep(step.id) }) {
-                                        Icon(Icons.Filled.DeleteOutline, "Delete step", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                                } else {
+                                    items(sectionSteps, key = { it.id }) { step ->
+                                        ScenarioStepRow(
+                                            step = step,
+                                            accentColor = accentColor,
+                                            badgeBg = badgeBg,
+                                            onToggle = { onToggleStep(step) },
+                                            onEdit = { editingStep = step },
+                                            onDelete = { onDeleteStep(step.id) }
+                                        )
                                     }
                                 }
                             }
@@ -518,8 +713,16 @@ fun ScenarioDetailScreen(
     // Add / Edit Step Dialog
     if (showAddStep || editingStep != null) {
         val target = editingStep
+        val dialogPhaseOptions = remember(allPhaseKeys, target?.canonicalPhase) {
+            val base = allPhaseKeys.toMutableList()
+            val tPhase = target?.canonicalPhase
+            if (!tPhase.isNullOrBlank() && tPhase !in base) base.add(tPhase)
+            base
+        }
         var text by remember(target?.id) { mutableStateOf(target?.text ?: "") }
-        var phase by remember(target?.id) { mutableStateOf(target?.phase ?: "trigger") }
+        var phase by remember(target?.id, newStepInitialPhase) {
+            mutableStateOf(target?.canonicalPhase ?: newStepInitialPhase)
+        }
         var priority by remember(target?.id) { mutableStateOf(target?.priority ?: "high") }
         var assignee by remember(target?.id) { mutableStateOf(target?.assignee ?: "") }
         AlertDialog(
@@ -536,11 +739,30 @@ fun ScenarioDetailScreen(
                         label = { Text("Step instruction *") },
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Text("Section", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(ScenarioPhases) { p ->
-                            FilterChip(selected = phase.equals(p, true), onClick = { phase = p }, label = { Text(p.uppercase()) })
+                        items(dialogPhaseOptions) { p ->
+                            FilterChip(
+                                selected = ScenarioPhase.normalize(phase) == p,
+                                onClick = { phase = p },
+                                label = { Text(ScenarioPhase.displayLabel(p)) }
+                            )
                         }
                     }
+                    Text(
+                        text = if (ScenarioPhase.countsTowardReadiness(phase)) {
+                            "Counts toward the scenario readiness %."
+                        } else {
+                            "Playbook step — not counted toward readiness %."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ScenarioPhase.countsTowardReadiness(phase)) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                    Text("Priority", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(listOf("critical", "high", "normal", "low")) { pr ->
                             FilterChip(selected = priority.equals(pr, true), onClick = { priority = pr }, label = { Text(pr.uppercase()) })
@@ -632,5 +854,86 @@ fun ScenarioDetailScreen(
             },
             dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+private fun ScenarioStepRow(
+    step: ReadyScenarioStep,
+    accentColor: androidx.compose.ui.graphics.Color,
+    badgeBg: androidx.compose.ui.graphics.Color,
+    onToggle: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val statusColors = LocalFieldsteadStatusColors.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(onClick = onToggle),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = step.done,
+                onCheckedChange = { onToggle() },
+                colors = CheckboxDefaults.colors(
+                    checkedColor = if (step.isDoNow) statusColors.ready else accentColor
+                )
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (step.priority.equals("critical", true) || step.priority.equals("high", true)) {
+                        StatusPillBadge(
+                            text = step.priority.uppercase(),
+                            contentColor = if (step.priority.equals("critical", true)) statusColors.critical else statusColors.warning,
+                            containerColor = if (step.priority.equals("critical", true)) statusColors.criticalContainer else statusColors.warningContainer
+                        )
+                    } else if (!step.isDoNow) {
+                        StatusPillBadge(
+                            text = step.phaseLabel.uppercase(),
+                            contentColor = accentColor,
+                            containerColor = badgeBg
+                        )
+                    }
+                    if (step.isDirty) {
+                        StatusPillBadge("QUEUED", statusColors.warning, statusColors.warningContainer)
+                    }
+                }
+                Text(
+                    text = step.text,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (step.done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                    textDecoration = if (step.done) TextDecoration.LineThrough else TextDecoration.None
+                )
+                if (step.assignee.isNotBlank()) {
+                    Text(
+                        text = "Assigned: ${step.assignee}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            IconButton(
+                onClick = onEdit,
+                modifier = Modifier.testTag("scenario_step_edit_${step.id}")
+            ) {
+                Icon(Icons.Filled.Edit, "Edit step", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Filled.DeleteOutline, "Delete step", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            }
+        }
     }
 }

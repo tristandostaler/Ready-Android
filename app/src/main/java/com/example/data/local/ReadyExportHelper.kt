@@ -300,7 +300,7 @@ object ReadyExportHelper {
                 )
                 sc.steps.take(12).forEach { st ->
                     val mark = if (st.done) "[x]" else "[ ]"
-                    writer.drawBullet("$mark [${st.phase.uppercase()}] ${st.text}")
+                    writer.drawBullet("$mark [${st.phaseLabel.uppercase()}] ${st.text}")
                 }
             }
         }
