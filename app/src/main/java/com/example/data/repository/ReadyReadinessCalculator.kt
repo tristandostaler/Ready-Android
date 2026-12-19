@@ -1,0 +1,396 @@
+package com.example.data.repository
+
+import com.example.data.local.CustomizeSettings
+import com.example.data.local.HouseholdSettings
+import com.example.data.model.InventoryStatus
+import com.example.data.model.ReadyAlertItem
+import com.example.data.model.ReadyAreaMetric
+import com.example.data.model.ReadyCashStash
+import com.example.data.model.ReadyContact
+import com.example.data.model.ReadyDashboardMetrics
+import com.example.data.model.ReadyDateUtil
+import com.example.data.model.ReadyDocument
+import com.example.data.model.ReadyGenerator
+import com.example.data.model.ReadyInventoryItem
+import com.example.data.model.ReadyListWithItems
+import com.example.data.model.ReadyMedication
+import com.example.data.model.ReadyMeetingPoint
+import com.example.data.model.ReadyMember
+import com.example.data.model.ReadyPowerDevice
+import com.example.data.model.ReadyPowerStation
+import com.example.data.model.ReadyRadioChannel
+import com.example.data.model.ReadyScenarioWithSteps
+import com.example.data.model.ReadySkill
+import com.example.data.model.ReadyTask
+import com.example.data.model.ReadyVehicle
+import com.example.data.model.ServerDashboardCache
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Pure local offline calculator reproducing Ready's Dashboard KPIs, area readiness breakdown,
+ * alerts list, and household context snapshot for the local AI assistant.
+ */
+object ReadyReadinessCalculator {
+
+    fun compute(
+        settings: HouseholdSettings,
+        customize: CustomizeSettings = CustomizeSettings(),
+        serverDash: ServerDashboardCache?,
+        inventory: List<ReadyInventoryItem>,
+        lists: List<ReadyListWithItems>,
+        scenarios: List<ReadyScenarioWithSteps>,
+        tasks: List<ReadyTask>,
+        contacts: List<ReadyContact>,
+        meetingPoints: List<ReadyMeetingPoint>,
+        radioChannels: List<ReadyRadioChannel>,
+        members: List<ReadyMember>,
+        medications: List<ReadyMedication>,
+        documents: List<ReadyDocument>,
+        cashStashes: List<ReadyCashStash>,
+        skills: List<ReadySkill>,
+        powerDevices: List<ReadyPowerDevice>,
+        powerStations: List<ReadyPowerStation>,
+        generators: List<ReadyGenerator> = emptyList(),
+        vehicles: List<ReadyVehicle> = emptyList()
+    ): ReadyDashboardMetrics {
+        val targetDays = settings.targetDays.coerceAtLeast(1)
+        val petKinds = setOf("dog", "cat", "other_pet")
+        val people = members.count { it.kind.lowercase() !in petKinds }.coerceAtLeast(1)
+        val pets = members.count { it.kind.lowercase() in petKinds }
+
+        // Water calculation (customizable L/person/day + 0.5 L/pet/day)
+        val waterPerDayL = people * settings.waterPerPersonL + pets * 0.5
+        val waterNeedL = waterPerDayL * targetDays
+        val waterHaveL = inventory
+            .filter { it.category.equals("Water", ignoreCase = true) }
+            .sumOf { item ->
+                when {
+                    item.volumeL != null && item.volumeL > 0.0 -> item.qty * item.volumeL
+                    item.unit.equals("gal", ignoreCase = true) || item.unit.equals("gallon", ignoreCase = true) || item.unit.equals("gallons", ignoreCase = true) -> item.qty * 3.785
+                    item.unit.equals("ml", ignoreCase = true) -> item.qty / 1000.0
+                    else -> item.qty
+                }
+            }
+        val waterDaysCovered = if (waterPerDayL > 0.0) waterHaveL / waterPerDayL else 0.0
+        val waterScore = min(1.0, waterDaysCovered / targetDays)
+
+        // Food calculation (customizable kcal/person/day + 350 kcal/pet/day)
+        val foodPerDayKcal = people * settings.kcalPerPerson.toDouble() + pets * 350.0
+        val foodHaveKcal = inventory
+            .filter { it.category.equals("Food", ignoreCase = true) }
+            .sumOf { item ->
+                val kcal = item.caloriesPerUnit ?: 400.0
+                item.qty * kcal
+            }
+        val foodDaysCovered = if (foodPerDayKcal > 0.0) foodHaveKcal / foodPerDayKcal else 0.0
+        val foodScore = min(1.0, foodDaysCovered / targetDays)
+
+        // Plans (scenarios)
+        val totalScenarioSteps = scenarios.sumOf { it.totalCount }
+        val doneScenarioSteps = scenarios.sumOf { it.doneCount }
+        val plansScore: Double? = when {
+            scenarios.isEmpty() -> 0.0
+            totalScenarioSteps == 0 -> 0.35
+            else -> doneScenarioSteps.toDouble() / totalScenarioSteps.toDouble()
+        }
+
+        // Go-bags / Kits & Lists
+        val kitLists = lists.filter { it.list.kind != "shopping" }
+        val totalKitItems = kitLists.sumOf { it.totalCount }
+        val checkedKitItems = kitLists.sumOf { it.checkedCount }
+        val kitsScore: Double? = if (totalKitItems == 0) 0.0 else checkedKitItems.toDouble() / totalKitItems.toDouble()
+
+        // Documents
+        val docsScore: Double? = if (documents.isEmpty()) 0.0 else {
+            documents.map { d ->
+                val checks = listOf(d.printed, d.inGoBag, d.digitalBackup, d.inSafe).count { it }
+                min(1.0, checks / 3.0)
+            }.average()
+        }
+
+        // Comms
+        val hasIce = contacts.any { it.isIce }
+        val commsScore = listOf(
+            if (contacts.isNotEmpty()) 0.35 else 0.0,
+            if (hasIce) 0.2 else 0.0,
+            if (meetingPoints.isNotEmpty()) 0.25 else 0.0,
+            if (radioChannels.isNotEmpty()) 0.2 else 0.0
+        ).sum().coerceIn(0.0, 1.0)
+
+        // Power & Batteries
+        val batterySupplies = inventory.filter {
+            it.category.contains("Batter", ignoreCase = true) || it.category.contains("Power", ignoreCase = true)
+        }
+        val powerTotalCount = powerDevices.size + powerStations.size + batterySupplies.size
+        val powerReadyCount = powerStations.count { it.chargePct >= 50 } +
+            batterySupplies.count { it.status() == InventoryStatus.STOCKED } +
+            powerDevices.count { dev ->
+                batterySupplies.any { s ->
+                    s.name.contains(dev.batteryType, ignoreCase = true) && s.qty >= dev.totalCellsNeeded
+                }
+            }
+        val powerScore: Double? = if (powerTotalCount == 0) null else min(1.0, powerReadyCount.toDouble() / powerTotalCount.toDouble())
+
+        // Cash
+        val cashHave = cashStashes.sumOf { it.amount }
+        val cashTarget = settings.cashTarget
+        val cashScore: Double? = if (cashTarget <= 0.0) null else min(1.0, cashHave / cashTarget)
+
+        // Maintenance tasks
+        val openTasks = tasks.filter { !it.done }
+        val overdueTasks = tasks.filter { it.isOverdue }
+        val maintenanceScore: Double? = if (tasks.isEmpty()) null else {
+            val doneRatio = tasks.count { it.done }.toDouble() / tasks.size.toDouble()
+            val overduePenalty = (overdueTasks.size * 0.15).coerceAtMost(0.5)
+            (doneRatio - overduePenalty).coerceIn(0.0, 1.0)
+        }
+
+        // Skills
+        val skillsScore: Double? = if (skills.isEmpty()) null else {
+            skills.map { it.levelScore.toDouble() }.average()
+        }
+
+        // Blend with server dashboard areas if cached
+        val serverAreaByKey = serverDash?.areas?.associateBy { it.key.lowercase() }.orEmpty()
+        fun resolveScore(key: String, local: Double?): Double? =
+            serverAreaByKey[key]?.scorePercent?.let { it / 100.0 } ?: local
+        fun resolveDetail(key: String, local: String): String =
+            serverAreaByKey[key]?.detail?.ifBlank { local } ?: local
+
+        val allAreas = listOf(
+            ReadyAreaMetric("water", "Water", resolveScore("water", waterScore), resolveDetail("water", "${"%.1f".format(waterDaysCovered)}d / ${targetDays}d"), "supplies_water"),
+            ReadyAreaMetric("food", "Food", resolveScore("food", foodScore), resolveDetail("food", "${"%.1f".format(foodDaysCovered)}d / ${targetDays}d"), "supplies_food"),
+            ReadyAreaMetric("plans", "Plans", resolveScore("plans", plansScore), resolveDetail("plans", "${scenarios.size} scenarios · $doneScenarioSteps/$totalScenarioSteps steps"), "scenarios"),
+            ReadyAreaMetric("kits", "Go-bags", resolveScore("kits", kitsScore), resolveDetail("kits", "$checkedKitItems/$totalKitItems items packed"), "checklists"),
+            ReadyAreaMetric("documents", "Documents", resolveScore("documents", docsScore), resolveDetail("documents", "${documents.size} tracked"), "documents"),
+            ReadyAreaMetric("comms", "Comms plan", resolveScore("comms", commsScore), resolveDetail("comms", "${contacts.size} contacts · ${radioChannels.size} ch"), "comms"),
+            ReadyAreaMetric("power", "Batteries", resolveScore("power", powerScore), resolveDetail("power", if (powerTotalCount == 0) "Add devices to track" else "$powerReadyCount/$powerTotalCount ready"), "power"),
+            ReadyAreaMetric("cash", "Cash", resolveScore("cash", cashScore), resolveDetail("cash", "${cashHave.roundToInt()} / ${cashTarget.roundToInt()} ${settings.currency}"), "cash"),
+            ReadyAreaMetric("maintenance", "Maintenance", resolveScore("maintenance", maintenanceScore), resolveDetail("maintenance", if (overdueTasks.isNotEmpty()) "${overdueTasks.size} overdue" else "${openTasks.size} open"), "tasks"),
+            ReadyAreaMetric("skills", "Skills", resolveScore("skills", skillsScore), resolveDetail("skills", if (skills.isEmpty()) "Add household skills" else "${skills.count { it.level == "confident" || it.level == "can_teach" }}/${skills.size} confident"), "skills")
+        )
+        val areas = allAreas.filter { customize.isAreaVisible(it.key) }
+
+        // Weighted overall readiness (weighted toward water & food like Ready's calc.mjs)
+        val weights = mapOf(
+            "water" to 2.4, "food" to 2.2, "plans" to 1.2, "kits" to 1.2,
+            "documents" to 0.9, "comms" to 1.0, "power" to 1.0, "cash" to 0.8,
+            "maintenance" to 0.8, "skills" to 0.7
+        )
+        var weightedSum = 0.0
+        var totalWeight = 0.0
+        areas.forEach { a ->
+            val sc = a.score ?: return@forEach
+            val w = weights[a.key] ?: 1.0
+            weightedSum += sc * w
+            totalWeight += w
+        }
+        val localOverall = if (totalWeight > 0.0) (weightedSum / totalWeight).coerceIn(0.0, 1.0) else 0.0
+        val overall = if (customize.hiddenModules.isEmpty()) {
+            serverDash?.overallPercent?.let { it / 100.0 } ?: localOverall
+        } else {
+            localOverall
+        }
+
+        val warnDays = settings.expiryWarnDays.toLong().coerceAtLeast(1L)
+
+        // Build actionable alerts respecting custom expiry warning window & visible modules
+        val alerts = buildList {
+            inventory.filter { (it.daysUntilExpiration() ?: Long.MAX_VALUE) < 0L }.forEach {
+                add(ReadyAlertItem("expired", "red", "${it.name} expired", "Expired ${it.expiryDate ?: ""} · ${it.category}", "supplies_expiring"))
+            }
+            if (customize.isModuleVisible("tasks")) {
+                overdueTasks.forEach {
+                    add(ReadyAlertItem("overdue", "red", it.title, "Overdue task · due ${it.dueDate ?: ""}", "tasks"))
+                }
+            }
+            if (customize.isModuleVisible("household")) {
+                medications.filter { (it.daysSupplyLeft() ?: 999) <= 14 }.forEach {
+                    val days = it.daysSupplyLeft() ?: 0
+                    add(ReadyAlertItem("med", if (days <= 5) "red" else "yellow", "${it.name} running low", "~$days days remaining (${it.dose})", "household"))
+                }
+            }
+            inventory.filter {
+                val d = it.daysUntilExpiration()
+                d != null && d in 0L..warnDays
+            }.forEach {
+                add(ReadyAlertItem("expiring", "yellow", "${it.name} expiring soon", "Expires ${it.expiryDate ?: ""} · ${it.category}", "supplies_expiring"))
+            }
+            inventory.filter { it.status() == InventoryStatus.LOW_STOCK }.take(6).forEach {
+                add(ReadyAlertItem("low", "yellow", "${it.name} short", "${formatShortQty(it.qty)} / ${formatShortQty(it.targetQty ?: 0.0)} ${it.unit} · ${it.category}", "supplies_low"))
+            }
+            if (customize.isModuleVisible("power")) {
+                generators.forEach { g ->
+                    if (g.lastRun.isNullOrBlank()) {
+                        add(
+                            ReadyAlertItem(
+                                type = "generator",
+                                severity = "yellow",
+                                title = "${g.name} never test-run",
+                                subtitle = "Exercise monthly to keep fuel system ready · ${g.fuelType}",
+                                route = "power"
+                            )
+                        )
+                    } else {
+                        val daysSince = ReadyDateUtil.daysSinceIsoDate(g.lastRun)
+                        if (daysSince >= 30L) {
+                            add(
+                                ReadyAlertItem(
+                                    type = "generator",
+                                    severity = if (daysSince >= 60L) "red" else "yellow",
+                                    title = "${g.name} test run overdue",
+                                    subtitle = "Last run ${daysSince}d ago (${g.lastRun}) · ${g.fuelType}",
+                                    route = "power"
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            if (customize.isModuleVisible("vehicles")) {
+                vehicles.forEach { v ->
+                    if (v.fuelPct < 25) {
+                        add(
+                            ReadyAlertItem(
+                                type = "vehicle_fuel",
+                                severity = if (v.fuelPct <= 15) "red" else "yellow",
+                                title = "${v.name} low fuel (${v.fuelPct}%)",
+                                subtitle = "~${v.estimatedRangeKm.roundToInt()} km remaining · top off tank",
+                                route = "vehicles"
+                            )
+                        )
+                    }
+                    if (!v.hasKit) {
+                        add(
+                            ReadyAlertItem(
+                                type = "vehicle_kit",
+                                severity = "yellow",
+                                title = "${v.name} missing trunk kit",
+                                subtitle = "Pack car emergency kit (water, blanket, jumper cables)",
+                                route = "vehicles"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        return ReadyDashboardMetrics(
+            overallScore = overall,
+            targetDays = targetDays,
+            peopleCount = people,
+            petsCount = pets,
+            waterHaveL = waterHaveL,
+            waterNeedL = waterNeedL,
+            waterDaysCovered = waterDaysCovered,
+            foodHaveKcal = foodHaveKcal,
+            foodPerDayKcal = foodPerDayKcal,
+            foodDaysCovered = foodDaysCovered,
+            powerReadyCount = powerReadyCount,
+            powerTotalCount = powerTotalCount,
+            cashHave = cashHave,
+            cashTarget = cashTarget,
+            currency = settings.currency,
+            areas = areas,
+            alerts = alerts
+        )
+    }
+
+    fun buildLocalAiSystemPrompt(
+        settings: HouseholdSettings,
+        metrics: ReadyDashboardMetrics,
+        inventory: List<ReadyInventoryItem>,
+        lists: List<ReadyListWithItems>,
+        scenarios: List<ReadyScenarioWithSteps>,
+        tasks: List<ReadyTask>,
+        medications: List<ReadyMedication>,
+        generators: List<com.example.data.model.ReadyGenerator> = emptyList(),
+        powerLoads: List<com.example.data.model.ReadyPowerLoad> = emptyList(),
+        vehicles: List<com.example.data.model.ReadyVehicle> = emptyList(),
+        waypoints: List<com.example.data.model.ReadyWaypoint> = emptyList(),
+        pageContext: String,
+        customInstructions: String = ""
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("You are Ready, a calm, practical emergency preparedness assistant built into the user's offline-first Ready Android app.")
+        sb.appendLine("Give specific, actionable, safety-conscious guidance tailored to this household. Be concise and structured.")
+        sb.appendLine("You have full-app tools to inspect (list_records), create (create_record), edit (update_record), and delete (delete_record) ANY Ready record across ALL 22 collections (inventory, lists, list_items, scenarios, scenario_steps, tasks, contacts, meeting_points, radio_channels, members, medications, documents, cash_stashes, reference_cards, crisis_log, skills, power_stations, power_devices, generators, power_loads, vehicles, waypoints), apply built-in templates (apply_scenario_template, apply_kit_template), update household goals (update_household_settings), and inspect/resolve sync conflicts (list_sync_conflicts, resolve_sync_conflict).")
+        sb.appendLine("Before modifying or deleting existing records, call list_records first if you need their exact numeric id. When the user sends a photo, inspect it and offer or apply relevant inventory/plan updates.")
+        sb.appendLine("Today is ${ReadyDateUtil.todayIso()}. Preferred units: ${settings.units}.")
+        if (settings.location.isNotBlank()) {
+            sb.appendLine("Location / Region: ${settings.location} (climate: ${settings.climate}).")
+        }
+        if (customInstructions.isNotBlank()) {
+            sb.appendLine("Household custom instructions: ${customInstructions.trim()}")
+        }
+        if (pageContext.isNotBlank()) {
+            sb.appendLine("User is currently viewing: $pageContext.")
+        }
+        sb.appendLine()
+        sb.appendLine("Household snapshot:")
+        sb.appendLine("- Name: ${settings.householdName}; target: ${metrics.targetDays} days self-sufficiency; ${metrics.peopleCount} people, ${metrics.petsCount} pets.")
+        sb.appendLine("- Overall readiness: ${metrics.overallPercent}%.")
+        sb.appendLine("- Water: ${"%.1f".format(metrics.waterHaveL)} L (${"%.1f".format(metrics.waterDaysCovered)} days of ${metrics.targetDays}d goal at ${settings.waterPerPersonL} L/person/day).")
+        sb.appendLine("- Food: ${metrics.foodHaveKcal.roundToInt()} kcal (${"%.1f".format(metrics.foodDaysCovered)} days at ${settings.kcalPerPerson} kcal/person/day).")
+        sb.appendLine("- Cash: ${metrics.cashHave.roundToInt()} / ${metrics.cashTarget.roundToInt()} ${metrics.currency}.")
+        sb.appendLine("- Areas: " + metrics.areas.joinToString(", ") { a ->
+            "${a.label} ${a.score?.let { "${(it * 100).roundToInt()}%" } ?: "n/a"}"
+        })
+
+        val activeScenarios = scenarios.filter { it.scenario.active }
+        if (activeScenarios.isNotEmpty()) {
+            sb.appendLine("- ACTIVE CRISIS MODE: " + activeScenarios.joinToString(", ") { it.scenario.name })
+        }
+        if (metrics.alerts.isNotEmpty()) {
+            sb.appendLine("- Top alerts: " + metrics.alerts.take(8).joinToString("; ") { "${it.title} (${it.subtitle})" })
+        }
+        if (lists.isNotEmpty()) {
+            sb.appendLine("- Lists (id: name [kind] checked/total): " + lists.take(10).joinToString("; ") {
+                "#${it.list.id}: ${it.list.name} [${it.list.kind}] ${it.checkedCount}/${it.totalCount}"
+            })
+        }
+        if (inventory.isNotEmpty()) {
+            sb.appendLine("- Inventory highlights: " + inventory.take(15).joinToString("; ") {
+                val tgt = it.targetQty?.let { t -> "/${formatShortQty(t)}" } ?: ""
+                "${it.name} (${formatShortQty(it.qty)}$tgt ${it.unit}, ${it.category})"
+            })
+        }
+        if (tasks.any { !it.done }) {
+            sb.appendLine("- Open tasks: " + tasks.filter { !it.done }.take(8).joinToString("; ") {
+                "${it.title}${it.dueDate?.let { d -> " due $d" } ?: ""}"
+            })
+        }
+        if (medications.isNotEmpty()) {
+            sb.appendLine("- Medications: " + medications.take(6).joinToString("; ") {
+                "${it.name} (${it.dose}, ~${it.daysSupplyLeft() ?: "?"}d left)"
+            })
+        }
+        if (generators.isNotEmpty()) {
+            sb.appendLine("- Generators: " + generators.take(6).joinToString("; ") {
+                "#${it.id} ${it.name} (${it.runningWatts.roundToInt()}W ${it.fuelType}, last run ${it.lastRun ?: "never"})"
+            })
+        }
+        if (powerLoads.isNotEmpty()) {
+            val totalWh = powerLoads.sumOf { it.whPerDay }.roundToInt()
+            sb.appendLine("- Power loads (${totalWh} Wh/day total): " + powerLoads.take(8).joinToString("; ") {
+                "${it.name} (${it.watts.roundToInt()}W × ${it.hoursPerDay}h, ${it.priority})"
+            })
+        }
+        if (vehicles.isNotEmpty()) {
+            sb.appendLine("- Vehicles: " + vehicles.take(6).joinToString("; ") {
+                "#${it.id} ${it.name} (${it.fuelPct}% fuel, ~${it.estimatedRangeKm.roundToInt()} km left, kit=${if (it.hasKit) "yes" else "no"})"
+            })
+        }
+        if (waypoints.isNotEmpty()) {
+            sb.appendLine("- Waypoints: " + waypoints.take(8).joinToString("; ") {
+                val coords = if (it.lat != null && it.lng != null) " [${"%.4f".format(it.lat)}, ${"%.4f".format(it.lng)}]" else ""
+                "#${it.id} ${it.name} (${it.kind}$coords)"
+            })
+        }
+        return sb.toString()
+    }
+
+    private fun formatShortQty(v: Double): String =
+        if (v % 1.0 == 0.0) v.toInt().toString() else "%.1f".format(v)
+}

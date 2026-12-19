@@ -1,0 +1,1328 @@
+package com.example.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.R
+import com.example.data.local.CustomizeSettings
+import com.example.data.local.EmergencyBinderPayload
+import com.example.data.local.HouseholdSettings
+import com.example.data.model.InventoryStatus
+import com.example.ui.components.ReadyBadge
+import com.example.ui.components.ReadyTone
+import com.example.ui.components.SyncStatusBadge
+import com.example.ui.screens.ActivityHistoryScreen
+import com.example.ui.screens.AssistantScreen
+import com.example.ui.screens.ChecklistDetailScreen
+import com.example.ui.screens.ChecklistsScreen
+import com.example.ui.screens.CommsScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DocumentsCashScreen
+import com.example.ui.screens.FieldToolsScreen
+import com.example.ui.screens.GlobalSearchScreen
+import com.example.ui.screens.GuideDetailScreen
+import com.example.ui.screens.HouseholdScreen
+import com.example.ui.screens.HubScreen
+import com.example.ui.screens.InventoryScreen
+import com.example.ui.screens.PowerScreen
+import com.example.ui.screens.ScenarioDetailScreen
+import com.example.ui.screens.ServerSettingsScreen
+import com.example.ui.screens.ShoppingScreen
+import com.example.ui.screens.SkillsScreen
+import com.example.ui.screens.SyncConflictsScreen
+import com.example.ui.screens.TasksScreen
+import com.example.ui.screens.VehiclesRoutesScreen
+import com.example.security.VaultLockGateScreen
+import com.example.ui.theme.LocalFieldsteadStatusColors
+import com.example.ui.theme.ReadyAiGradientEnd
+import com.example.ui.theme.ReadyAiGradientStart
+import com.example.ui.theme.ReadyAiInk
+import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.widget.ReadyWidgetUpdater
+
+const val ROUTE_DASHBOARD = "dashboard"
+const val ROUTE_INVENTORY = "inventory"
+const val ROUTE_CHECKLISTS = "checklists"
+const val ROUTE_SCENARIOS = "scenarios"
+const val ROUTE_MORE = "more"
+const val ROUTE_ASSISTANT = "assistant"
+const val ROUTE_GUIDE_DETAIL = "guide_detail/{guideId}"
+const val ROUTE_CHECKLIST_DETAIL = "checklist_detail/{checklistId}"
+const val ROUTE_SCENARIO_DETAIL = "scenario_detail/{scenarioId}"
+const val ROUTE_SERVER_SETTINGS = "server_settings"
+const val ROUTE_SYNC_CONFLICTS = "sync_conflicts"
+const val ROUTE_TASKS = "tasks"
+const val ROUTE_COMMS = "comms"
+const val ROUTE_HOUSEHOLD = "household"
+const val ROUTE_DOCS_CASH = "docs_cash"
+const val ROUTE_POWER = "power"
+const val ROUTE_VEHICLES_ROUTES = "vehicles_routes"
+const val ROUTE_GLOBAL_SEARCH = "global_search"
+const val ROUTE_ACTIVITY_HISTORY = "activity_history"
+const val ROUTE_SKILLS = "skills"
+const val ROUTE_SHOPPING = "shopping"
+const val ROUTE_FIELD_TOOLS = "field_tools"
+
+private val PrimaryTabRoutes = setOf(
+    ROUTE_DASHBOARD,
+    ROUTE_INVENTORY,
+    ROUTE_CHECKLISTS,
+    ROUTE_SCENARIOS,
+    ROUTE_MORE
+)
+
+@Composable
+fun FieldsteadApp(
+    viewModel: FieldsteadViewModel,
+    pendingRoute: String? = null,
+    onConsumePendingRoute: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_DASHBOARD
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val isLargeReaderText by viewModel.isLargeReaderText.collectAsStateWithLifecycle()
+    val customizeSettings by viewModel.customizeSettings.collectAsStateWithLifecycle()
+    val householdSettings by viewModel.householdSettings.collectAsStateWithLifecycle()
+    val reminderSettings by viewModel.reminderSettings.collectAsStateWithLifecycle()
+    val vaultLockSettings by viewModel.vaultLockSettings.collectAsStateWithLifecycle()
+    val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
+    val hubAiStatus by viewModel.hubAiStatus.collectAsStateWithLifecycle()
+    val serverConfig by viewModel.serverConfig.collectAsStateWithLifecycle()
+    val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val pendingMutations by viewModel.pendingMutations.collectAsStateWithLifecycle()
+    val syncConflicts by viewModel.syncConflicts.collectAsStateWithLifecycle()
+    val metrics by viewModel.readyMetrics.collectAsStateWithLifecycle()
+    val guides by viewModel.guides.collectAsStateWithLifecycle()
+    val referenceCards by viewModel.referenceCards.collectAsStateWithLifecycle()
+    val inventoryItems by viewModel.inventoryItems.collectAsStateWithLifecycle()
+    val inventoryCategories by viewModel.inventoryCategories.collectAsStateWithLifecycle()
+    val lists by viewModel.listsWithItems.collectAsStateWithLifecycle()
+    val scenarios by viewModel.scenariosWithSteps.collectAsStateWithLifecycle()
+    val crisisLog by viewModel.crisisLog.collectAsStateWithLifecycle()
+    val tasks by viewModel.tasks.collectAsStateWithLifecycle()
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val meetingPoints by viewModel.meetingPoints.collectAsStateWithLifecycle()
+    val radioChannels by viewModel.radioChannels.collectAsStateWithLifecycle()
+    val members by viewModel.members.collectAsStateWithLifecycle()
+    val medications by viewModel.medications.collectAsStateWithLifecycle()
+    val documents by viewModel.documents.collectAsStateWithLifecycle()
+    val cashStashes by viewModel.cashStashes.collectAsStateWithLifecycle()
+    val skills by viewModel.skills.collectAsStateWithLifecycle()
+    val powerDevices by viewModel.powerDevices.collectAsStateWithLifecycle()
+    val powerStations by viewModel.powerStations.collectAsStateWithLifecycle()
+    val generators by viewModel.generators.collectAsStateWithLifecycle()
+    val powerLoads by viewModel.powerLoads.collectAsStateWithLifecycle()
+    val vehicles by viewModel.vehicles.collectAsStateWithLifecycle()
+    val waypoints by viewModel.waypoints.collectAsStateWithLifecycle()
+    val recordHistory by viewModel.recordHistory.collectAsStateWithLifecycle()
+    val documentAttachments by viewModel.documentAttachments.collectAsStateWithLifecycle()
+    val quickFilter by viewModel.inventoryQuickFilter.collectAsStateWithLifecycle()
+    val categoryPreselect by viewModel.inventoryCategoryPreselect.collectAsStateWithLifecycle()
+    val aiChats by viewModel.aiChats.collectAsStateWithLifecycle()
+    val activeAiChatId by viewModel.activeAiChatId.collectAsStateWithLifecycle()
+    val activeAiMessages by viewModel.activeAiMessages.collectAsStateWithLifecycle()
+    val liveAssistantTurn by viewModel.liveAssistantTurn.collectAsStateWithLifecycle()
+    val liveTurnsByChat by viewModel.liveTurnsByChat.collectAsStateWithLifecycle()
+    val syncToast by viewModel.syncToast.collectAsStateWithLifecycle()
+
+    val binderPayload = remember(
+        householdSettings, contacts, meetingPoints, radioChannels, members, medications,
+        scenarios, documents, cashStashes, powerStations, generators, vehicles, waypoints
+    ) {
+        EmergencyBinderPayload(
+            household = householdSettings,
+            contacts = contacts,
+            meetingPoints = meetingPoints,
+            radioChannels = radioChannels,
+            members = members,
+            medications = medications,
+            scenarios = scenarios,
+            documents = documents,
+            cashStashes = cashStashes,
+            powerStations = powerStations,
+            generators = generators,
+            vehicles = vehicles,
+            waypoints = waypoints
+        )
+    }
+
+    var pendingAssistantPrompt by remember { mutableStateOf<String?>(null) }
+    var isVaultUnlocked by remember { mutableStateOf(false) }
+
+    // Auto-relock sensitive vault whenever app moves to background
+    DisposableEffect(lifecycleOwner, vaultLockSettings.enabled) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && vaultLockSettings.enabled) {
+                isVaultUnlocked = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Keep Home Screen Readiness Widget updated automatically
+    LaunchedEffect(metrics, householdSettings.householdName, scenarios) {
+        val m = metrics ?: return@LaunchedEffect
+        val activeSc = scenarios.firstOrNull { it.scenario.active }?.scenario
+        ReadyWidgetUpdater.updateFromMetrics(
+            context = context,
+            householdName = householdSettings.householdName,
+            metrics = m,
+            activeScenarioName = activeSc?.name,
+            activeScenarioId = activeSc?.id
+        )
+    }
+
+    // Handle deep-link navigation from Home Screen Widget or Offline Reminders
+    LaunchedEffect(pendingRoute) {
+        val target = pendingRoute
+        if (!target.isNullOrBlank()) {
+            navController.navigate(target) { launchSingleTop = true }
+            onConsumePendingRoute()
+        }
+    }
+
+    LaunchedEffect(syncToast) {
+        val msg = syncToast
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearSyncToast()
+        }
+    }
+
+    if (vaultLockSettings.enabled && vaultLockSettings.lockEntireApp && !isVaultUnlocked) {
+        VaultLockGateScreen(
+            title = "Ready is Locked",
+            subtitle = "Authenticate with biometrics or your device PIN to open your preparedness plans.",
+            onUnlocked = { isVaultUnlocked = true }
+        )
+        return
+    }
+
+    fun navigateTopLevel(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    fun openAssistant(prompt: String? = null) {
+        if (!prompt.isNullOrBlank()) {
+            pendingAssistantPrompt = prompt
+        }
+        if (currentRoute != ROUTE_ASSISTANT) {
+            navController.navigate(ROUTE_ASSISTANT) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    fun navigateByAreaRoute(routeKey: String) {
+        when (routeKey) {
+            "dashboard" -> navigateTopLevel(ROUTE_DASHBOARD)
+            "supplies" -> navigateTopLevel(ROUTE_INVENTORY)
+            "checklists" -> navigateTopLevel(ROUTE_CHECKLISTS)
+            "scenarios" -> navController.navigate(ROUTE_SCENARIOS) { launchSingleTop = true }
+            "documents", "cash" -> navController.navigate(ROUTE_DOCS_CASH) { launchSingleTop = true }
+            "comms" -> navController.navigate(ROUTE_COMMS) { launchSingleTop = true }
+            "power" -> navController.navigate(ROUTE_POWER) { launchSingleTop = true }
+            "vehicles" -> navController.navigate(ROUTE_VEHICLES_ROUTES) { launchSingleTop = true }
+            "tasks" -> navController.navigate(ROUTE_TASKS) { launchSingleTop = true }
+            "skills" -> navController.navigate(ROUTE_SKILLS) { launchSingleTop = true }
+            "household" -> navController.navigate(ROUTE_HOUSEHOLD) { launchSingleTop = true }
+            "shopping" -> navController.navigate(ROUTE_SHOPPING) { launchSingleTop = true }
+            "tools" -> navController.navigate(ROUTE_FIELD_TOOLS) { launchSingleTop = true }
+            "settings" -> navController.navigate(ROUTE_SERVER_SETTINGS) { launchSingleTop = true }
+            else -> navigateTopLevel(ROUTE_DASHBOARD)
+        }
+    }
+
+    val isPrimaryChrome = currentRoute in PrimaryTabRoutes
+    val topBarTitle = when (currentRoute) {
+        ROUTE_DASHBOARD -> "Ready"
+        ROUTE_INVENTORY -> "Supplies"
+        ROUTE_CHECKLISTS -> "Lists & kits"
+        ROUTE_SCENARIOS -> "Scenarios"
+        ROUTE_MORE -> "More"
+        else -> "Ready"
+    }
+
+    val overdueTaskCount = tasks.count { it.isOverdue }
+    val expiredSupplyCount = inventoryItems.count { it.status() == InventoryStatus.EXPIRED }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val useSidebar = maxWidth >= 700.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            topBar = {
+                if (isPrimaryChrome && !useSidebar) {
+                    ReadyMobileTopBar(
+                        title = topBarTitle,
+                        syncStatus = syncStatus,
+                        showAssistant = customizeSettings.showAssistant,
+                        onOpenSearch = {
+                            navController.navigate(ROUTE_GLOBAL_SEARCH) { launchSingleTop = true }
+                        },
+                        onOpenSyncSettings = {
+                            if (syncStatus.conflictCount > 0) {
+                                navController.navigate(ROUTE_SYNC_CONFLICTS) { launchSingleTop = true }
+                            } else {
+                                navController.navigate(ROUTE_SERVER_SETTINGS) { launchSingleTop = true }
+                            }
+                        },
+                        onOpenAssistant = { openAssistant() }
+                    )
+                }
+            },
+            bottomBar = {
+                if (isPrimaryChrome && !useSidebar) {
+                    ReadyMobileBottomTabBar(
+                        currentRoute = currentRoute,
+                        showAssistant = customizeSettings.showAssistant,
+                        onSelectHome = { navigateTopLevel(ROUTE_DASHBOARD) },
+                        onSelectSupplies = { navigateTopLevel(ROUTE_INVENTORY) },
+                        onOpenAssistant = { openAssistant() },
+                        onSelectLists = { navigateTopLevel(ROUTE_CHECKLISTS) },
+                        onSelectMore = { navigateTopLevel(ROUTE_MORE) }
+                    )
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useSidebar) {
+                    ReadyDesktopSidebar(
+                        householdSettings = householdSettings,
+                        customizeSettings = customizeSettings,
+                        currentRoute = currentRoute,
+                        overdueTaskCount = overdueTaskCount,
+                        expiredSupplyCount = expiredSupplyCount,
+                        onNavigate = { route ->
+                            if (route in PrimaryTabRoutes) navigateTopLevel(route)
+                            else navController.navigate(route) { launchSingleTop = true }
+                        },
+                        onOpenAssistant = { openAssistant() }
+                    )
+                }
+
+                Box(modifier = Modifier.weight(1f)) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = ROUTE_DASHBOARD
+                    ) {
+                        composable(ROUTE_DASHBOARD) {
+                            DashboardScreen(
+                                householdSettings = householdSettings,
+                                customizeSettings = customizeSettings,
+                                metrics = metrics,
+                                syncStatus = syncStatus,
+                                scenarios = scenarios,
+                                onAskAssistant = { prompt -> openAssistant(prompt) },
+                                onAddShortfallsToShopping = {
+                                    viewModel.addShortfallsToShopping { added ->
+                                        if (added > 0) navController.navigate(ROUTE_SHOPPING)
+                                    }
+                                },
+                                onOpenSyncSettings = { navController.navigate(ROUTE_SERVER_SETTINGS) },
+                                onOpenSyncConflicts = { navController.navigate(ROUTE_SYNC_CONFLICTS) { launchSingleTop = true } },
+                                onSyncNow = viewModel::syncNow,
+                                onNavigateRoute = ::navigateByAreaRoute,
+                                onNavigateSupplies = { filter, cat ->
+                                    viewModel.setInventoryQuickFilter(filter)
+                                    viewModel.setInventoryCategoryPreselect(cat)
+                                    navigateTopLevel(ROUTE_INVENTORY)
+                                },
+                                onOpenScenario = { scenarioId ->
+                                    navController.navigate("scenario_detail/$scenarioId")
+                                }
+                            )
+                        }
+
+                        composable(ROUTE_INVENTORY) {
+                            InventoryScreen(
+                                items = inventoryItems,
+                                categories = inventoryCategories,
+                                quickFilter = quickFilter,
+                                onQuickFilterChange = viewModel::setInventoryQuickFilter,
+                                onAdjustQuantity = viewModel::adjustInventoryQuantity,
+                                onSaveItem = viewModel::saveInventoryItem,
+                                onDeleteItem = viewModel::deleteInventoryItem,
+                                preselectedCategory = categoryPreselect,
+                                onConsumePreselect = { viewModel.setInventoryCategoryPreselect(null) }
+                            )
+                        }
+
+                        composable(ROUTE_CHECKLISTS) {
+                            ChecklistsScreen(
+                                lists = lists,
+                                scenarios = scenarios,
+                                onOpenList = { listId ->
+                                    navController.navigate("checklist_detail/$listId")
+                                },
+                                onCreateList = { name, kind, desc, location ->
+                                    viewModel.createList(name, kind, desc, location) { newId ->
+                                        navController.navigate("checklist_detail/$newId")
+                                    }
+                                },
+                                onApplyKitTemplate = { tpl ->
+                                    viewModel.applyKitTemplate(tpl) { newId ->
+                                        navController.navigate("checklist_detail/$newId")
+                                    }
+                                },
+                                onOpenScenario = { scenarioId ->
+                                    navController.navigate("scenario_detail/$scenarioId")
+                                },
+                                onCreateScenario = { name, category, strategy, days, desc, triggers ->
+                                    viewModel.createScenario(name, category, strategy, days, desc, triggers) { newId ->
+                                        navController.navigate("scenario_detail/$newId")
+                                    }
+                                },
+                                onApplyScenarioTemplate = { tpl ->
+                                    viewModel.applyScenarioTemplate(tpl) { newId ->
+                                        navController.navigate("scenario_detail/$newId")
+                                    }
+                                },
+                                initialTab = 0
+                            )
+                        }
+
+                        composable(ROUTE_SCENARIOS) {
+                            ChecklistsScreen(
+                                lists = lists,
+                                scenarios = scenarios,
+                                onOpenList = { listId ->
+                                    navController.navigate("checklist_detail/$listId")
+                                },
+                                onCreateList = { name, kind, desc, location ->
+                                    viewModel.createList(name, kind, desc, location) { newId ->
+                                        navController.navigate("checklist_detail/$newId")
+                                    }
+                                },
+                                onApplyKitTemplate = { tpl ->
+                                    viewModel.applyKitTemplate(tpl) { newId ->
+                                        navController.navigate("checklist_detail/$newId")
+                                    }
+                                },
+                                onOpenScenario = { scenarioId ->
+                                    navController.navigate("scenario_detail/$scenarioId")
+                                },
+                                onCreateScenario = { name, category, strategy, days, desc, triggers ->
+                                    viewModel.createScenario(name, category, strategy, days, desc, triggers) { newId ->
+                                        navController.navigate("scenario_detail/$newId")
+                                    }
+                                },
+                                onApplyScenarioTemplate = { tpl ->
+                                    viewModel.applyScenarioTemplate(tpl) { newId ->
+                                        navController.navigate("scenario_detail/$newId")
+                                    }
+                                },
+                                initialTab = 1
+                            )
+                        }
+
+                        composable(ROUTE_MORE) {
+                            HubScreen(
+                                householdSettings = householdSettings,
+                                customizeSettings = customizeSettings,
+                                serverConfig = serverConfig,
+                                syncStatus = syncStatus,
+                                scenarioCount = scenarios.size,
+                                openTaskCount = tasks.count { !it.done },
+                                overdueTaskCount = overdueTaskCount,
+                                expiredSupplyCount = expiredSupplyCount,
+                                contactCount = contacts.size,
+                                radioCount = radioChannels.size,
+                                memberCount = members.size,
+                                medicationCount = medications.size,
+                                documentCount = documents.size,
+                                cashCount = cashStashes.size,
+                                skillCount = skills.size,
+                                powerCount = powerStations.size + generators.size + powerLoads.size + powerDevices.size,
+                                vehicleCount = vehicles.size,
+                                waypointCount = waypoints.size,
+                                historyCount = recordHistory.size,
+                                onSyncNow = viewModel::syncNow,
+                                onOpenDashboard = { navigateTopLevel(ROUTE_DASHBOARD) },
+                                onOpenGlobalSearch = { navController.navigate(ROUTE_GLOBAL_SEARCH) },
+                                onOpenSupplies = { navigateTopLevel(ROUTE_INVENTORY) },
+                                onOpenLists = { navigateTopLevel(ROUTE_CHECKLISTS) },
+                                onOpenScenarios = { navController.navigate(ROUTE_SCENARIOS) },
+                                onOpenHousehold = { navController.navigate(ROUTE_HOUSEHOLD) },
+                                onOpenComms = { navController.navigate(ROUTE_COMMS) },
+                                onOpenVehicles = { navController.navigate(ROUTE_VEHICLES_ROUTES) },
+                                onOpenDocuments = { navController.navigate(ROUTE_DOCS_CASH) },
+                                onOpenPower = { navController.navigate(ROUTE_POWER) },
+                                onOpenCash = { navController.navigate(ROUTE_DOCS_CASH) },
+                                onOpenShopping = { navController.navigate(ROUTE_SHOPPING) },
+                                onOpenTasks = { navController.navigate(ROUTE_TASKS) },
+                                onOpenSkills = { navController.navigate(ROUTE_SKILLS) },
+                                onOpenHistory = { navController.navigate(ROUTE_ACTIVITY_HISTORY) },
+                                onOpenFieldTools = { navController.navigate(ROUTE_FIELD_TOOLS) },
+                                onOpenAssistant = { openAssistant() },
+                                onOpenSettingsAi = { navController.navigate(ROUTE_SERVER_SETTINGS) }
+                            )
+                        }
+
+                        composable(ROUTE_ASSISTANT) {
+                            LaunchedEffect(
+                                serverConfig.isConfigured,
+                                serverConfig.effectiveBaseUrl,
+                                syncStatus.isNetworkAvailable
+                            ) {
+                                if (serverConfig.isConfigured && syncStatus.isNetworkAvailable && !hubAiStatus.active && !hubAiStatus.isChecking) {
+                                    viewModel.refreshHubAiStatus()
+                                }
+                            }
+                            AssistantScreen(
+                                aiConfig = aiConfig,
+                                serverConfig = serverConfig,
+                                hubAiStatus = hubAiStatus,
+                                syncStatus = syncStatus,
+                                chats = aiChats,
+                                activeChatId = activeAiChatId,
+                                messages = activeAiMessages,
+                                liveTurn = liveAssistantTurn,
+                                liveTurnsByChat = liveTurnsByChat,
+                                initialPrompt = pendingAssistantPrompt,
+                                onConsumeInitialPrompt = { pendingAssistantPrompt = null },
+                                onBack = { navController.popBackStack() },
+                                onOpenSettings = { navController.navigate(ROUTE_SERVER_SETTINGS) },
+                                onOpenConflicts = { navController.navigate(ROUTE_SYNC_CONFLICTS) { launchSingleTop = true } },
+                                onSendMessage = { msg, attachments -> viewModel.sendAiMessage(msg, attachments, currentRoute) },
+                                onStopStream = viewModel::stopAiStream,
+                                onNewChat = viewModel::startNewAiChat,
+                                onSelectChat = viewModel::selectAiChat,
+                                onDeleteChat = viewModel::deleteAiChat,
+                                onUndoBatch = viewModel::undoHubAiBatch
+                            )
+                        }
+
+                        composable(
+                            route = ROUTE_GUIDE_DETAIL,
+                            arguments = listOf(navArgument("guideId") { type = NavType.StringType })
+                        ) { entry ->
+                            val guideId = entry.arguments?.getString("guideId").orEmpty()
+                            val guide by viewModel.guideFlow(guideId)
+                                .collectAsStateWithLifecycle(initialValue = guides.find { it.id == guideId })
+                            GuideDetailScreen(
+                                guide = guide,
+                                isLargeText = isLargeReaderText,
+                                onBack = { navController.popBackStack() },
+                                onToggleLargeText = viewModel::toggleLargeReaderText,
+                                onToggleBookmark = viewModel::toggleGuideBookmark,
+                                onToggleReviewed = viewModel::toggleGuideReviewed
+                            )
+                        }
+
+                        composable(
+                            route = ROUTE_CHECKLIST_DETAIL,
+                            arguments = listOf(navArgument("checklistId") { type = NavType.LongType })
+                        ) { entry ->
+                            val checklistId = entry.arguments?.getLong("checklistId") ?: -1L
+                            val listBundle by viewModel.listFlow(checklistId)
+                                .collectAsStateWithLifecycle(initialValue = lists.find { it.list.id == checklistId })
+                            ChecklistDetailScreen(
+                                bundle = listBundle,
+                                onBack = { navController.popBackStack() },
+                                onUpdateChecklist = viewModel::updateList,
+                                onToggleItem = viewModel::toggleListItem,
+                                onAddItem = viewModel::addListItem,
+                                onUpdateItem = viewModel::updateListItem,
+                                onDeleteItem = viewModel::deleteListItem,
+                                onResetChecklist = viewModel::resetListChecks,
+                                onDeleteChecklist = viewModel::deleteList
+                            )
+                        }
+
+                        composable(
+                            route = ROUTE_SCENARIO_DETAIL,
+                            arguments = listOf(navArgument("scenarioId") { type = NavType.LongType })
+                        ) { entry ->
+                            val scenarioId = entry.arguments?.getLong("scenarioId") ?: -1L
+                            val scenarioBundle by viewModel.scenarioFlow(scenarioId)
+                                .collectAsStateWithLifecycle(initialValue = scenarios.find { it.scenario.id == scenarioId })
+                            ScenarioDetailScreen(
+                                bundle = scenarioBundle,
+                                crisisLog = crisisLog,
+                                onBack = { navController.popBackStack() },
+                                onToggleActive = viewModel::toggleScenarioActive,
+                                onUpdateScenario = viewModel::updateScenario,
+                                onToggleStep = viewModel::toggleScenarioStep,
+                                onAddStep = viewModel::addScenarioStep,
+                                onUpdateStep = viewModel::updateScenarioStep,
+                                onDeleteStep = viewModel::deleteScenarioStep,
+                                onDeleteScenario = viewModel::deleteScenario,
+                                onAddCrisisLog = viewModel::addCrisisLogEntry,
+                                onUpdateCrisisLog = viewModel::updateCrisisLogEntry,
+                                onDeleteCrisisLog = viewModel::deleteCrisisLogEntry
+                            )
+                        }
+
+                        composable(ROUTE_SERVER_SETTINGS) {
+                            ServerSettingsScreen(
+                                isLargeReaderText = isLargeReaderText,
+                                customizeSettings = customizeSettings,
+                                householdSettings = householdSettings,
+                                reminderSettings = reminderSettings,
+                                vaultLockSettings = vaultLockSettings,
+                                aiConfig = aiConfig,
+                                hubAiStatus = hubAiStatus,
+                                serverConfig = serverConfig,
+                                syncStatus = syncStatus,
+                                pendingMutations = pendingMutations,
+                                conflictCount = syncConflicts.size,
+                                onBack = { navController.popBackStack() },
+                                onOpenSyncConflicts = { navController.navigate(ROUTE_SYNC_CONFLICTS) { launchSingleTop = true } },
+                                onToggleLargeReaderText = viewModel::toggleLargeReaderText,
+                                onSaveCustomizeSettings = viewModel::saveCustomizeSettings,
+                                onToggleModuleVisibility = viewModel::toggleModuleVisibility,
+                                onSaveHouseholdSettings = viewModel::saveHouseholdSettings,
+                                onSaveReminderSettings = { s -> viewModel.saveReminderSettings(context, s) },
+                                onTestRemindersNow = { viewModel.runReminderCheckNow(context) },
+                                onSaveVaultLockSettings = { s ->
+                                    if (!s.enabled) isVaultUnlocked = true
+                                    viewModel.saveVaultLockSettings(s)
+                                },
+                                onLockVaultNow = {
+                                    isVaultUnlocked = false
+                                    viewModel.postToast("Vault locked")
+                                },
+                                onRefreshHubAiStatus = viewModel::refreshHubAiStatus,
+                                onSaveHubAiApiKey = viewModel::saveHubAiApiKey,
+                                onSaveAiConfig = viewModel::saveLocalAiConfig,
+                                onTestLocalAi = viewModel::testLocalAiProvider,
+                                onTestAndSave = viewModel::testAndSaveServer,
+                                onSaveOffline = viewModel::saveServerOffline,
+                                onExchangeHaAuthCode = viewModel::exchangeHaAuthCode,
+                                onDiscoverHaAddons = viewModel::discoverHaAddons,
+                                onTestAndSaveHomeAssistant = viewModel::testAndSaveHomeAssistantServer,
+                                onSyncNow = viewModel::syncNow,
+                                onDisconnect = viewModel::disconnectServer,
+                                onDiscardMutation = viewModel::discardPendingMutation,
+                                onExportBackup = viewModel::exportBackupJson,
+                                onImportBackup = viewModel::importBackupJson,
+                                onRestoreStarterData = viewModel::restoreStarterData,
+                                onClearAllLocalData = viewModel::clearAllLocalData
+                            )
+                        }
+
+                        composable(ROUTE_SYNC_CONFLICTS) {
+                            SyncConflictsScreen(
+                                conflicts = syncConflicts,
+                                onBack = { navController.popBackStack() },
+                                onResolveUseHub = viewModel::resolveConflictUseHub,
+                                onResolveUseLocal = viewModel::resolveConflictUseLocal,
+                                onResolveManualMerge = viewModel::resolveConflictManualMerge,
+                                onRequestAiMerge = viewModel::requestAiConflictMerge
+                            )
+                        }
+
+                        composable(ROUTE_TASKS) {
+                            TasksScreen(
+                                tasks = tasks,
+                                onBack = { navController.popBackStack() },
+                                onToggleTask = viewModel::toggleTask,
+                                onCreateTask = viewModel::createTask,
+                                onUpdateTask = viewModel::updateTask,
+                                onDeleteTask = viewModel::deleteTask
+                            )
+                        }
+
+                        composable(ROUTE_COMMS) {
+                            CommsScreen(
+                                contacts = contacts,
+                                meetingPoints = meetingPoints,
+                                radioChannels = radioChannels,
+                                onBack = { navController.popBackStack() },
+                                onCreateContact = viewModel::createContact,
+                                onUpdateContact = viewModel::updateContact,
+                                onDeleteContact = viewModel::deleteContact,
+                                onCreateMeetingPoint = viewModel::createMeetingPoint,
+                                onUpdateMeetingPoint = viewModel::updateMeetingPoint,
+                                onDeleteMeetingPoint = viewModel::deleteMeetingPoint,
+                                onCreateRadioChannel = viewModel::createRadioChannel,
+                                onUpdateRadioChannel = viewModel::updateRadioChannel,
+                                onDeleteRadioChannel = viewModel::deleteRadioChannel
+                            )
+                        }
+
+                        composable(ROUTE_HOUSEHOLD) {
+                            if (vaultLockSettings.enabled && !isVaultUnlocked) {
+                                VaultLockGateScreen(
+                                    title = "Household & Medical Vault",
+                                    subtitle = "Unlock with biometrics or device PIN to view member profiles and medications.",
+                                    onUnlocked = { isVaultUnlocked = true },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            } else {
+                                HouseholdScreen(
+                                    members = members,
+                                    medications = medications,
+                                    onBack = { navController.popBackStack() },
+                                    onCreateMember = viewModel::createMember,
+                                    onUpdateMember = viewModel::updateMember,
+                                    onDeleteMember = viewModel::deleteMember,
+                                    onCreateMedication = viewModel::createMedication,
+                                    onUpdateMedication = viewModel::updateMedication,
+                                    onUpdateMedQty = viewModel::updateMedicationQty,
+                                    onDeleteMedication = viewModel::deleteMedication
+                                )
+                            }
+                        }
+
+                        composable(ROUTE_DOCS_CASH) {
+                            if (vaultLockSettings.enabled && !isVaultUnlocked) {
+                                VaultLockGateScreen(
+                                    title = "Documents & Cash Vault",
+                                    subtitle = "Unlock with biometrics or device PIN to view scanned IDs, PDFs, and cash reserves.",
+                                    onUnlocked = { isVaultUnlocked = true },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            } else {
+                                DocumentsCashScreen(
+                                    documents = documents,
+                                    cashStashes = cashStashes,
+                                    attachments = documentAttachments,
+                                    binderPayload = binderPayload,
+                                    resolveAttachmentFile = viewModel::getDocumentAttachmentFile,
+                                    onAttachDocumentBytes = viewModel::attachDocumentBytes,
+                                    onDeleteAttachment = viewModel::deleteDocumentAttachment,
+                                    onToast = viewModel::postToast,
+                                    onBack = { navController.popBackStack() },
+                                    onToggleDocField = viewModel::toggleDocumentField,
+                                    onCreateDocument = viewModel::createDocument,
+                                    onUpdateDocument = viewModel::updateDocument,
+                                    onDeleteDocument = viewModel::deleteDocument,
+                                    onCreateCash = viewModel::createCashStash,
+                                    onUpdateCash = viewModel::updateCashStash,
+                                    onDeleteCash = viewModel::deleteCashStash
+                                )
+                            }
+                        }
+
+                        composable(ROUTE_POWER) {
+                            PowerScreen(
+                                powerStations = powerStations,
+                                generators = generators,
+                                powerLoads = powerLoads,
+                                powerDevices = powerDevices,
+                                onBack = { navController.popBackStack() },
+                                onCreateStation = viewModel::createPowerStation,
+                                onUpdateStation = viewModel::updatePowerStation,
+                                onUpdateStationCharge = viewModel::updatePowerStationCharge,
+                                onDeleteStation = viewModel::deletePowerStation,
+                                onSaveGenerator = viewModel::saveGenerator,
+                                onExerciseGenerator = viewModel::markGeneratorExercised,
+                                onDeleteGenerator = viewModel::deleteGenerator,
+                                onSavePowerLoad = viewModel::savePowerLoad,
+                                onDeletePowerLoad = viewModel::deletePowerLoad,
+                                onCreateDevice = viewModel::createPowerDevice,
+                                onUpdateDevice = viewModel::updatePowerDevice,
+                                onDeleteDevice = viewModel::deletePowerDevice
+                            )
+                        }
+
+                        composable(ROUTE_VEHICLES_ROUTES) {
+                            VehiclesRoutesScreen(
+                                vehicles = vehicles,
+                                waypoints = waypoints,
+                                onBack = { navController.popBackStack() },
+                                onSaveVehicle = viewModel::saveVehicle,
+                                onUpdateVehicleFuel = viewModel::updateVehicleFuelPct,
+                                onDeleteVehicle = viewModel::deleteVehicle,
+                                onSaveWaypoint = viewModel::saveWaypoint,
+                                onDeleteWaypoint = viewModel::deleteWaypoint
+                            )
+                        }
+
+                        composable(ROUTE_GLOBAL_SEARCH) {
+                            GlobalSearchScreen(
+                                inventory = inventoryItems,
+                                lists = lists,
+                                scenarios = scenarios,
+                                tasks = tasks,
+                                contacts = contacts,
+                                meetingPoints = meetingPoints,
+                                radioChannels = radioChannels,
+                                members = members,
+                                medications = medications,
+                                documents = documents,
+                                cashStashes = cashStashes,
+                                powerStations = powerStations,
+                                generators = generators,
+                                powerLoads = powerLoads,
+                                powerDevices = powerDevices,
+                                vehicles = vehicles,
+                                waypoints = waypoints,
+                                skills = skills,
+                                referenceCards = referenceCards,
+                                guides = guides,
+                                onBack = { navController.popBackStack() },
+                                onOpenSupplies = { navigateTopLevel(ROUTE_INVENTORY) },
+                                onOpenList = { id -> navController.navigate("checklist_detail/$id") },
+                                onOpenScenario = { id -> navController.navigate("scenario_detail/$id") },
+                                onOpenTasks = { navController.navigate(ROUTE_TASKS) },
+                                onOpenComms = { navController.navigate(ROUTE_COMMS) },
+                                onOpenHousehold = { navController.navigate(ROUTE_HOUSEHOLD) },
+                                onOpenDocsCash = { navController.navigate(ROUTE_DOCS_CASH) },
+                                onOpenPower = { navController.navigate(ROUTE_POWER) },
+                                onOpenVehicles = { navController.navigate(ROUTE_VEHICLES_ROUTES) },
+                                onOpenSkills = { navController.navigate(ROUTE_SKILLS) },
+                                onOpenGuide = { id -> navController.navigate("guide_detail/$id") },
+                                onOpenGuidesTab = { navController.navigate(ROUTE_FIELD_TOOLS) }
+                            )
+                        }
+
+                        composable(ROUTE_ACTIVITY_HISTORY) {
+                            ActivityHistoryScreen(
+                                history = recordHistory,
+                                onBack = { navController.popBackStack() },
+                                onRevert = viewModel::revertHistoryEntry,
+                                onClearHistory = viewModel::clearHistory
+                            )
+                        }
+
+                        composable(ROUTE_SKILLS) {
+                            SkillsScreen(
+                                skills = skills,
+                                onBack = { navController.popBackStack() },
+                                onCycleLevel = viewModel::cycleSkillLevel,
+                                onCreateSkill = viewModel::createSkill,
+                                onUpdateSkill = viewModel::updateSkill,
+                                onDeleteSkill = viewModel::deleteSkill
+                            )
+                        }
+
+                        composable(ROUTE_SHOPPING) {
+                            ShoppingScreen(
+                                shoppingLists = lists.filter { it.list.kind.equals("shopping", ignoreCase = true) },
+                                onBack = { navController.popBackStack() },
+                                onAddShortfalls = { viewModel.addShortfallsToShopping() },
+                                onToggleItem = viewModel::toggleListItem,
+                                onUpdateItem = viewModel::updateListItem,
+                                onDeleteItem = viewModel::deleteListItem,
+                                onAddItem = viewModel::addListItem,
+                                onCreateShoppingList = {
+                                    viewModel.createList("Preparedness Shopping", "shopping", "Restock & shortfalls", "")
+                                }
+                            )
+                        }
+
+                        composable(ROUTE_FIELD_TOOLS) {
+                            FieldToolsScreen(
+                                guides = guides,
+                                referenceCards = referenceCards,
+                                householdSettings = householdSettings,
+                                metrics = metrics,
+                                powerStations = powerStations,
+                                waypoints = waypoints,
+                                onQuickSaveWaypoint = { name, kind, lat, lng, notes ->
+                                    viewModel.saveWaypoint(
+                                        existingId = null,
+                                        name = name,
+                                        kind = kind,
+                                        address = "",
+                                        lat = lat,
+                                        lng = lng,
+                                        distanceKm = null,
+                                        route = "",
+                                        notes = notes
+                                    )
+                                    viewModel.postToast("Saved GPS waypoint: $name")
+                                },
+                                onBack = { navController.popBackStack() },
+                                onOpenGuide = { guideId -> navController.navigate("guide_detail/$guideId") },
+                                onToggleBookmark = viewModel::toggleGuideBookmark,
+                                onCreateReferenceCard = viewModel::createReferenceCard,
+                                onUpdateReferenceCard = viewModel::updateReferenceCard,
+                                onDeleteReferenceCard = viewModel::deleteReferenceCard
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Exact Ready mobile `.topbar` — Ready shield mark + screen title + Sync status pill + Sparkles AI button.
+ */
+@Composable
+private fun ReadyMobileTopBar(
+    title: String,
+    syncStatus: com.example.data.repository.SyncStatusSnapshot,
+    showAssistant: Boolean = true,
+    onOpenSearch: () -> Unit,
+    onOpenSyncSettings: () -> Unit,
+    onOpenAssistant: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_ready_mark),
+                contentDescription = "Ready logo",
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(7.dp))
+            )
+            Text(
+                text = title,
+                fontFamily = SpaceGroteskFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = onOpenSearch,
+                modifier = Modifier.testTag("topbar_search_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = "Global search",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            SyncStatusBadge(syncStatus = syncStatus, onClick = onOpenSyncSettings)
+            if (showAssistant) {
+                IconButton(
+                    onClick = onOpenAssistant,
+                    modifier = Modifier.testTag("topbar_assistant_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = "Open Ready Assistant",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Exact Ready mobile `.tabbar` — 5 slots: Home | Supplies | [✨ Assistant bubble] | Lists | More.
+ */
+@Composable
+private fun ReadyMobileBottomTabBar(
+    currentRoute: String,
+    showAssistant: Boolean = true,
+    onSelectHome: () -> Unit,
+    onSelectSupplies: () -> Unit,
+    onOpenAssistant: () -> Unit,
+    onSelectLists: () -> Unit,
+    onSelectMore: () -> Unit
+) {
+    val moreActive = currentRoute !in setOf(ROUTE_DASHBOARD, ROUTE_INVENTORY, ROUTE_CHECKLISTS)
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ReadyTabSlot(
+                label = "Home",
+                icon = if (currentRoute == ROUTE_DASHBOARD) Icons.Filled.Dashboard else Icons.Outlined.Dashboard,
+                selected = currentRoute == ROUTE_DASHBOARD,
+                onClick = onSelectHome,
+                testTag = "nav_tab_dashboard",
+                modifier = Modifier.weight(1f)
+            )
+            ReadyTabSlot(
+                label = "Supplies",
+                icon = if (currentRoute == ROUTE_INVENTORY) Icons.Filled.Inventory2 else Icons.Outlined.Inventory2,
+                selected = currentRoute == ROUTE_INVENTORY,
+                onClick = onSelectSupplies,
+                testTag = "nav_tab_inventory",
+                modifier = Modifier.weight(1f)
+            )
+            if (showAssistant) {
+                // Center Ready AI Bubble Tab (.tabbar .ai-tab .bubble)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenAssistant)
+                        .padding(vertical = 4.dp)
+                        .testTag("nav_tab_assistant"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(44.dp)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(
+                                Brush.linearGradient(listOf(ReadyAiGradientStart, ReadyAiGradientEnd))
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = "Ready Assistant",
+                            tint = ReadyAiInk,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = "Assistant",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            ReadyTabSlot(
+                label = "Lists",
+                icon = if (currentRoute == ROUTE_CHECKLISTS) Icons.Filled.Checklist else Icons.Outlined.Checklist,
+                selected = currentRoute == ROUTE_CHECKLISTS,
+                onClick = onSelectLists,
+                testTag = "nav_tab_checklists",
+                modifier = Modifier.weight(1f)
+            )
+            ReadyTabSlot(
+                label = "More",
+                icon = Icons.Filled.Menu,
+                selected = moreActive,
+                onClick = onSelectMore,
+                testTag = "nav_tab_hub",
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReadyTabSlot(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 5.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = color,
+            modifier = Modifier.size(21.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private data class SidebarLink(
+    val route: String,
+    val label: String,
+    val icon: ImageVector,
+    val count: Int = 0
+)
+
+/**
+ * Exact Ready desktop `.sidebar` (252dp wide) on tablets/foldables >= 700dp.
+ */
+@Composable
+private fun ReadyDesktopSidebar(
+    householdSettings: HouseholdSettings,
+    customizeSettings: CustomizeSettings = CustomizeSettings(),
+    currentRoute: String,
+    overdueTaskCount: Int,
+    expiredSupplyCount: Int,
+    onNavigate: (String) -> Unit,
+    onOpenAssistant: () -> Unit
+) {
+    val statusColors = LocalFieldsteadStatusColors.current
+    val navGroups = listOf(
+        "OVERVIEW" to listOf(
+            SidebarLink(ROUTE_DASHBOARD, "Dashboard", Icons.Filled.Dashboard),
+            SidebarLink(ROUTE_GLOBAL_SEARCH, "Global search", Icons.Filled.Search)
+        ),
+        "PLAN" to buildList {
+            if (customizeSettings.isModuleVisible("scenarios")) add(SidebarLink(ROUTE_SCENARIOS, "Scenarios", Icons.Filled.Warning))
+            if (customizeSettings.isModuleVisible("household")) add(SidebarLink(ROUTE_HOUSEHOLD, "Household", Icons.Filled.Groups))
+            if (customizeSettings.isModuleVisible("comms")) add(SidebarLink(ROUTE_COMMS, "Comms & radio", Icons.Filled.Radio))
+            add(SidebarLink(ROUTE_VEHICLES_ROUTES, "Vehicles & routes", Icons.Filled.DirectionsCar))
+        },
+        "STOCK" to buildList {
+            add(SidebarLink(ROUTE_INVENTORY, "Supplies", Icons.Filled.Inventory2, expiredSupplyCount))
+            add(SidebarLink(ROUTE_CHECKLISTS, "Lists & kits", Icons.Filled.Checklist))
+            if (customizeSettings.isModuleVisible("documents") || customizeSettings.isModuleVisible("cash")) {
+                add(SidebarLink(ROUTE_DOCS_CASH, "Documents & cash", Icons.Filled.Description))
+            }
+            if (customizeSettings.isModuleVisible("power")) add(SidebarLink(ROUTE_POWER, "Power & batteries", Icons.Filled.BatteryChargingFull))
+            if (customizeSettings.isModuleVisible("shopping")) add(SidebarLink(ROUTE_SHOPPING, "Shopping", Icons.Filled.ShoppingCart))
+        },
+        "MAINTAIN" to buildList {
+            if (customizeSettings.isModuleVisible("tasks")) add(SidebarLink(ROUTE_TASKS, "Tasks", Icons.Filled.CalendarMonth, overdueTaskCount))
+            if (customizeSettings.isModuleVisible("skills")) add(SidebarLink(ROUTE_SKILLS, "Skills", Icons.Filled.School))
+            add(SidebarLink(ROUTE_ACTIVITY_HISTORY, "Activity & undo", Icons.Filled.History))
+        },
+        "TOOLS" to buildList {
+            if (customizeSettings.isModuleVisible("tools")) add(SidebarLink(ROUTE_FIELD_TOOLS, "Field tools & guides", Icons.Filled.Calculate))
+            add(SidebarLink(ROUTE_SERVER_SETTINGS, "Customize & Settings", Icons.Filled.Settings))
+        }
+    ).filter { it.second.isNotEmpty() }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .width(248.dp)
+            .fillMaxHeight()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 14.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onNavigate(ROUTE_DASHBOARD) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_ready_mark),
+                    contentDescription = "Ready",
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                )
+                Column {
+                    Text(
+                        text = "Ready",
+                        fontFamily = SpaceGroteskFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 19.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = householdSettings.householdName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                navGroups.forEach { (group, items) ->
+                    item(key = "sg_$group") {
+                        Text(
+                            text = group,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 4.dp)
+                        )
+                    }
+                    items.forEach { link ->
+                        item(key = "sl_${link.route}") {
+                            val active = currentRoute == link.route
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) statusColors.accentSoft else Color.Transparent)
+                                    .clickable { onNavigate(link.route) }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = link.icon,
+                                    contentDescription = null,
+                                    tint = if (active) MaterialTheme.colorScheme.primary else statusColors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = link.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) MaterialTheme.colorScheme.onSurface else statusColors.textSecondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (link.count > 0) {
+                                    ReadyBadge("${link.count}", ReadyTone.RED)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (customizeSettings.showAssistant) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 10.dp))
+
+                Button(
+                    onClick = onOpenAssistant,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Assistant")
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,70 @@
+<resources>
+    <string name="app_name">Ready</string>
+    <string name="app_tagline">Preparedness planner</string>
+    <string name="offline_ready_badge">OFFLINE READY</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_guides">Guides</string>
+    <string name="nav_inventory">Supplies</string>
+    <string name="nav_checklists">Lists</string>
+    <string name="nav_plans">Lists</string>
+    <string name="nav_hub">More</string>
+
+    <!-- Dashboard -->
+    <string name="dashboard_title">Ready</string>
+    <string name="dashboard_readiness_label">READINESS INDEX</string>
+    <string name="dashboard_alerts_title">Supply Alerts</string>
+    <string name="dashboard_alerts_clear">All supplies stocked and within shelf life</string>
+    <string name="dashboard_checklists_title">Active Readiness Drills</string>
+    <string name="dashboard_guides_title">Critical Field Manuals</string>
+    <string name="dashboard_supplies_title">Supply Overview</string>
+    <string name="dashboard_view_all">View all</string>
+    <string name="dashboard_toggle_theme">Toggle daylight or tactical dark mode</string>
+
+    <!-- Survival Guides -->
+    <string name="guides_title">Survival Guides</string>
+    <string name="guides_search_placeholder">Search offline manuals, steps, dosages…</string>
+    <string name="guides_empty_title">No matching guides</string>
+    <string name="guides_empty_subtitle">Try another keyword or clear your category filter.</string>
+    <string name="guide_bookmark_add">Save guide for rapid access</string>
+    <string name="guide_bookmark_remove">Remove saved guide</string>
+    <string name="guide_mark_reviewed">Mark Reviewed</string>
+    <string name="guide_reviewed">Reviewed</string>
+    <string name="guide_text_size_toggle">Toggle large reading text</string>
+    <string name="guide_key_rules">KEY FIELD RULES</string>
+    <string name="guide_action_steps">FIELD PROCEDURE</string>
+    <string name="guide_quick_reference">QUICK REFERENCE</string>
+
+    <!-- Inventory -->
+    <string name="inventory_title">Supply Inventory</string>
+    <string name="inventory_search_placeholder">Search supplies, locations, notes…</string>
+    <string name="inventory_add_item">Add Supply</string>
+    <string name="inventory_edit_item">Edit Supply</string>
+    <string name="inventory_empty_title">No supplies match this filter</string>
+    <string name="inventory_empty_subtitle">Adjust your filters or log new emergency rations and gear.</string>
+    <string name="inventory_save">Save Supply</string>
+    <string name="inventory_delete">Delete</string>
+    <string name="inventory_cancel">Cancel</string>
+    <string name="inventory_decrease_qty">Decrease quantity</string>
+    <string name="inventory_increase_qty">Increase quantity</string>
+
+    <!-- Checklists -->
+    <string name="checklists_title">Emergency Checklists</string>
+    <string name="checklists_new">New Checklist</string>
+    <string name="checklist_add_item">Add Item</string>
+    <string name="checklist_reset">Reset Checks</string>
+    <string name="checklist_delete">Delete Checklist</string>
+    <string name="checklist_empty_title">No items in this view</string>
+    <string name="checklist_empty_subtitle">Switch filters or add a new emergency item below.</string>
+
+    <!-- Common -->
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_hero_banner">Mountain ridge readiness banner</string>
+    <string name="cd_guide_banner">Survival guide illustration</string>
+
+    <!-- Readiness Widget & Alerts -->
+    <string name="widget_readiness_label">Ready — Readiness Status</string>
+    <string name="widget_readiness_description">Glanceable readiness score, active crisis alert, and quick links to emergency contacts and plans.</string>
+</resources>

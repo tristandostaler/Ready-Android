@@ -1,0 +1,2441 @@
+package com.example.data.repository
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import com.example.data.local.AiConfig
+import com.example.data.local.AiMode
+import com.example.data.local.CachedSnapshotDao
+import com.example.data.local.CustomizeSettings
+import com.example.data.local.DocumentAttachmentDao
+import com.example.data.local.HouseholdSettings
+import com.example.data.local.KitTemplate
+import com.example.data.local.PendingMutationDao
+import com.example.data.local.ReadyAiDao
+import com.example.data.local.ReadyRecordDao
+import com.example.data.local.ReadySeedData
+import com.example.data.local.RecordHistoryDao
+import com.example.data.local.ScenarioTemplate
+import com.example.data.local.SeedData
+import com.example.data.local.ServerAuthMode
+import com.example.data.local.ServerConfig
+import com.example.data.local.SurvivalGuideDao
+import com.example.data.local.SyncConflictDao
+import com.example.data.local.ThemePreferences
+import com.example.data.model.AiChatEntity
+import com.example.data.model.AiConflictMergeProposal
+import com.example.data.model.AiImageAttachment
+import com.example.data.model.AiMessageEntity
+import com.example.data.model.AiToolChip
+import com.example.data.model.CachedSnapshotEntity
+import com.example.data.model.DocumentAttachmentEntity
+import com.example.data.model.HubAiStatus
+import com.example.data.model.InventoryStatus
+import com.example.data.model.LocalAiTestResult
+import com.example.data.model.SyncConflictEntity
+import com.example.data.model.MutationOp
+import com.example.data.model.PendingMutationEntity
+import com.example.data.model.ReadinessSummary
+import com.example.data.model.ReadyCashStash
+import com.example.data.model.ReadyCollections
+import com.example.data.model.ReadyContact
+import com.example.data.model.ReadyCrisisLogEntry
+import com.example.data.model.ReadyDashboardMetrics
+import com.example.data.model.ReadyDateUtil
+import com.example.data.model.ReadyDocument
+import com.example.data.model.ReadyGenerator
+import com.example.data.model.ReadyInventoryItem
+import com.example.data.model.ReadyList
+import com.example.data.model.ReadyListItem
+import com.example.data.model.ReadyListWithItems
+import com.example.data.model.ReadyMedication
+import com.example.data.model.ReadyMeetingPoint
+import com.example.data.model.ReadyMember
+import com.example.data.model.ReadyPowerDevice
+import com.example.data.model.ReadyPowerLoad
+import com.example.data.model.ReadyPowerStation
+import com.example.data.model.ReadyRadioChannel
+import com.example.data.model.ReadyRecordEntity
+import com.example.data.model.ReadyReferenceCard
+import com.example.data.model.ReadyScenario
+import com.example.data.model.ReadyScenarioStep
+import com.example.data.model.ReadyScenarioWithSteps
+import com.example.data.model.ReadySkill
+import com.example.data.model.ReadyTask
+import com.example.data.model.ReadyVehicle
+import com.example.data.model.ReadyWaypoint
+import com.example.data.model.RecordHistoryEntity
+import com.example.data.model.ServerDashboardCache
+import com.example.data.model.SurvivalGuideEntity
+import com.example.data.remote.AiTurnResult
+import com.example.data.remote.ConnectionTestResult
+import com.example.data.remote.HaAddonInfo
+import com.example.data.remote.HaTokenResult
+import com.example.data.remote.HomeAssistantAuthClient
+import com.example.data.remote.LocalAiToolExecutor
+import com.example.data.remote.ReadyAiService
+import com.example.data.remote.ReadyApiClient
+import com.example.data.remote.ReadyApiException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+enum class SyncStatusState {
+    LOCAL_ONLY,
+    SYNCED,
+    SYNCING,
+    OFFLINE_QUEUED,
+    CONFLICTS,
+    ERROR
+}
+
+data class SyncStatusSnapshot(
+    val state: SyncStatusState = SyncStatusState.LOCAL_ONLY,
+    val isNetworkAvailable: Boolean = false,
+    val pendingCount: Int = 0,
+    val conflictCount: Int = 0,
+    val lastSyncedAtMillis: Long = 0L,
+    val message: String = "Offline local mode"
+)
+
+private data class LocalUndoAction(
+    val collection: String,
+    val recordId: Long,
+    val previousEntity: ReadyRecordEntity? // null means record was newly created
+)
+
+class FieldsteadRepository(
+    context: Context,
+    private val guideDao: SurvivalGuideDao,
+    private val recordDao: ReadyRecordDao,
+    private val mutationDao: PendingMutationDao,
+    private val conflictDao: SyncConflictDao,
+    private val snapshotDao: CachedSnapshotDao,
+    private val aiDao: ReadyAiDao,
+    private val historyDao: RecordHistoryDao,
+    private val docAttachmentDao: DocumentAttachmentDao,
+    private val themePreferences: ThemePreferences,
+    private val apiClient: ReadyApiClient = ReadyApiClient(),
+    private val aiService: ReadyAiService = ReadyAiService(),
+    private val haAuthClient: HomeAssistantAuthClient = HomeAssistantAuthClient()
+) {
+    private val appContext = context.applicationContext
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val seedMutex = Mutex()
+    private val syncMutex = Mutex()
+    private var seeded = false
+    private val localUndoBatches = java.util.concurrent.ConcurrentHashMap<String, List<LocalUndoAction>>()
+
+    private val _isNetworkOnline = MutableStateFlow(checkCurrentNetwork())
+    val isNetworkOnline: StateFlow<Boolean> = _isNetworkOnline.asStateFlow()
+
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    private val _syncMessage = MutableStateFlow("")
+
+    val serverConfig: Flow<ServerConfig> = themePreferences.serverConfig
+    val aiConfig: Flow<AiConfig> = themePreferences.aiConfig
+    val householdSettings: Flow<HouseholdSettings> = themePreferences.householdSettings
+    val customizeSettings: Flow<CustomizeSettings> = themePreferences.customizeSettings
+    val pendingMutations: Flow<List<PendingMutationEntity>> = mutationDao.observeAll()
+    val pendingMutationCount: Flow<Int> = mutationDao.observeCount()
+    val syncConflicts: Flow<List<SyncConflictEntity>> = conflictDao.observeAll()
+    val syncConflictCount: Flow<Int> = conflictDao.observeCount()
+    val recordHistory: Flow<List<RecordHistoryEntity>> = historyDao.observeRecent()
+    val documentAttachments: Flow<List<DocumentAttachmentEntity>> = docAttachmentDao.observeAll()
+    val aiChats: Flow<List<AiChatEntity>> = aiDao.observeChats()
+
+    fun observeAiMessages(chatId: Long): Flow<List<AiMessageEntity>> = aiDao.observeMessages(chatId)
+
+    val syncStatus: Flow<SyncStatusSnapshot> = combine(
+        serverConfig,
+        isNetworkOnline,
+        isSyncing,
+        combine(pendingMutationCount, syncConflictCount) { p, c -> p to c },
+        _syncMessage
+    ) { cfg, online, syncing, (pending, conflicts), liveMsg ->
+        val state = when {
+            !cfg.isConfigured -> SyncStatusState.LOCAL_ONLY
+            syncing -> SyncStatusState.SYNCING
+            conflicts > 0 -> SyncStatusState.CONFLICTS
+            !online -> SyncStatusState.OFFLINE_QUEUED
+            cfg.lastSyncError.isNotBlank() && pending > 0 -> SyncStatusState.ERROR
+            cfg.lastSyncError.isNotBlank() -> SyncStatusState.ERROR
+            pending > 0 -> SyncStatusState.OFFLINE_QUEUED
+            else -> SyncStatusState.SYNCED
+        }
+        val msg = when {
+            liveMsg.isNotBlank() && syncing -> liveMsg
+            !cfg.isConfigured -> "Offline local mode"
+            syncing -> "Syncing with Ready server…"
+            conflicts > 0 -> "$conflicts sync conflict(s) — tap to resolve"
+            !online && pending > 0 -> "Offline • $pending action(s) queued"
+            !online -> "Offline • cached locally"
+            cfg.lastSyncError.isNotBlank() -> cfg.lastSyncError
+            pending > 0 -> "$pending action(s) pending sync"
+            cfg.lastSyncedAtMillis > 0L -> "Synced with Ready server"
+            else -> "Ready to sync"
+        }
+        SyncStatusSnapshot(
+            state = state,
+            isNetworkAvailable = online,
+            pendingCount = pending,
+            conflictCount = conflicts,
+            lastSyncedAtMillis = cfg.lastSyncedAtMillis,
+            message = msg
+        )
+    }
+
+    init {
+        registerConnectivityMonitor()
+    }
+
+    private fun checkCurrentNetwork(): Boolean {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun registerConnectivityMonitor() {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val wasOffline = !_isNetworkOnline.value
+                    _isNetworkOnline.value = true
+                    if (wasOffline) {
+                        repoScope.launch {
+                            val cfg = themePreferences.getServerConfigSnapshot()
+                            if (cfg.isConfigured && cfg.autoSyncOnReconnect) {
+                                syncNow()
+                            }
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    _isNetworkOnline.value = checkCurrentNetwork()
+                }
+            })
+        }
+    }
+
+    // ---------------- Guides (Built-in Offline Library) ----------------
+
+    val allGuides: Flow<List<SurvivalGuideEntity>> = guideDao.getAllGuides()
+
+    fun getGuideById(guideId: String): Flow<SurvivalGuideEntity?> = guideDao.getGuideById(guideId)
+
+    suspend fun toggleGuideBookmark(guideId: String, currentlyBookmarked: Boolean) {
+        guideDao.updateBookmarked(guideId, !currentlyBookmarked)
+    }
+
+    suspend fun toggleGuideReviewed(guideId: String, currentlyReviewed: Boolean) {
+        guideDao.updateReviewed(guideId, !currentlyReviewed)
+    }
+
+    // ---------------- Ready Collections (Offline Room Mirrors) ----------------
+
+    val inventoryItems: Flow<List<ReadyInventoryItem>> =
+        recordDao.observeCollection(ReadyCollections.INVENTORY)
+            .map { rows -> rows.map(ReadyInventoryItem::fromRecord) }
+
+    val listsWithItems: Flow<List<ReadyListWithItems>> = combine(
+        recordDao.observeCollection(ReadyCollections.LISTS),
+        recordDao.observeCollection(ReadyCollections.LIST_ITEMS)
+    ) { lists, items ->
+        val parsedItems = items.map(ReadyListItem::fromRecord).groupBy { it.listId }
+        lists.map(ReadyList::fromRecord).map { list ->
+            ReadyListWithItems(list = list, items = parsedItems[list.id].orEmpty())
+        }
+    }
+
+    fun observeListWithItems(listId: Long): Flow<ReadyListWithItems?> =
+        listsWithItems.map { all -> all.find { it.list.id == listId } }
+
+    val scenariosWithSteps: Flow<List<ReadyScenarioWithSteps>> = combine(
+        recordDao.observeCollection(ReadyCollections.SCENARIOS),
+        recordDao.observeCollection(ReadyCollections.SCENARIO_STEPS)
+    ) { scenarios, steps ->
+        val parsedSteps = steps.map(ReadyScenarioStep::fromRecord).groupBy { it.scenarioId }
+        scenarios.map(ReadyScenario::fromRecord).map { sc ->
+            ReadyScenarioWithSteps(scenario = sc, steps = parsedSteps[sc.id].orEmpty())
+        }
+    }
+
+    fun observeScenarioWithSteps(scenarioId: Long): Flow<ReadyScenarioWithSteps?> =
+        scenariosWithSteps.map { all -> all.find { it.scenario.id == scenarioId } }
+
+    val crisisLog: Flow<List<ReadyCrisisLogEntry>> =
+        recordDao.observeCollection(ReadyCollections.CRISIS_LOG)
+            .map { rows -> rows.map(ReadyCrisisLogEntry::fromRecord).sortedByDescending { it.at } }
+
+    val tasks: Flow<List<ReadyTask>> =
+        recordDao.observeCollection(ReadyCollections.TASKS)
+            .map { rows -> rows.map(ReadyTask::fromRecord) }
+
+    val referenceCards: Flow<List<ReadyReferenceCard>> =
+        recordDao.observeCollection(ReadyCollections.REFERENCE_CARDS)
+            .map { rows -> rows.map(ReadyReferenceCard::fromRecord) }
+
+    val contacts: Flow<List<ReadyContact>> =
+        recordDao.observeCollection(ReadyCollections.CONTACTS)
+            .map { rows -> rows.map(ReadyContact::fromRecord).sortedByDescending { it.isIce } }
+
+    val meetingPoints: Flow<List<ReadyMeetingPoint>> =
+        recordDao.observeCollection(ReadyCollections.MEETING_POINTS)
+            .map { rows -> rows.map(ReadyMeetingPoint::fromRecord) }
+
+    val radioChannels: Flow<List<ReadyRadioChannel>> =
+        recordDao.observeCollection(ReadyCollections.RADIO_CHANNELS)
+            .map { rows -> rows.map(ReadyRadioChannel::fromRecord) }
+
+    val members: Flow<List<ReadyMember>> =
+        recordDao.observeCollection(ReadyCollections.MEMBERS)
+            .map { rows -> rows.map(ReadyMember::fromRecord) }
+
+    val medications: Flow<List<ReadyMedication>> =
+        recordDao.observeCollection(ReadyCollections.MEDICATIONS)
+            .map { rows -> rows.map(ReadyMedication::fromRecord) }
+
+    val documents: Flow<List<ReadyDocument>> =
+        recordDao.observeCollection(ReadyCollections.DOCUMENTS)
+            .map { rows -> rows.map(ReadyDocument::fromRecord) }
+
+    val cashStashes: Flow<List<ReadyCashStash>> =
+        recordDao.observeCollection(ReadyCollections.CASH_STASHES)
+            .map { rows -> rows.map(ReadyCashStash::fromRecord) }
+
+    val skills: Flow<List<ReadySkill>> =
+        recordDao.observeCollection(ReadyCollections.SKILLS)
+            .map { rows -> rows.map(ReadySkill::fromEntity) }
+
+    val powerDevices: Flow<List<ReadyPowerDevice>> =
+        recordDao.observeCollection(ReadyCollections.POWER_DEVICES)
+            .map { rows -> rows.map(ReadyPowerDevice::fromEntity) }
+
+    val powerStations: Flow<List<ReadyPowerStation>> =
+        recordDao.observeCollection(ReadyCollections.POWER_STATIONS)
+            .map { rows -> rows.map(ReadyPowerStation::fromEntity) }
+
+    val generators: Flow<List<ReadyGenerator>> =
+        recordDao.observeCollection(ReadyCollections.GENERATORS)
+            .map { rows -> rows.map(ReadyGenerator::fromRecord) }
+
+    val powerLoads: Flow<List<ReadyPowerLoad>> =
+        recordDao.observeCollection(ReadyCollections.POWER_LOADS)
+            .map { rows -> rows.map(ReadyPowerLoad::fromRecord) }
+
+    val vehicles: Flow<List<ReadyVehicle>> =
+        recordDao.observeCollection(ReadyCollections.VEHICLES)
+            .map { rows -> rows.map(ReadyVehicle::fromRecord) }
+
+    val waypoints: Flow<List<ReadyWaypoint>> =
+        recordDao.observeCollection(ReadyCollections.WAYPOINTS)
+            .map { rows -> rows.map(ReadyWaypoint::fromRecord) }
+
+    val cachedServerDashboard: Flow<ServerDashboardCache?> =
+        snapshotDao.observeSnapshot("dashboard").map { snap ->
+            ServerDashboardCache.parse(snap?.payloadJson)
+        }
+
+    val inventoryCategories: Flow<List<String>> =
+        snapshotDao.observeSnapshot("meta").map { snap ->
+            parseInventoryCategoriesFromMeta(snap?.payloadJson) ?: ReadyCollections.DEFAULT_INVENTORY_CATEGORIES
+        }
+
+    private fun parseInventoryCategoriesFromMeta(metaJson: String?): List<String>? {
+        if (metaJson.isNullOrBlank()) return null
+        return runCatching {
+            val root = JSONObject(metaJson)
+            val cols = root.optJSONObject("collections")
+            val invFields = cols?.optJSONObject("inventory")?.optJSONObject("fields")
+            val catValues = invFields?.optJSONObject("category")?.optJSONArray("values")
+            if (catValues != null && catValues.length() > 0) {
+                (0 until catValues.length()).mapNotNull { i ->
+                    catValues.optString(i).takeIf { it.isNotBlank() }
+                }
+            } else null
+        }.getOrNull()
+    }
+
+    val readinessSummary: Flow<ReadinessSummary> = combine(
+        allGuides,
+        inventoryItems,
+        listsWithItems,
+        cachedServerDashboard
+    ) { guides, inventory, lists, serverDash ->
+        val expiredCount = inventory.count { it.status() == InventoryStatus.EXPIRED }
+        val expiringSoonCount = inventory.count { it.status() == InventoryStatus.EXPIRING_SOON }
+        val lowStockCount = inventory.count { it.status() == InventoryStatus.LOW_STOCK }
+        val stockedCount = inventory.count { it.status() == InventoryStatus.STOCKED }
+
+        val inventoryHealth = if (inventory.isEmpty()) 0 else {
+            ((stockedCount.toFloat() / inventory.size.toFloat()) * 100f).toInt()
+        }
+
+        val totalListItems = lists.sumOf { it.totalCount }
+        val checkedListItems = lists.sumOf { it.checkedCount }
+        val checklistPercent = if (totalListItems == 0) 0 else {
+            ((checkedListItems.toFloat() / totalListItems.toFloat()) * 100f).toInt()
+        }
+
+        val reviewedGuides = guides.count { it.isReviewed }
+        val guidePercent = if (guides.isEmpty()) 0 else {
+            ((reviewedGuides.toFloat() / guides.size.toFloat()) * 100f).toInt()
+        }
+
+        val localOverall = (checklistPercent * 0.45f + inventoryHealth * 0.40f + guidePercent * 0.15f)
+            .toInt()
+            .coerceIn(0, 100)
+
+        val waterUnits = inventory
+            .filter { it.category.equals("Water", ignoreCase = true) }
+            .sumOf { it.qty.toInt() }
+        val foodCount = inventory
+            .filter { it.category.equals("Food", ignoreCase = true) }
+            .sumOf { it.qty.toInt() }
+
+        ReadinessSummary(
+            overallScorePercent = serverDash?.overallPercent ?: localOverall,
+            checklistPercent = checklistPercent,
+            inventoryHealthPercent = inventoryHealth,
+            guidesReviewedCount = reviewedGuides,
+            totalGuidesCount = guides.size,
+            expiredCount = expiredCount,
+            expiringSoonCount = expiringSoonCount,
+            lowStockCount = lowStockCount,
+            totalWaterUnits = waterUnits,
+            totalFoodItems = foodCount,
+            totalInventoryCount = inventory.size
+        )
+    }
+
+    // ---------------- Seeding & Startup ----------------
+
+    suspend fun ensureSeeded() {
+        if (seeded) return
+        seedMutex.withLock {
+            if (seeded) return
+            withContext(Dispatchers.IO) {
+                if (guideDao.countGuides() == 0) {
+                    guideDao.insertAll(SeedData.initialGuides())
+                }
+                val cfg = themePreferences.getServerConfigSnapshot()
+                if (recordDao.countAll() == 0 && !cfg.isConfigured) {
+                    recordDao.upsertAll(ReadySeedData.starterRecords())
+                }
+            }
+            seeded = true
+            // If a Ready server is already configured and we have internet, sync quietly in background
+            val cfg = themePreferences.getServerConfigSnapshot()
+            if (cfg.isConfigured && _isNetworkOnline.value) {
+                repoScope.launch { syncNow() }
+            }
+        }
+    }
+
+    // ---------------- Offline-First Local Write + Outbox Queue ----------------
+
+    private suspend fun allocateOfflineId(): Long {
+        val minId = recordDao.minRecordId() ?: 0L
+        return if (minId < 0L) minId - 1L else -1L
+    }
+
+    private fun extractRecordTitle(collection: String, payload: JSONObject): String {
+        val keys = listOf("name", "title", "text", "location", "note", "body", "category")
+        for (k in keys) {
+            val v = payload.optString(k, "").trim()
+            if (v.isNotBlank()) return v.take(80)
+        }
+        return collection.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
+
+    suspend fun createRecordOfflineFirst(
+        collection: String,
+        fields: JSONObject,
+        recordHistory: Boolean = true,
+        source: String = "manual"
+    ): Long = withContext(Dispatchers.IO) {
+        val localId = allocateOfflineId()
+        val stored = JSONObject(fields.toString()).apply { put("id", localId) }
+        val now = System.currentTimeMillis()
+        recordDao.upsert(
+            ReadyRecordEntity(
+                collection = collection,
+                recordId = localId,
+                payloadJson = stored.toString(),
+                updatedAtMillis = now,
+                isDirty = true,
+                isDeleted = false
+            )
+        )
+        if (recordHistory) {
+            historyDao.insert(
+                RecordHistoryEntity(
+                    collection = collection,
+                    recordId = localId,
+                    recordTitle = extractRecordTitle(collection, stored),
+                    op = MutationOp.CREATE,
+                    source = source,
+                    previousJson = "",
+                    afterJson = stored.toString(),
+                    createdAtMillis = now
+                )
+            )
+        }
+        val cfg = themePreferences.getServerConfigSnapshot()
+        if (cfg.isConfigured) {
+            mutationDao.insert(
+                PendingMutationEntity(
+                    collection = collection,
+                    recordId = localId,
+                    op = MutationOp.CREATE,
+                    payloadJson = fields.toString(),
+                    batchId = UUID.randomUUID().toString(),
+                    createdAtMillis = now
+                )
+            )
+            triggerAutoSyncIfOnline()
+        }
+        localId
+    }
+
+    suspend fun patchRecordOfflineFirst(
+        collection: String,
+        recordId: Long,
+        changes: JSONObject,
+        recordHistory: Boolean = true,
+        source: String = "manual"
+    ) = withContext(Dispatchers.IO) {
+        val existing = recordDao.getByKey(collection, recordId) ?: return@withContext
+        val previousJson = existing.payloadJson
+        val merged = runCatching { JSONObject(existing.payloadJson) }.getOrDefault(JSONObject())
+        val keys = changes.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            merged.put(k, changes.get(k))
+        }
+        val now = System.currentTimeMillis()
+        recordDao.upsert(
+            existing.copy(
+                payloadJson = merged.toString(),
+                updatedAtMillis = now,
+                isDirty = true
+            )
+        )
+        if (recordHistory) {
+            historyDao.insert(
+                RecordHistoryEntity(
+                    collection = collection,
+                    recordId = recordId,
+                    recordTitle = extractRecordTitle(collection, merged),
+                    op = MutationOp.UPDATE,
+                    source = source,
+                    previousJson = previousJson,
+                    afterJson = merged.toString(),
+                    createdAtMillis = now
+                )
+            )
+        }
+
+        val cfg = themePreferences.getServerConfigSnapshot()
+        if (cfg.isConfigured) {
+            val existingMutations = mutationDao.getForRecord(collection, recordId)
+            val pendingCreate = existingMutations.firstOrNull { it.op == MutationOp.CREATE }
+            val pendingUpdate = existingMutations.lastOrNull { it.op == MutationOp.UPDATE }
+
+            when {
+                // Fold patch directly into unsynced CREATE payload
+                pendingCreate != null -> {
+                    val createBody = runCatching { JSONObject(pendingCreate.payloadJson) }.getOrDefault(JSONObject())
+                    val cKeys = changes.keys()
+                    while (cKeys.hasNext()) {
+                        val k = cKeys.next()
+                        createBody.put(k, changes.get(k))
+                    }
+                    mutationDao.update(
+                        pendingCreate.copy(payloadJson = createBody.toString(), lastError = null)
+                    )
+                }
+                // Coalesce consecutive offline PATCHes on same record
+                pendingUpdate != null -> {
+                    val patchBody = runCatching { JSONObject(pendingUpdate.payloadJson) }.getOrDefault(JSONObject())
+                    val pKeys = changes.keys()
+                    while (pKeys.hasNext()) {
+                        val k = pKeys.next()
+                        patchBody.put(k, changes.get(k))
+                    }
+                    mutationDao.update(
+                        pendingUpdate.copy(payloadJson = patchBody.toString(), lastError = null)
+                    )
+                }
+                else -> {
+                    mutationDao.insert(
+                        PendingMutationEntity(
+                            collection = collection,
+                            recordId = recordId,
+                            op = MutationOp.UPDATE,
+                            payloadJson = changes.toString(),
+                            batchId = UUID.randomUUID().toString(),
+                            createdAtMillis = now
+                        )
+                    )
+                }
+            }
+            triggerAutoSyncIfOnline()
+        }
+    }
+
+    suspend fun deleteRecordOfflineFirst(
+        collection: String,
+        recordId: Long,
+        recordHistory: Boolean = true,
+        source: String = "manual"
+    ) = withContext(Dispatchers.IO) {
+        val existing = recordDao.getByKey(collection, recordId) ?: return@withContext
+        val previousObj = runCatching { JSONObject(existing.payloadJson) }.getOrDefault(JSONObject())
+        val now = System.currentTimeMillis()
+        if (recordHistory) {
+            historyDao.insert(
+                RecordHistoryEntity(
+                    collection = collection,
+                    recordId = recordId,
+                    recordTitle = extractRecordTitle(collection, previousObj),
+                    op = MutationOp.DELETE,
+                    source = source,
+                    previousJson = existing.payloadJson,
+                    afterJson = "",
+                    createdAtMillis = now
+                )
+            )
+        }
+
+        // Cascade locally for parent-child collections
+        if (collection == ReadyCollections.LISTS) {
+            recordDao.getAllForCollection(ReadyCollections.LIST_ITEMS)
+                .filter { runCatching { JSONObject(it.payloadJson).optLong("list_id") }.getOrDefault(0L) == recordId }
+                .forEach { child ->
+                    recordDao.upsert(child.copy(isDeleted = true, isDirty = true))
+                    if (child.recordId < 0L) {
+                        mutationDao.deleteForRecord(ReadyCollections.LIST_ITEMS, child.recordId)
+                    }
+                }
+        } else if (collection == ReadyCollections.SCENARIOS) {
+            recordDao.getAllForCollection(ReadyCollections.SCENARIO_STEPS)
+                .filter { runCatching { JSONObject(it.payloadJson).optLong("scenario_id") }.getOrDefault(0L) == recordId }
+                .forEach { child ->
+                    recordDao.upsert(child.copy(isDeleted = true, isDirty = true))
+                    if (child.recordId < 0L) {
+                        mutationDao.deleteForRecord(ReadyCollections.SCENARIO_STEPS, child.recordId)
+                    }
+                }
+        } else if (collection == ReadyCollections.DOCUMENTS) {
+            val attached = docAttachmentDao.getForDocument(recordId)
+            attached.forEach { deleteDocumentAttachmentFile(it) }
+            docAttachmentDao.deleteForDocument(recordId)
+        }
+
+        val cfg = themePreferences.getServerConfigSnapshot()
+        if (!cfg.isConfigured || recordId < 0L) {
+            // Never synced to server: remove immediately & cancel pending mutations
+            recordDao.deleteByKey(collection, recordId)
+            mutationDao.deleteForRecord(collection, recordId)
+            return@withContext
+        }
+
+        recordDao.upsert(existing.copy(isDeleted = true, isDirty = true, updatedAtMillis = now))
+        // Cancel any pending updates for this record and enqueue DELETE
+        mutationDao.deleteForRecord(collection, recordId)
+        mutationDao.insert(
+            PendingMutationEntity(
+                collection = collection,
+                recordId = recordId,
+                op = MutationOp.DELETE,
+                payloadJson = "{}",
+                batchId = UUID.randomUUID().toString(),
+                createdAtMillis = now
+            )
+        )
+        triggerAutoSyncIfOnline()
+    }
+
+    suspend fun revertHistoryEntry(historyId: Long): Result<String> = withContext(Dispatchers.IO) {
+        val entry = historyDao.getById(historyId)
+            ?: return@withContext Result.failure(IllegalArgumentException("History entry not found"))
+        if (entry.reverted) {
+            return@withContext Result.failure(IllegalStateException("Already undone"))
+        }
+        when (entry.op) {
+            MutationOp.CREATE -> {
+                deleteRecordOfflineFirst(entry.collection, entry.recordId, recordHistory = false)
+                historyDao.markReverted(historyId)
+                Result.success("Removed ${entry.recordTitle}")
+            }
+            MutationOp.UPDATE -> {
+                val prevObj = runCatching { JSONObject(entry.previousJson) }.getOrNull()
+                    ?: return@withContext Result.failure(IllegalStateException("Previous snapshot unavailable"))
+                prevObj.remove("id")
+                patchRecordOfflineFirst(entry.collection, entry.recordId, prevObj, recordHistory = false)
+                historyDao.markReverted(historyId)
+                Result.success("Restored previous version of ${entry.recordTitle}")
+            }
+            MutationOp.DELETE -> {
+                val prevObj = runCatching { JSONObject(entry.previousJson) }.getOrNull()
+                    ?: return@withContext Result.failure(IllegalStateException("Deleted snapshot unavailable"))
+                val existing = recordDao.getByKey(entry.collection, entry.recordId)
+                if (existing != null && existing.isDeleted) {
+                    val now = System.currentTimeMillis()
+                    recordDao.upsert(existing.copy(payloadJson = entry.previousJson, isDeleted = false, isDirty = true, updatedAtMillis = now))
+                    mutationDao.deleteForRecord(entry.collection, entry.recordId)
+                    val cfg = themePreferences.getServerConfigSnapshot()
+                    if (cfg.isConfigured) {
+                        val restorePayload = JSONObject(entry.previousJson).apply { remove("id") }
+                        mutationDao.insert(
+                            PendingMutationEntity(
+                                collection = entry.collection,
+                                recordId = entry.recordId,
+                                op = MutationOp.UPDATE,
+                                payloadJson = restorePayload.toString(),
+                                batchId = UUID.randomUUID().toString(),
+                                createdAtMillis = now
+                            )
+                        )
+                        triggerAutoSyncIfOnline()
+                    }
+                } else {
+                    prevObj.remove("id")
+                    createRecordOfflineFirst(entry.collection, prevObj, recordHistory = false)
+                }
+                historyDao.markReverted(historyId)
+                Result.success("Restored ${entry.recordTitle}")
+            }
+            else -> Result.failure(IllegalArgumentException("Unsupported operation ${entry.op}"))
+        }
+    }
+
+    suspend fun clearHistory() = withContext(Dispatchers.IO) {
+        historyDao.clearAll()
+    }
+
+    // ---------------- Built-In Scenario & Starter Kit Templates ----------------
+
+    suspend fun applyScenarioTemplate(template: ScenarioTemplate): Long = withContext(Dispatchers.IO) {
+        val impact = when (template.severity.lowercase()) {
+            "high" -> 5
+            "medium" -> 3
+            else -> 2
+        }
+        val scenarioId = createRecordOfflineFirst(
+            collection = ReadyCollections.SCENARIOS,
+            fields = JSONObject()
+                .put("name", template.title)
+                .put("icon", template.icon)
+                .put("category", "natural")
+                .put("description", template.summary)
+                .put("likelihood", 3)
+                .put("impact", impact)
+                .put("duration_days", 3)
+                .put("strategy", "either")
+                .put("active", false),
+            source = "template"
+        )
+        template.steps.forEachIndexed { idx, step ->
+            val mappedPhase = when (step.phase.lowercase()) {
+                "before" -> "prepare"
+                "when" -> "trigger"
+                "during" -> "during"
+                "after" -> "after"
+                else -> "prepare"
+            }
+            val stepText = if (step.detail.isNotBlank()) "${step.title} — ${step.detail}" else step.title
+            createRecordOfflineFirst(
+                collection = ReadyCollections.SCENARIO_STEPS,
+                fields = JSONObject()
+                    .put("scenario_id", scenarioId)
+                    .put("phase", mappedPhase)
+                    .put("text", stepText)
+                    .put("done", false)
+                    .put("priority", if (mappedPhase == "trigger" || mappedPhase == "during") "high" else "normal")
+                    .put("sort_order", idx),
+                recordHistory = false,
+                source = "template"
+            )
+        }
+        scenarioId
+    }
+
+    suspend fun applyKitTemplate(template: KitTemplate): Long = withContext(Dispatchers.IO) {
+        val listId = createRecordOfflineFirst(
+            collection = ReadyCollections.LISTS,
+            fields = JSONObject()
+                .put("name", template.name)
+                .put("kind", if (template.kind == "go_bag") "kit" else template.kind)
+                .put("icon", if (template.kind == "go_bag") "🎒" else "🧰")
+                .put("description", template.description),
+            source = "template"
+        )
+        template.items.forEachIndexed { idx, item ->
+            createRecordOfflineFirst(
+                collection = ReadyCollections.LIST_ITEMS,
+                fields = JSONObject()
+                    .put("list_id", listId)
+                    .put("name", item.text)
+                    .put("qty", item.qty)
+                    .put("unit", item.unit)
+                    .put("category", item.category)
+                    .put("checked", false)
+                    .put("priority", "normal")
+                    .put("sort_order", idx),
+                recordHistory = false,
+                source = "template"
+            )
+        }
+        listId
+    }
+
+    // ---------------- Offline Document Attachment Vault ----------------
+
+    private fun docVaultDir(): java.io.File =
+        java.io.File(appContext.filesDir, "doc_vault").apply { if (!exists()) mkdirs() }
+
+    fun getDocumentAttachmentFile(attachment: DocumentAttachmentEntity): java.io.File {
+        val safeLeaf = java.io.File(attachment.localFileName).name.ifBlank { "attachment.bin" }
+        return java.io.File(docVaultDir(), safeLeaf)
+    }
+
+    private fun deleteDocumentAttachmentFile(attachment: DocumentAttachmentEntity) {
+        runCatching { getDocumentAttachmentFile(attachment).delete() }
+    }
+
+    suspend fun addDocumentAttachment(
+        documentId: Long,
+        displayName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): Result<DocumentAttachmentEntity> = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Attachment file is empty"))
+        if (bytes.size > 15 * 1024 * 1024) {
+            return@withContext Result.failure(IllegalArgumentException("Attachment exceeds 15 MB offline vault limit"))
+        }
+        val safeDisplay = displayName.trim().ifBlank { "Document Attachment" }.take(120)
+        val ext = when {
+            mimeType.contains("pdf", ignoreCase = true) || safeDisplay.endsWith(".pdf", true) -> "pdf"
+            mimeType.contains("png", ignoreCase = true) || safeDisplay.endsWith(".png", true) -> "png"
+            mimeType.contains("webp", ignoreCase = true) || safeDisplay.endsWith(".webp", true) -> "webp"
+            else -> "jpg"
+        }
+        val localFileName = "doc_${documentId}_${UUID.randomUUID().toString().take(8)}.$ext"
+        val outFile = java.io.File(docVaultDir(), localFileName)
+        runCatching {
+            outFile.writeBytes(bytes)
+            val entity = DocumentAttachmentEntity(
+                documentId = documentId,
+                displayName = safeDisplay,
+                mimeType = mimeType.ifBlank { if (ext == "pdf") "application/pdf" else "image/jpeg" },
+                localFileName = localFileName,
+                sizeBytes = bytes.size.toLong(),
+                createdAtMillis = System.currentTimeMillis()
+            )
+            val insertedId = docAttachmentDao.insert(entity)
+            entity.copy(id = insertedId)
+        }
+    }
+
+    suspend fun deleteDocumentAttachment(attachment: DocumentAttachmentEntity) = withContext(Dispatchers.IO) {
+        deleteDocumentAttachmentFile(attachment)
+        docAttachmentDao.deleteById(attachment.id)
+    }
+
+    suspend fun resetListChecksOfflineFirst(listId: Long) = withContext(Dispatchers.IO) {
+        val children = recordDao.getAllForCollection(ReadyCollections.LIST_ITEMS)
+            .filter { !it.isDeleted }
+            .map(ReadyListItem::fromRecord)
+            .filter { it.listId == listId && it.checked }
+        children.forEach { item ->
+            patchRecordOfflineFirst(
+                ReadyCollections.LIST_ITEMS,
+                item.id,
+                JSONObject().put("checked", false)
+            )
+        }
+    }
+
+    // ---------------- Server Connection & Two-Way Sync Engine ----------------
+
+    private fun triggerAutoSyncIfOnline() {
+        if (!_isNetworkOnline.value) return
+        repoScope.launch {
+            val cfg = themePreferences.getServerConfigSnapshot()
+            if (cfg.isConfigured && cfg.autoSyncOnReconnect) {
+                syncNow()
+            }
+        }
+    }
+
+    suspend fun testAndSaveConnection(
+        serverUrl: String,
+        passcode: String,
+        customHeaderName: String,
+        customHeaderValue: String,
+        autoSyncOnReconnect: Boolean
+    ): ConnectionTestResult {
+        val candidate = ServerConfig(
+            serverUrl = serverUrl.trim().trimEnd('/'),
+            passcode = passcode,
+            customHeaderName = customHeaderName.trim(),
+            customHeaderValue = customHeaderValue.trim(),
+            autoSyncOnReconnect = autoSyncOnReconnect
+        )
+        val result = apiClient.testConnectionAndLogin(candidate)
+        if (result.ok) {
+            themePreferences.saveServerConnection(
+                serverUrl = candidate.serverUrl,
+                passcode = candidate.passcode,
+                customHeaderName = candidate.customHeaderName,
+                customHeaderValue = candidate.customHeaderValue,
+                autoSyncOnReconnect = candidate.autoSyncOnReconnect
+            )
+            if (!result.sessionCookie.isNullOrBlank()) {
+                themePreferences.saveSessionCookie(result.sessionCookie)
+            }
+            // Hub is the source of truth on connect: replace all non-queued data with Hub data & flag conflicts
+            syncNow(isInitialConnect = true)
+        }
+        return result
+    }
+
+    suspend fun saveConnectionWithoutTesting(
+        serverUrl: String,
+        passcode: String,
+        customHeaderName: String,
+        customHeaderValue: String,
+        autoSyncOnReconnect: Boolean
+    ) {
+        themePreferences.saveServerConnection(
+            serverUrl = serverUrl,
+            passcode = passcode,
+            customHeaderName = customHeaderName,
+            customHeaderValue = customHeaderValue,
+            autoSyncOnReconnect = autoSyncOnReconnect
+        )
+    }
+
+    // ---------------- Home Assistant Login & Ingress Connection ----------------
+
+    suspend fun exchangeHaAuthCode(haUrl: String, code: String): Result<HaTokenResult> {
+        val cleanOrigin = HomeAssistantAuthClient.extractHaOrigin(haUrl)
+        val res = haAuthClient.exchangeAuthCode(cleanOrigin, code)
+        res.onSuccess { tok ->
+            themePreferences.saveHomeAssistantOAuthTokens(
+                haUrl = cleanOrigin,
+                accessToken = tok.accessToken,
+                refreshToken = tok.refreshToken,
+                expiresAtMillis = tok.expiresAtMillis
+            )
+        }
+        return res
+    }
+
+    suspend fun discoverHaAddons(haUrl: String, accessToken: String): Result<List<HaAddonInfo>> {
+        val cleanOrigin = HomeAssistantAuthClient.extractHaOrigin(haUrl)
+        var token = accessToken.trim()
+        val stored = themePreferences.getServerConfigSnapshot()
+        val now = System.currentTimeMillis()
+        val shouldRefresh = stored.haRefreshToken.isNotBlank() && (
+            token.isBlank() ||
+                (stored.haAccessToken == token && stored.haTokenExpiresAtMillis > 0L && now >= stored.haTokenExpiresAtMillis - 60_000L)
+            )
+        if (shouldRefresh) {
+            haAuthClient.refreshAccessToken(cleanOrigin, stored.haRefreshToken).onSuccess { refreshed ->
+                token = refreshed.accessToken
+                themePreferences.updateHomeAssistantTokens(
+                    refreshed.accessToken,
+                    refreshed.refreshToken,
+                    refreshed.expiresAtMillis
+                )
+            }
+        }
+        return haAuthClient.discoverIngressAddons(cleanOrigin, token)
+    }
+
+    suspend fun testAndSaveHomeAssistantConnection(
+        haUrl: String,
+        accessToken: String,
+        refreshToken: String,
+        tokenExpiresAtMillis: Long,
+        addonSlug: String,
+        addonName: String,
+        ingressPath: String,
+        passcode: String,
+        autoSyncOnReconnect: Boolean
+    ): ConnectionTestResult {
+        val rawOriginSource = haUrl.trim().ifBlank { ingressPath.trim() }
+        val cleanHaUrl = HomeAssistantAuthClient.extractHaOrigin(rawOriginSource)
+        if (!ServerConfig.isValidServerUrl(cleanHaUrl)) {
+            return ConnectionTestResult(ok = false, message = "Enter a valid Home Assistant URL (http:// or https://)")
+        }
+
+        // Refresh access token if blank or expired
+        var activeAccessToken = accessToken.trim()
+        var activeRefreshToken = refreshToken.trim()
+        var activeExpires = tokenExpiresAtMillis
+        val now = System.currentTimeMillis()
+        val needsRefresh = activeRefreshToken.isNotBlank() && (
+            activeAccessToken.isBlank() ||
+                (activeExpires > 0L && now >= activeExpires - 60_000L)
+            )
+        if (needsRefresh) {
+            val refreshed = haAuthClient.refreshAccessToken(cleanHaUrl, activeRefreshToken)
+            if (refreshed.isFailure && activeAccessToken.isBlank()) {
+                return ConnectionTestResult(
+                    ok = false,
+                    message = refreshed.exceptionOrNull()?.message ?: "Home Assistant token expired — sign in again"
+                )
+            }
+            refreshed.getOrNull()?.let {
+                activeAccessToken = it.accessToken
+                activeRefreshToken = it.refreshToken
+                activeExpires = it.expiresAtMillis
+                themePreferences.saveHomeAssistantOAuthTokens(
+                    haUrl = cleanHaUrl,
+                    accessToken = activeAccessToken,
+                    refreshToken = activeRefreshToken,
+                    expiresAtMillis = activeExpires
+                )
+            }
+        }
+        if (activeAccessToken.isBlank()) {
+            return ConnectionTestResult(ok = false, message = "Sign in to Home Assistant or paste a Long-Lived Access Token first")
+        }
+
+        // Resolve add-on slug or full HA sidebar URL (e.g. https://host:8123/aeaf86a5_ready_planner)
+        // into the real Supervisor Ingress entry path (/api/hassio_ingress/<token>).
+        val extractedSlug = HomeAssistantAuthClient.extractAddonSlugFromInput(ingressPath)
+            ?: HomeAssistantAuthClient.extractAddonSlugFromInput(haUrl)
+        var resolvedSlug = addonSlug.trim().ifBlank { extractedSlug.orEmpty() }
+        var resolvedName = addonName.trim()
+        var resolvedPath = if (HomeAssistantAuthClient.isResolvedIngressEntry(ingressPath)) {
+            ServerConfig.sanitizeIngressPath(ingressPath)
+        } else {
+            ""
+        }
+
+        if (resolvedPath.isEmpty() && resolvedSlug.isNotBlank()) {
+            var resolveErr: String? = null
+            haAuthClient.fetchAddonInfo(cleanHaUrl, activeAccessToken, resolvedSlug)
+                .onSuccess { info ->
+                    if (HomeAssistantAuthClient.isResolvedIngressEntry(info.ingressEntry)) {
+                        resolvedPath = info.ingressEntry
+                    }
+                    if (info.slug.isNotBlank()) resolvedSlug = info.slug
+                    if (resolvedName.isBlank() && info.name.isNotBlank()) resolvedName = info.name
+                }
+                .onFailure { err ->
+                    resolveErr = err.message
+                }
+
+            if (resolvedPath.isEmpty()) {
+                haAuthClient.discoverIngressAddons(cleanHaUrl, activeAccessToken).onSuccess { list ->
+                    val matched = list.firstOrNull { it.slug.equals(resolvedSlug, ignoreCase = true) }
+                        ?: list.firstOrNull {
+                            it.slug.contains(resolvedSlug, ignoreCase = true) ||
+                                resolvedSlug.contains(it.slug, ignoreCase = true)
+                        }
+                    if (matched != null && HomeAssistantAuthClient.isResolvedIngressEntry(matched.ingressEntry)) {
+                        resolvedPath = matched.ingressEntry
+                        resolvedSlug = matched.slug
+                        if (resolvedName.isBlank()) resolvedName = matched.name
+                    }
+                }
+            }
+
+            if (resolvedPath.isEmpty()) {
+                val detail = resolveErr?.takeIf { it.isNotBlank() }
+                    ?: "make sure the Ready add-on is running and Ingress is enabled in Home Assistant"
+                return ConnectionTestResult(
+                    ok = false,
+                    message = "Could not resolve Ingress token for add-on '$resolvedSlug' ($detail)"
+                )
+            }
+        }
+
+        if (resolvedPath.isEmpty()) {
+            val fallbackPath = ServerConfig.sanitizeIngressPath(ingressPath)
+            if (fallbackPath.isNotEmpty()) {
+                resolvedPath = fallbackPath
+            }
+        }
+
+        if (resolvedPath.isEmpty()) {
+            return ConnectionTestResult(
+                ok = false,
+                message = "Select your Ready add-on or paste its Home Assistant URL / slug (e.g. aeaf86a5_ready_planner)"
+            )
+        }
+
+        // Create HA Supervisor Ingress session cookie (via WebSocket supervisor/api first, HTTP fallback)
+        val sessionRes = haAuthClient.createIngressSession(cleanHaUrl, activeAccessToken)
+        val ingressSession = sessionRes.getOrElse { err ->
+            return ConnectionTestResult(ok = false, message = err.message ?: "Failed to create HA Ingress session")
+        }
+
+        val candidate = ServerConfig(
+            authMode = ServerAuthMode.HOME_ASSISTANT,
+            haUrl = cleanHaUrl,
+            haAccessToken = activeAccessToken,
+            haRefreshToken = activeRefreshToken,
+            haTokenExpiresAtMillis = activeExpires,
+            haAddonSlug = resolvedSlug,
+            haAddonName = resolvedName.ifBlank { resolvedSlug.ifBlank { "Ready Add-on" } },
+            haIngressPath = resolvedPath,
+            haIngressSession = ingressSession,
+            passcode = passcode,
+            autoSyncOnReconnect = autoSyncOnReconnect
+        )
+
+        val result = apiClient.testConnectionAndLogin(candidate)
+        if (result.ok) {
+            themePreferences.saveHomeAssistantConnection(
+                haUrl = candidate.haUrl,
+                accessToken = candidate.haAccessToken,
+                refreshToken = candidate.haRefreshToken,
+                tokenExpiresAtMillis = candidate.haTokenExpiresAtMillis,
+                addonSlug = candidate.haAddonSlug,
+                addonName = candidate.haAddonName,
+                ingressPath = candidate.haIngressPath,
+                ingressSession = candidate.haIngressSession,
+                passcode = candidate.passcode,
+                autoSyncOnReconnect = candidate.autoSyncOnReconnect
+            )
+            if (!result.sessionCookie.isNullOrBlank()) {
+                themePreferences.saveSessionCookie(result.sessionCookie)
+            }
+            syncNow(isInitialConnect = true)
+            return result.copy(message = "Connected via Home Assistant Ingress (${candidate.haAddonName})")
+        }
+        return result
+    }
+
+    private suspend fun ensureFreshServerConfig(forceRefreshHa: Boolean = false): ServerConfig {
+        val raw = themePreferences.getServerConfigSnapshot()
+        if (raw.authMode != ServerAuthMode.HOME_ASSISTANT || !_isNetworkOnline.value) return raw
+        return haAuthClient.ensureFreshConfig(
+            config = raw,
+            forceRefreshSession = forceRefreshHa,
+            onTokensUpdated = { access, refresh, exp ->
+                themePreferences.updateHomeAssistantTokens(access, refresh, exp)
+            },
+            onIngressSessionUpdated = { newSession ->
+                themePreferences.saveHaIngressSession(newSession)
+            },
+            onIngressPathUpdated = { newPath ->
+                themePreferences.saveHaIngressPath(newPath)
+            }
+        )
+    }
+
+    suspend fun disconnectServer() {
+        withContext(Dispatchers.IO) {
+            themePreferences.disconnectServer()
+            mutationDao.clearAll()
+            conflictDao.clearAll()
+            snapshotDao.clearAll()
+            if (recordDao.countAll() == 0) {
+                recordDao.upsertAll(ReadySeedData.starterRecords())
+            }
+        }
+    }
+
+    suspend fun discardPendingMutation(mutation: PendingMutationEntity) = withContext(Dispatchers.IO) {
+        mutationDao.deleteById(mutation.id)
+        conflictDao.deleteByRecord(mutation.collection, mutation.recordId)
+        if (mutation.op == MutationOp.CREATE && mutation.recordId < 0L) {
+            recordDao.deleteByKey(mutation.collection, mutation.recordId)
+        } else {
+            val rec = recordDao.getByKey(mutation.collection, mutation.recordId)
+            if (rec != null) {
+                val restoredJson = rec.basePayloadJson.ifBlank { rec.payloadJson }
+                recordDao.upsert(rec.copy(payloadJson = restoredJson, isDirty = false, isDeleted = false))
+            }
+        }
+    }
+
+    // ---------------- Git-Like Sync Conflict Resolution ----------------
+
+    suspend fun resolveConflictUseHub(conflictId: Long): Result<String> = withContext(Dispatchers.IO) {
+        val conflict = conflictDao.getById(conflictId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Conflict not found"))
+        mutationDao.deleteForRecord(conflict.collection, conflict.recordId)
+        conflictDao.deleteById(conflictId)
+        if (conflict.hubDeleted()) {
+            recordDao.deleteByKey(conflict.collection, conflict.recordId)
+            Result.success("Accepted Hub deletion for ${conflict.recordTitle}")
+        } else {
+            recordDao.upsert(
+                ReadyRecordEntity(
+                    collection = conflict.collection,
+                    recordId = conflict.recordId,
+                    payloadJson = conflict.hubJson,
+                    basePayloadJson = conflict.hubJson,
+                    updatedAtMillis = System.currentTimeMillis(),
+                    isDirty = false,
+                    isDeleted = false
+                )
+            )
+            Result.success("Kept Hub version of ${conflict.recordTitle}")
+        }
+    }
+
+    suspend fun resolveConflictUseLocal(conflictId: Long): Result<String> = withContext(Dispatchers.IO) {
+        val conflict = conflictDao.getById(conflictId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Conflict not found"))
+        if (conflict.localDeleted()) {
+            return@withContext resolveConflictWithMergedJson(conflictId, "", deleteRecord = true)
+        }
+        resolveConflictWithMergedJson(conflictId, conflict.localJson, deleteRecord = false)
+    }
+
+    suspend fun resolveConflictWithMergedJson(
+        conflictId: Long,
+        mergedJson: String,
+        deleteRecord: Boolean = false
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val conflict = conflictDao.getById(conflictId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Conflict not found"))
+        val now = System.currentTimeMillis()
+
+        if (deleteRecord) {
+            conflictDao.deleteById(conflictId)
+            mutationDao.deleteForRecord(conflict.collection, conflict.recordId)
+            if (conflict.hubDeleted()) {
+                recordDao.deleteByKey(conflict.collection, conflict.recordId)
+                return@withContext Result.success("Removed ${conflict.recordTitle}")
+            }
+            recordDao.upsert(
+                ReadyRecordEntity(
+                    collection = conflict.collection,
+                    recordId = conflict.recordId,
+                    payloadJson = conflict.hubJson.ifBlank { conflict.localJson },
+                    basePayloadJson = conflict.hubJson,
+                    updatedAtMillis = now,
+                    isDirty = true,
+                    isDeleted = true
+                )
+            )
+            mutationDao.insert(
+                PendingMutationEntity(
+                    collection = conflict.collection,
+                    recordId = conflict.recordId,
+                    op = MutationOp.DELETE,
+                    payloadJson = "{}",
+                    batchId = UUID.randomUUID().toString(),
+                    createdAtMillis = now
+                )
+            )
+            triggerAutoSyncIfOnline()
+            return@withContext Result.success("Queued deletion for ${conflict.recordTitle}")
+        }
+
+        val parsedMerged = runCatching { JSONObject(mergedJson) }.getOrNull()
+            ?: return@withContext Result.failure(IllegalArgumentException("Merged data is not valid JSON"))
+
+        conflictDao.deleteById(conflictId)
+        mutationDao.deleteForRecord(conflict.collection, conflict.recordId)
+
+        if (conflict.hubDeleted()) {
+            // Hub deleted this record, but user wants to keep/re-create it locally
+            val newLocalId = allocateOfflineId()
+            parsedMerged.put("id", newLocalId)
+            recordDao.deleteByKey(conflict.collection, conflict.recordId)
+            recordDao.upsert(
+                ReadyRecordEntity(
+                    collection = conflict.collection,
+                    recordId = newLocalId,
+                    payloadJson = parsedMerged.toString(),
+                    basePayloadJson = "",
+                    updatedAtMillis = now,
+                    isDirty = true,
+                    isDeleted = false
+                )
+            )
+            val createPayload = JSONObject(parsedMerged.toString()).apply { remove("id") }
+            mutationDao.insert(
+                PendingMutationEntity(
+                    collection = conflict.collection,
+                    recordId = newLocalId,
+                    op = MutationOp.CREATE,
+                    payloadJson = createPayload.toString(),
+                    batchId = UUID.randomUUID().toString(),
+                    createdAtMillis = now
+                )
+            )
+        } else {
+            // Rebase onto Hub's current version (like Git rebase) so the next sync fast-forwards cleanly
+            parsedMerged.put("id", conflict.recordId)
+            recordDao.upsert(
+                ReadyRecordEntity(
+                    collection = conflict.collection,
+                    recordId = conflict.recordId,
+                    payloadJson = parsedMerged.toString(),
+                    basePayloadJson = conflict.hubJson,
+                    updatedAtMillis = now,
+                    isDirty = true,
+                    isDeleted = false
+                )
+            )
+            val patchPayload = JSONObject(parsedMerged.toString()).apply {
+                remove("id")
+                remove("created_at")
+                remove("updated_at")
+            }
+            mutationDao.insert(
+                PendingMutationEntity(
+                    collection = conflict.collection,
+                    recordId = conflict.recordId,
+                    op = MutationOp.UPDATE,
+                    payloadJson = patchPayload.toString(),
+                    batchId = UUID.randomUUID().toString(),
+                    createdAtMillis = now
+                )
+            )
+        }
+
+        triggerAutoSyncIfOnline()
+        Result.success("Resolved ${conflict.recordTitle} & syncing with Hub")
+    }
+
+    suspend fun requestAiConflictMerge(
+        conflictId: Long,
+        instruction: String,
+        hubStatus: HubAiStatus
+    ): Result<AiConflictMergeProposal> {
+        val conflict = withContext(Dispatchers.IO) { conflictDao.getById(conflictId) }
+            ?: return Result.failure(IllegalArgumentException("Conflict not found"))
+        val serverCfg = ensureFreshServerConfig()
+        val aiCfg = themePreferences.getAiConfigSnapshot()
+        val online = _isNetworkOnline.value
+
+        val useHub = when (aiCfg.mode) {
+            AiMode.HUB -> true
+            AiMode.LOCAL -> false
+            AiMode.AUTO -> serverCfg.isConfigured && online && (hubStatus.active || !aiCfg.isLocalConfigured)
+        }
+
+        if (useHub && (!serverCfg.isConfigured || !online)) {
+            return Result.failure(IllegalStateException("Connect Ready Hub AI or configure Local AI in Settings first."))
+        }
+        if (!useHub && !aiCfg.isLocalConfigured) {
+            return Result.failure(IllegalStateException("Configure Local AI or Ready Hub AI in Settings to use AI merge."))
+        }
+
+        return aiService.proposeConflictMerge(
+            useHub = useHub,
+            serverConfig = serverCfg,
+            aiConfig = aiCfg,
+            conflict = conflict,
+            userInstruction = instruction
+        )
+    }
+
+    suspend fun syncNow(isInitialConnect: Boolean = false): Result<String> = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val cfg = themePreferences.getServerConfigSnapshot()
+            if (!cfg.isConfigured) {
+                return@withContext Result.failure(IllegalStateException("No Ready server configured"))
+            }
+            if (!_isNetworkOnline.value) {
+                val pending = mutationDao.getAllOrdered().size
+                return@withContext Result.failure(
+                    ReadyApiException(
+                        if (pending > 0) "Offline — $pending action(s) saved locally and will sync automatically"
+                        else "Device is offline",
+                        isNetworkError = true
+                    )
+                )
+            }
+
+            _isSyncing.value = true
+            _syncMessage.value = if (isInitialConnect) "Connecting & pulling Hub data…" else "Checking Ready Hub…"
+            var activeConfig = ensureFreshServerConfig()
+            val onNewCookie: suspend (String) -> Unit = { newCookie ->
+                themePreferences.saveSessionCookie(newCookie)
+                activeConfig = activeConfig.copy(sessionCookie = newCookie)
+            }
+
+            try {
+                // Phase 1: Pull Hub's authoritative snapshot FIRST so we can detect 3-way conflicts before pushing
+                val initialBootstrap = try {
+                    apiClient.fetchBootstrap(activeConfig, onNewCookie)
+                } catch (e: ReadyApiException) {
+                    if ((e.statusCode == 401 || e.statusCode == 403) && activeConfig.authMode == ServerAuthMode.HOME_ASSISTANT) {
+                        activeConfig = ensureFreshServerConfig(forceRefreshHa = true)
+                        apiClient.fetchBootstrap(activeConfig, onNewCookie)
+                    } else {
+                        throw e
+                    }
+                }
+                val initialDataObj = initialBootstrap.optJSONObject("data")
+                val hubMap = mutableMapOf<Pair<String, Long>, JSONObject>()
+                if (initialDataObj != null) {
+                    val colKeys = initialDataObj.keys()
+                    while (colKeys.hasNext()) {
+                        val colName = colKeys.next()
+                        val arr = initialDataObj.optJSONArray(colName) ?: continue
+                        for (i in 0 until arr.length()) {
+                            val row = arr.optJSONObject(i) ?: continue
+                            val id = row.optLong("id", -1L)
+                            if (id > 0L) hubMap[colName to id] = row
+                        }
+                    }
+                }
+
+                // Phase 2: Evaluate & push pending offline mutations (Git-like 3-way conflict check)
+                _syncMessage.value = "Syncing offline queue…"
+                val idRemap = mutableMapOf<Pair<String, Long>, Long>()
+                val queue = mutationDao.getAllOrdered()
+                val existingConflictKeys = conflictDao.getAll().map { it.collection to it.recordId }.toSet()
+                var pushedCount = 0
+                var newConflictCount = 0
+
+                for (mutation in queue) {
+                    val resolvedRecordId = idRemap[mutation.collection to mutation.recordId] ?: mutation.recordId
+                    val resolvedPayload = rewriteForeignKeys(mutation.collection, mutation.payloadJson, idRemap)
+
+                    // Skip mutations already waiting for user conflict resolution
+                    if ((mutation.collection to resolvedRecordId) in existingConflictKeys) {
+                        continue
+                    }
+
+                    try {
+                        when (mutation.op) {
+                            MutationOp.CREATE -> {
+                                val created = apiClient.createRecord(
+                                    config = activeConfig,
+                                    onNewCookie = onNewCookie,
+                                    collection = mutation.collection,
+                                    payloadJson = resolvedPayload,
+                                    batchId = mutation.batchId
+                                )
+                                val realId = created.optLong("id", 0L)
+                                if (realId > 0L) {
+                                    idRemap[mutation.collection to mutation.recordId] = realId
+                                    recordDao.deleteByKey(mutation.collection, mutation.recordId)
+                                    val createdStr = created.toString()
+                                    recordDao.upsert(
+                                        ReadyRecordEntity(
+                                            collection = mutation.collection,
+                                            recordId = realId,
+                                            payloadJson = createdStr,
+                                            basePayloadJson = createdStr,
+                                            updatedAtMillis = System.currentTimeMillis(),
+                                            isDirty = false,
+                                            isDeleted = false
+                                        )
+                                    )
+                                    remapChildRecordsInRoom(mutation.collection, mutation.recordId, realId)
+                                }
+                                mutationDao.deleteById(mutation.id)
+                                pushedCount++
+                            }
+
+                            MutationOp.UPDATE -> {
+                                if (resolvedRecordId <= 0L) continue
+                                val localRec = recordDao.getByKey(mutation.collection, resolvedRecordId)
+                                val localObj = localRec?.let { runCatching { JSONObject(it.payloadJson) }.getOrNull() }
+                                val baseObj = localRec?.basePayloadJson?.takeIf { it.isNotBlank() }
+                                    ?.let { runCatching { JSONObject(it) }.getOrNull() }
+                                val hubObj = hubMap[mutation.collection to resolvedRecordId]
+
+                                // Check 1: Hub deleted the record while we modified it locally -> CONFLICT
+                                if (hubObj == null) {
+                                    val diff = ReadySyncConflictHelper.computeDiffFields(localObj, null)
+                                    conflictDao.upsert(
+                                        SyncConflictEntity(
+                                            collection = mutation.collection,
+                                            recordId = resolvedRecordId,
+                                            recordTitle = ReadySyncConflictHelper.extractTitle(mutation.collection, localObj),
+                                            mutationId = mutation.id,
+                                            localOp = MutationOp.UPDATE,
+                                            baseJson = localRec?.basePayloadJson.orEmpty(),
+                                            localJson = localRec?.payloadJson.orEmpty(),
+                                            hubJson = "",
+                                            diffFieldsJson = ReadySyncConflictHelper.encodeDiffFields(diff)
+                                        )
+                                    )
+                                    newConflictCount++
+                                    continue
+                                }
+
+                                // Check 2: Already identical to Hub -> auto-converge
+                                if (localObj != null && ReadySyncConflictHelper.jsonObjectsEquivalent(localObj, hubObj)) {
+                                    val hubStr = hubObj.toString()
+                                    recordDao.upsert(
+                                        ReadyRecordEntity(
+                                            collection = mutation.collection,
+                                            recordId = resolvedRecordId,
+                                            payloadJson = hubStr,
+                                            basePayloadJson = hubStr,
+                                            updatedAtMillis = System.currentTimeMillis(),
+                                            isDirty = false,
+                                            isDeleted = false
+                                        )
+                                    )
+                                    mutationDao.deleteById(mutation.id)
+                                    continue
+                                }
+
+                                // Check 3: Hub diverged from our BASE ancestor (or no base on first connect) -> CONFLICT!
+                                val hubChangedSinceBase = baseObj == null ||
+                                    !ReadySyncConflictHelper.jsonObjectsEquivalent(hubObj, baseObj)
+                                if (hubChangedSinceBase) {
+                                    val diff = ReadySyncConflictHelper.computeDiffFields(localObj, hubObj)
+                                    if (diff.isNotEmpty()) {
+                                        conflictDao.upsert(
+                                            SyncConflictEntity(
+                                                collection = mutation.collection,
+                                                recordId = resolvedRecordId,
+                                                recordTitle = ReadySyncConflictHelper.extractTitle(mutation.collection, hubObj),
+                                                mutationId = mutation.id,
+                                                localOp = MutationOp.UPDATE,
+                                                baseJson = localRec?.basePayloadJson.orEmpty(),
+                                                localJson = localRec?.payloadJson.orEmpty(),
+                                                hubJson = hubObj.toString(),
+                                                diffFieldsJson = ReadySyncConflictHelper.encodeDiffFields(diff)
+                                            )
+                                        )
+                                        newConflictCount++
+                                        continue
+                                    }
+                                }
+
+                                // Fast-forward push!
+                                val updated = apiClient.updateRecord(
+                                    config = activeConfig,
+                                    onNewCookie = onNewCookie,
+                                    collection = mutation.collection,
+                                    id = resolvedRecordId,
+                                    changesJson = resolvedPayload,
+                                    batchId = mutation.batchId
+                                )
+                                val updatedStr = updated.toString()
+                                recordDao.upsert(
+                                    ReadyRecordEntity(
+                                        collection = mutation.collection,
+                                        recordId = resolvedRecordId,
+                                        payloadJson = updatedStr,
+                                        basePayloadJson = updatedStr,
+                                        updatedAtMillis = System.currentTimeMillis(),
+                                        isDirty = false,
+                                        isDeleted = false
+                                    )
+                                )
+                                mutationDao.deleteById(mutation.id)
+                                pushedCount++
+                            }
+
+                            MutationOp.DELETE -> {
+                                if (resolvedRecordId <= 0L) {
+                                    recordDao.deleteByKey(mutation.collection, mutation.recordId)
+                                    mutationDao.deleteById(mutation.id)
+                                    continue
+                                }
+                                val localRec = recordDao.getByKey(mutation.collection, resolvedRecordId)
+                                val baseObj = localRec?.basePayloadJson?.takeIf { it.isNotBlank() }
+                                    ?.let { runCatching { JSONObject(it) }.getOrNull() }
+                                val hubObj = hubMap[mutation.collection to resolvedRecordId]
+
+                                // If Hub modified the record while we deleted it locally -> Modify/Delete CONFLICT
+                                if (hubObj != null && (baseObj == null || !ReadySyncConflictHelper.jsonObjectsEquivalent(hubObj, baseObj))) {
+                                    val diff = ReadySyncConflictHelper.computeDiffFields(null, hubObj)
+                                    conflictDao.upsert(
+                                        SyncConflictEntity(
+                                            collection = mutation.collection,
+                                            recordId = resolvedRecordId,
+                                            recordTitle = ReadySyncConflictHelper.extractTitle(mutation.collection, hubObj),
+                                            mutationId = mutation.id,
+                                            localOp = MutationOp.DELETE,
+                                            baseJson = localRec?.basePayloadJson.orEmpty(),
+                                            localJson = localRec?.payloadJson.orEmpty(),
+                                            hubJson = hubObj.toString(),
+                                            diffFieldsJson = ReadySyncConflictHelper.encodeDiffFields(diff)
+                                        )
+                                    )
+                                    newConflictCount++
+                                    continue
+                                }
+
+                                if (hubObj != null) {
+                                    try {
+                                        apiClient.deleteRecord(
+                                            config = activeConfig,
+                                            onNewCookie = onNewCookie,
+                                            collection = mutation.collection,
+                                            id = resolvedRecordId,
+                                            batchId = mutation.batchId
+                                        )
+                                    } catch (e: ReadyApiException) {
+                                        if (e.statusCode != 404) throw e
+                                    }
+                                }
+                                recordDao.deleteByKey(mutation.collection, mutation.recordId)
+                                mutationDao.deleteById(mutation.id)
+                                pushedCount++
+                            }
+                        }
+                    } catch (e: ReadyApiException) {
+                        mutationDao.update(
+                            mutation.copy(
+                                retryCount = mutation.retryCount + 1,
+                                lastError = e.message ?: "Sync failed"
+                            )
+                        )
+                        if (e.isNetworkError || e.statusCode == 401) {
+                            throw e
+                        }
+                    }
+                }
+
+                // Phase 3: Refresh latest Hub bootstrap (if we pushed anything) and make Hub the source of truth
+                _syncMessage.value = "Updating from Ready Hub…"
+                val finalBootstrap = if (pushedCount > 0) {
+                    apiClient.fetchBootstrap(activeConfig, onNewCookie)
+                } else {
+                    initialBootstrap
+                }
+                val dataObj = finalBootstrap.optJSONObject("data")
+                val settingsObj = finalBootstrap.optJSONObject("settings")
+                val now = System.currentTimeMillis()
+
+                if (settingsObj != null) {
+                    snapshotDao.upsert(CachedSnapshotEntity("settings", settingsObj.toString(), now))
+                    val cur = themePreferences.getHouseholdSettingsSnapshot()
+                    themePreferences.saveHouseholdSettings(
+                        HouseholdSettings(
+                            householdName = settingsObj.optString("household_name", cur.householdName).ifBlank { cur.householdName },
+                            location = settingsObj.optString("location", cur.location),
+                            climate = settingsObj.optString("climate", cur.climate).ifBlank { cur.climate },
+                            targetDays = settingsObj.optInt("target_days", cur.targetDays).coerceIn(1, 365),
+                            waterPerPersonL = settingsObj.optDouble("water_per_person_l", cur.waterPerPersonL).let { if (it.isNaN()) cur.waterPerPersonL else it }.coerceIn(1.0, 20.0),
+                            kcalPerPerson = settingsObj.optInt("kcal_per_person", cur.kcalPerPerson).coerceIn(800, 5000),
+                            cashTarget = settingsObj.optDouble("cash_target", cur.cashTarget).let { if (it.isNaN()) cur.cashTarget else it }.coerceAtLeast(0.0),
+                            currency = settingsObj.optString("currency", cur.currency).ifBlank { cur.currency },
+                            units = settingsObj.optString("units", cur.units).ifBlank { cur.units },
+                            expiryWarnDays = settingsObj.optInt("expiry_warn_days", cur.expiryWarnDays).coerceIn(7, 365)
+                        )
+                    )
+                }
+
+                if (dataObj != null) {
+                    val protectedKeys = (
+                        mutationDao.getAllOrdered().map { it.collection to it.recordId } +
+                            conflictDao.getAll().map { it.collection to it.recordId }
+                        ).toSet()
+
+                    // Hub is the source of truth: replace ALL non-queued local data (including starter seed data!)
+                    // while keeping queued offline mutations & open conflicts intact.
+                    recordDao.deleteAllClean()
+                    // Also remove any stale non-queued dirty records (e.g., local edits made before connecting that aren't in the queue)
+                    if (isInitialConnect) {
+                        ReadyCollections.ALL_SYNCED.forEach { col ->
+                            recordDao.getAllForCollection(col).forEach { rec ->
+                                if ((rec.collection to rec.recordId) !in protectedKeys) {
+                                    recordDao.deleteByKey(rec.collection, rec.recordId)
+                                }
+                            }
+                        }
+                    }
+
+                    val keys = dataObj.keys()
+                    while (keys.hasNext()) {
+                        val colName = keys.next()
+                        val arr: JSONArray = dataObj.optJSONArray(colName) ?: continue
+                        val toUpsert = mutableListOf<ReadyRecordEntity>()
+                        for (i in 0 until arr.length()) {
+                            val row = arr.optJSONObject(i) ?: continue
+                            val id = row.optLong("id", -1L)
+                            if (id <= 0L) continue
+                            if ((colName to id) in protectedKeys) continue
+                            val rowStr = row.toString()
+                            toUpsert.add(
+                                ReadyRecordEntity(
+                                    collection = colName,
+                                    recordId = id,
+                                    payloadJson = rowStr,
+                                    basePayloadJson = rowStr,
+                                    updatedAtMillis = now,
+                                    isDirty = false,
+                                    isDeleted = false
+                                )
+                            )
+                        }
+                        if (toUpsert.isNotEmpty()) {
+                            recordDao.upsertAll(toUpsert)
+                        }
+                    }
+                }
+
+                // Phase 4: Refresh cached /api/dashboard & /api/meta
+                runCatching {
+                    val dashRaw = apiClient.fetchDashboard(activeConfig, onNewCookie)
+                    snapshotDao.upsert(CachedSnapshotEntity("dashboard", dashRaw, now))
+                }
+                runCatching {
+                    val metaRaw = apiClient.fetchMeta(activeConfig, onNewCookie)
+                    snapshotDao.upsert(CachedSnapshotEntity("meta", metaRaw, now))
+                }
+
+                val remaining = mutationDao.getAllOrdered().size
+                val totalConflicts = conflictDao.getAll().size
+                val summaryMsg = when {
+                    totalConflicts > 0 -> "Synced from Hub · $totalConflicts conflict(s) need review"
+                    isInitialConnect && pushedCount > 0 -> "Connected to Hub (source of truth) · pushed $pushedCount queued change(s)"
+                    isInitialConnect -> "Connected — replaced local data with Ready Hub"
+                    remaining > 0 -> "Synced ($pushedCount pushed, $remaining remaining)"
+                    pushedCount > 0 -> "Synced $pushedCount offline change(s)"
+                    else -> "Up to date with Ready Hub"
+                }
+                themePreferences.recordSyncResult(
+                    successAtMillis = now,
+                    errorMessage = if (remaining > 0 && totalConflicts == 0) "$remaining item(s) could not sync" else ""
+                )
+                Result.success(summaryMsg)
+            } catch (e: Exception) {
+                val msg = e.message ?: "Sync failed"
+                themePreferences.recordSyncResult(successAtMillis = null, errorMessage = msg)
+                Result.failure(e)
+            } finally {
+                _isSyncing.value = false
+                _syncMessage.value = ""
+            }
+        }
+    }
+
+    private fun rewriteForeignKeys(
+        collection: String,
+        payloadJson: String,
+        idRemap: Map<Pair<String, Long>, Long>
+    ): String {
+        if (idRemap.isEmpty()) return payloadJson
+        val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return payloadJson
+        when (collection) {
+            ReadyCollections.LIST_ITEMS -> {
+                val oldListId = obj.optLong("list_id", 0L)
+                val mapped = idRemap[ReadyCollections.LISTS to oldListId]
+                if (mapped != null) obj.put("list_id", mapped)
+            }
+            ReadyCollections.SCENARIO_STEPS -> {
+                val oldScenarioId = obj.optLong("scenario_id", 0L)
+                val mapped = idRemap[ReadyCollections.SCENARIOS to oldScenarioId]
+                if (mapped != null) obj.put("scenario_id", mapped)
+            }
+            ReadyCollections.MEDICATIONS -> {
+                val oldMemberId = obj.optLong("member_id", 0L)
+                val mapped = idRemap[ReadyCollections.MEMBERS to oldMemberId]
+                if (mapped != null) obj.put("member_id", mapped)
+            }
+        }
+        return obj.toString()
+    }
+
+    private suspend fun remapChildRecordsInRoom(
+        parentCollection: String,
+        oldParentId: Long,
+        newParentId: Long
+    ) {
+        val (childCollection, fkField) = when (parentCollection) {
+            ReadyCollections.LISTS -> ReadyCollections.LIST_ITEMS to "list_id"
+            ReadyCollections.SCENARIOS -> ReadyCollections.SCENARIO_STEPS to "scenario_id"
+            ReadyCollections.MEMBERS -> ReadyCollections.MEDICATIONS to "member_id"
+            else -> return
+        }
+        val children = recordDao.getAllForCollection(childCollection)
+        children.forEach { child ->
+            val j = runCatching { JSONObject(child.payloadJson) }.getOrNull() ?: return@forEach
+            if (j.optLong(fkField, 0L) == oldParentId) {
+                j.put(fkField, newParentId)
+                recordDao.upsert(child.copy(payloadJson = j.toString()))
+            }
+        }
+    }
+
+    // ---------------- Shortfalls -> Shopping (Offline-First) ----------------
+
+    suspend fun addShortfallsToShoppingOfflineFirst(): Int = withContext(Dispatchers.IO) {
+        val inv = recordDao.getAllForCollection(ReadyCollections.INVENTORY)
+            .map(ReadyInventoryItem::fromRecord)
+        val shortfalls = inv.filter { (it.targetQty ?: 0.0) > it.qty }
+        if (shortfalls.isEmpty()) return@withContext 0
+
+        val allLists = recordDao.getAllForCollection(ReadyCollections.LISTS).map(ReadyList::fromRecord)
+        val shoppingListId = allLists.firstOrNull { it.kind.equals("shopping", ignoreCase = true) }?.id
+            ?: createRecordOfflineFirst(
+                ReadyCollections.LISTS,
+                JSONObject().apply {
+                    put("name", "Preparedness Shopping")
+                    put("kind", "shopping")
+                    put("icon", "🛒")
+                    put("description", "Auto-generated supply shortfalls")
+                }
+            )
+
+        val existingNames = recordDao.getAllForCollection(ReadyCollections.LIST_ITEMS)
+            .map(ReadyListItem::fromRecord)
+            .filter { it.listId == shoppingListId && !it.checked }
+            .map { it.name.lowercase().trim() }
+            .toSet()
+
+        var added = 0
+        shortfalls.forEach { item ->
+            val missing = ((item.targetQty ?: 0.0) - item.qty).coerceAtLeast(1.0)
+            val missingLabel = if (missing % 1.0 == 0.0) missing.toInt().toString() else "%.1f".format(missing)
+            if (item.name.lowercase().trim() !in existingNames) {
+                createRecordOfflineFirst(
+                    ReadyCollections.LIST_ITEMS,
+                    JSONObject().apply {
+                        put("list_id", shoppingListId)
+                        put("name", item.name)
+                        put("qty", missing)
+                        put("unit", item.unit)
+                        put("checked", false)
+                        put("priority", item.priority)
+                        put("notes", "Need $missingLabel ${item.unit} (${item.category})")
+                    }
+                )
+                added++
+            }
+        }
+        added
+    }
+
+    // ---------------- Dual-Mode AI Assistant (Hub + Local) ----------------
+
+    suspend fun fetchHubAiStatus(): HubAiStatus {
+        val cfg = ensureFreshServerConfig()
+        val first = aiService.fetchHubAiStatus(cfg)
+        if (
+            cfg.authMode == ServerAuthMode.HOME_ASSISTANT &&
+            !first.active &&
+            (first.error == "HTTP 401" || first.error == "HTTP 403")
+        ) {
+            val refreshedCfg = ensureFreshServerConfig(forceRefreshHa = true)
+            return aiService.fetchHubAiStatus(refreshedCfg)
+        }
+        return first
+    }
+
+    suspend fun saveHubAiApiKey(apiKey: String): Result<HubAiStatus> {
+        val cfg = ensureFreshServerConfig()
+        return aiService.saveHubApiKey(cfg, apiKey)
+    }
+
+    suspend fun testLocalAiProvider(aiCfg: AiConfig): LocalAiTestResult =
+        aiService.testLocalProvider(aiCfg)
+
+    suspend fun deleteAiChat(chatId: Long) {
+        withContext(Dispatchers.IO) {
+            aiDao.deleteMessagesForChat(chatId)
+            aiDao.deleteChat(chatId)
+        }
+    }
+
+    suspend fun undoHubAiBatch(batchId: String): Result<Unit> {
+        if (batchId.startsWith("local_")) {
+            return undoLocalAiBatch(batchId)
+        }
+        val cfg = ensureFreshServerConfig()
+        val res = aiService.undoHubBatch(cfg, batchId)
+        if (res.isSuccess) {
+            syncNow()
+        }
+        return res
+    }
+
+    private suspend fun undoLocalAiBatch(batchId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val actions = localUndoBatches.remove(batchId)
+            ?: return@withContext Result.failure(IllegalStateException("Undo history expired for this batch"))
+        actions.asReversed().forEach { act ->
+            if (act.previousEntity == null) {
+                deleteRecordOfflineFirst(act.collection, act.recordId)
+            } else {
+                val prevObj = runCatching { JSONObject(act.previousEntity.payloadJson) }.getOrNull()
+                if (prevObj != null) {
+                    val cur = recordDao.getByKey(act.collection, act.recordId)
+                    if (cur == null) {
+                        recordDao.upsert(act.previousEntity)
+                        val cfg = themePreferences.getServerConfigSnapshot()
+                        if (cfg.isConfigured) {
+                            mutationDao.deleteForRecord(act.collection, act.recordId)
+                        }
+                    } else {
+                        patchRecordOfflineFirst(act.collection, act.recordId, prevObj)
+                    }
+                }
+            }
+        }
+        Result.success(Unit)
+    }
+
+    suspend fun prepareChatForMessage(
+        existingChatId: Long?,
+        userText: String,
+        attachments: List<AiImageAttachment>,
+        hubStatus: HubAiStatus
+    ): Long = withContext(Dispatchers.IO) {
+        val serverCfg = themePreferences.getServerConfigSnapshot()
+        val aiCfg = themePreferences.getAiConfigSnapshot()
+        val useHub = when (aiCfg.mode) {
+            AiMode.HUB -> true
+            AiMode.LOCAL -> false
+            AiMode.AUTO -> serverCfg.isConfigured && _isNetworkOnline.value && (hubStatus.active || !aiCfg.isLocalConfigured)
+        }
+        val sourceTag = if (useHub) "hub" else "local"
+        val now = System.currentTimeMillis()
+        val titleSeed = userText.trim().ifBlank { "Photo analysis (${attachments.size})" }.take(48)
+        val existingChat = existingChatId?.let { aiDao.getChat(it) }
+        existingChat?.id ?: aiDao.insertChat(
+            AiChatEntity(
+                title = titleSeed,
+                source = sourceTag,
+                hubChatId = null,
+                updatedAtMillis = now
+            )
+        )
+    }
+
+    suspend fun sendAssistantMessage(
+        chatId: Long,
+        userText: String,
+        attachments: List<AiImageAttachment> = emptyList(),
+        pageContext: String,
+        currentMetrics: ReadyDashboardMetrics,
+        hubStatus: HubAiStatus,
+        onStreamUpdate: (sourceLabel: String, text: String, reasoning: String, tools: List<AiToolChip>) -> Unit
+    ): Result<Pair<Long, AiTurnResult>> {
+        val trimmed = userText.trim()
+        if (trimmed.isEmpty() && attachments.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Message is empty"))
+        }
+
+        val serverCfg = ensureFreshServerConfig()
+        val aiCfg = themePreferences.getAiConfigSnapshot()
+        val online = _isNetworkOnline.value
+
+        val useHub = when (aiCfg.mode) {
+            AiMode.HUB -> true
+            AiMode.LOCAL -> false
+            AiMode.AUTO -> serverCfg.isConfigured && online && (hubStatus.active || !aiCfg.isLocalConfigured)
+        }
+
+        if (useHub && (!serverCfg.isConfigured || !online)) {
+            return Result.failure(
+                IllegalStateException(
+                    if (!serverCfg.isConfigured) {
+                        "Connect a Ready server or configure a Local AI provider in Settings & AI."
+                    } else {
+                        "You are offline — configure a Local LAN AI (e.g. Ollama) in Settings & AI, or reconnect to your Ready Hub."
+                    }
+                )
+            )
+        }
+        if (!useHub && !aiCfg.isLocalConfigured) {
+            return Result.failure(
+                IllegalStateException("Configure a Local AI URL & model (or connect your Ready Hub) in Settings & AI.")
+            )
+        }
+
+        val sourceLabel = if (useHub) "Ready Hub AI" else "Local AI (${aiCfg.localModel.ifBlank { aiCfg.localPreset.defaultModel }})"
+        val now = System.currentTimeMillis()
+        val existingChat = aiDao.getChat(chatId)
+        val priorHistory = aiDao.getMessagesOnce(chatId)
+        val displayUserText = trimmed.ifBlank { "Analyze attached photo(s)" }
+
+        aiDao.insertMessage(
+            AiMessageEntity(
+                chatId = chatId,
+                role = "user",
+                content = displayUserText,
+                attachmentsJson = AiImageAttachment.encodeList(attachments),
+                createdAtMillis = now
+            )
+        )
+        aiDao.updateChatMeta(
+            chatId = chatId,
+            title = existingChat?.title?.ifBlank { displayUserText.take(48) } ?: displayUserText.take(48),
+            updatedAt = now
+        )
+
+        return try {
+            val localUndoLog = mutableListOf<LocalUndoAction>()
+            val turnResult = if (useHub) {
+                aiService.streamHubChat(
+                    config = serverCfg,
+                    existingHubChatId = existingChat?.hubChatId,
+                    userText = displayUserText,
+                    attachments = attachments,
+                    pageContext = pageContext,
+                    hubModel = aiCfg.hubModel,
+                    onUpdate = { txt, rsn, tools -> onStreamUpdate(sourceLabel, txt, rsn, tools) }
+                ).also { res ->
+                    if (res.hubChatId != null && res.hubChatId != existingChat?.hubChatId) {
+                        aiDao.updateHubChatId(chatId, res.hubChatId, System.currentTimeMillis())
+                    }
+                    if (res.changesCount > 0 || res.tools.isNotEmpty()) {
+                        syncNow()
+                    }
+                }
+            } else {
+                val settings = themePreferences.getHouseholdSettingsSnapshot()
+                val inv = recordDao.getAllForCollection(ReadyCollections.INVENTORY).filter { !it.isDeleted }.map(ReadyInventoryItem::fromRecord)
+                val allLists = recordDao.getAllForCollection(ReadyCollections.LISTS).filter { !it.isDeleted }.map(ReadyList::fromRecord)
+                val allListItems = recordDao.getAllForCollection(ReadyCollections.LIST_ITEMS).filter { !it.isDeleted }.map(ReadyListItem::fromRecord).groupBy { it.listId }
+                val listBundles = allLists.map { ReadyListWithItems(it, allListItems[it.id].orEmpty()) }
+                val allScenarios = recordDao.getAllForCollection(ReadyCollections.SCENARIOS).filter { !it.isDeleted }.map(ReadyScenario::fromRecord)
+                val allSteps = recordDao.getAllForCollection(ReadyCollections.SCENARIO_STEPS).filter { !it.isDeleted }.map(ReadyScenarioStep::fromRecord).groupBy { it.scenarioId }
+                val scBundles = allScenarios.map { ReadyScenarioWithSteps(it, allSteps[it.id].orEmpty()) }
+                val allTasks = recordDao.getAllForCollection(ReadyCollections.TASKS).filter { !it.isDeleted }.map(ReadyTask::fromRecord)
+                val allMeds = recordDao.getAllForCollection(ReadyCollections.MEDICATIONS).filter { !it.isDeleted }.map(ReadyMedication::fromRecord)
+                val allGenerators = recordDao.getAllForCollection(ReadyCollections.GENERATORS).filter { !it.isDeleted }.map(ReadyGenerator::fromRecord)
+                val allPowerLoads = recordDao.getAllForCollection(ReadyCollections.POWER_LOADS).filter { !it.isDeleted }.map(ReadyPowerLoad::fromRecord)
+                val allVehicles = recordDao.getAllForCollection(ReadyCollections.VEHICLES).filter { !it.isDeleted }.map(ReadyVehicle::fromRecord)
+                val allWaypoints = recordDao.getAllForCollection(ReadyCollections.WAYPOINTS).filter { !it.isDeleted }.map(ReadyWaypoint::fromRecord)
+
+                val systemPrompt = ReadyReadinessCalculator.buildLocalAiSystemPrompt(
+                    settings = settings,
+                    metrics = currentMetrics,
+                    inventory = inv,
+                    lists = listBundles,
+                    scenarios = scBundles,
+                    tasks = allTasks,
+                    medications = allMeds,
+                    generators = allGenerators,
+                    powerLoads = allPowerLoads,
+                    vehicles = allVehicles,
+                    waypoints = allWaypoints,
+                    pageContext = pageContext,
+                    customInstructions = aiCfg.customSystemPrompt
+                )
+
+                val allowedCollections = ReadyCollections.ALL_SYNCED.toSet()
+
+                val executor = object : LocalAiToolExecutor {
+                    override suspend fun executeTool(name: String, args: JSONObject): Pair<String, String> {
+                        return when (name) {
+                            "list_records" -> {
+                                val col = args.optString("collection", "").trim()
+                                if (col !in allowedCollections) {
+                                    throw IllegalArgumentException("Unknown collection '$col'")
+                                }
+                                val q = args.optString("query", "").trim().lowercase()
+                                val rows = recordDao.getAllForCollection(col)
+                                    .filter { !it.isDeleted }
+                                    .filter { q.isEmpty() || it.payloadJson.lowercase().contains(q) }
+                                    .take(40)
+                                val arr = JSONArray()
+                                rows.forEach { rec ->
+                                    val obj = runCatching { JSONObject(rec.payloadJson) }.getOrDefault(JSONObject())
+                                    obj.put("id", rec.recordId)
+                                    arr.put(obj)
+                                }
+                                "${rows.size} $col" to JSONObject().put("collection", col).put("count", rows.size).put("records", arr).toString()
+                            }
+
+                            "create_record" -> {
+                                val col = args.optString("collection", "").trim()
+                                if (col !in allowedCollections) throw IllegalArgumentException("Unknown collection '$col'")
+                                val fields = args.optJSONObject("fields") ?: JSONObject()
+                                val id = createRecordOfflineFirst(col, fields)
+                                localUndoLog.add(LocalUndoAction(col, id, null))
+                                val label = ReadySyncConflictHelper.extractTitle(col, fields)
+                                "$col: $label" to JSONObject().put("ok", true).put("collection", col).put("id", id).toString()
+                            }
+
+                            "update_record" -> {
+                                val col = args.optString("collection", "").trim()
+                                if (col !in allowedCollections) throw IllegalArgumentException("Unknown collection '$col'")
+                                val id = args.optLong("id", 0L)
+                                val prev = recordDao.getByKey(col, id)
+                                    ?: throw IllegalArgumentException("Record #$id not found in $col")
+                                val fields = args.optJSONObject("fields") ?: JSONObject()
+                                localUndoLog.add(LocalUndoAction(col, id, prev))
+                                patchRecordOfflineFirst(col, id, fields)
+                                val label = ReadySyncConflictHelper.extractTitle(col, runCatching { JSONObject(prev.payloadJson) }.getOrNull())
+                                "Updated $label" to JSONObject().put("ok", true).put("collection", col).put("id", id).toString()
+                            }
+
+                            "delete_record" -> {
+                                val col = args.optString("collection", "").trim()
+                                if (col !in allowedCollections) throw IllegalArgumentException("Unknown collection '$col'")
+                                val id = args.optLong("id", 0L)
+                                val prev = recordDao.getByKey(col, id)
+                                    ?: throw IllegalArgumentException("Record #$id not found in $col")
+                                localUndoLog.add(LocalUndoAction(col, id, prev))
+                                deleteRecordOfflineFirst(col, id)
+                                val label = ReadySyncConflictHelper.extractTitle(col, runCatching { JSONObject(prev.payloadJson) }.getOrNull())
+                                "Deleted $label" to JSONObject().put("ok", true).put("collection", col).put("id", id).toString()
+                            }
+
+                            "update_household_settings" -> {
+                                val cur = themePreferences.getHouseholdSettingsSnapshot()
+                                val updated = HouseholdSettings(
+                                    householdName = args.optString("household_name", cur.householdName).ifBlank { cur.householdName },
+                                    location = if (args.has("location")) args.optString("location", cur.location) else cur.location,
+                                    climate = args.optString("climate", cur.climate).ifBlank { cur.climate },
+                                    targetDays = if (args.has("target_days")) args.optInt("target_days", cur.targetDays).coerceIn(1, 365) else cur.targetDays,
+                                    waterPerPersonL = if (args.has("water_per_person_l")) args.optDouble("water_per_person_l", cur.waterPerPersonL).coerceIn(1.0, 20.0) else cur.waterPerPersonL,
+                                    kcalPerPerson = if (args.has("kcal_per_person")) args.optInt("kcal_per_person", cur.kcalPerPerson).coerceIn(800, 5000) else cur.kcalPerPerson,
+                                    cashTarget = if (args.has("cash_target")) args.optDouble("cash_target", cur.cashTarget).coerceAtLeast(0.0) else cur.cashTarget,
+                                    currency = args.optString("currency", cur.currency).ifBlank { cur.currency },
+                                    units = args.optString("units", cur.units).ifBlank { cur.units },
+                                    expiryWarnDays = if (args.has("expiry_warn_days")) args.optInt("expiry_warn_days", cur.expiryWarnDays).coerceIn(7, 365) else cur.expiryWarnDays
+                                )
+                                saveHouseholdSettingsOfflineFirst(updated)
+                                "Updated goals" to JSONObject().put("ok", true).put("target_days", updated.targetDays).toString()
+                            }
+
+                            "list_sync_conflicts" -> {
+                                val conflicts = conflictDao.getAll()
+                                val arr = JSONArray()
+                                conflicts.forEach { c ->
+                                    arr.put(
+                                        JSONObject().apply {
+                                            put("conflict_id", c.id)
+                                            put("collection", c.collection)
+                                            put("record_id", c.recordId)
+                                            put("title", c.recordTitle)
+                                            put("local_op", c.localOp)
+                                            put("diff_fields", JSONArray(c.diffFields()))
+                                            put("base", runCatching { JSONObject(c.baseJson) }.getOrNull() ?: JSONObject.NULL)
+                                            put("local", runCatching { JSONObject(c.localJson) }.getOrNull() ?: JSONObject.NULL)
+                                            put("hub", runCatching { JSONObject(c.hubJson) }.getOrNull() ?: JSONObject.NULL)
+                                        }
+                                    )
+                                }
+                                "${conflicts.size} conflicts" to JSONObject().put("count", conflicts.size).put("conflicts", arr).toString()
+                            }
+
+                            "resolve_sync_conflict" -> {
+                                val cid = args.optLong("conflict_id", 0L)
+                                val action = args.optString("action", "use_hub").lowercase()
+                                val res = when (action) {
+                                    "use_hub" -> resolveConflictUseHub(cid)
+                                    "use_local" -> resolveConflictUseLocal(cid)
+                                    "delete" -> resolveConflictWithMergedJson(cid, "", deleteRecord = true)
+                                    "merge" -> {
+                                        val c = conflictDao.getById(cid) ?: throw IllegalArgumentException("Conflict #$cid not found")
+                                        val mergedBase = runCatching { JSONObject(c.hubJson.ifBlank { c.localJson }) }.getOrDefault(JSONObject())
+                                        val patch = args.optJSONObject("merged_fields") ?: JSONObject()
+                                        patch.keys().forEachRemaining { k -> mergedBase.put(k, patch.get(k)) }
+                                        resolveConflictWithMergedJson(cid, mergedBase.toString(), deleteRecord = false)
+                                    }
+                                    else -> Result.failure(IllegalArgumentException("Unknown action '$action'"))
+                                }
+                                val msg = res.getOrThrow()
+                                msg to JSONObject().put("ok", true).put("message", msg).toString()
+                            }
+
+                            "add_supply" -> {
+                                val itemName = args.optString("name", "Supply").trim()
+                                val cat = args.optString("category", "Other").ifBlank { "Other" }
+                                val qty = args.optDouble("qty", 1.0).coerceAtLeast(0.0)
+                                val target = args.optDouble("target_qty", qty).coerceAtLeast(0.0)
+                                val unit = args.optString("unit", "pcs").ifBlank { "pcs" }
+                                val id = createRecordOfflineFirst(
+                                    ReadyCollections.INVENTORY,
+                                    JSONObject().apply {
+                                        put("name", itemName)
+                                        put("category", cat)
+                                        put("qty", qty)
+                                        put("target_qty", target)
+                                        put("unit", unit)
+                                        put("location", args.optString("location", ""))
+                                        put("priority", args.optString("priority", "normal"))
+                                    }
+                                )
+                                localUndoLog.add(LocalUndoAction(ReadyCollections.INVENTORY, id, null))
+                                "$itemName ($qty $unit)" to JSONObject().put("ok", true).put("id", id).toString()
+                            }
+
+                            "create_task" -> {
+                                val title = args.optString("title", "Preparedness task").trim()
+                                val id = createRecordOfflineFirst(
+                                    ReadyCollections.TASKS,
+                                    JSONObject().apply {
+                                        put("title", title)
+                                        put("category", args.optString("category", "General"))
+                                        val due = args.optString("due_date", "")
+                                        if (due.isNotBlank()) put("due_date", due)
+                                        put("done", false)
+                                        put("priority", args.optString("priority", "normal"))
+                                    }
+                                )
+                                localUndoLog.add(LocalUndoAction(ReadyCollections.TASKS, id, null))
+                                title to JSONObject().put("ok", true).put("id", id).toString()
+                            }
+
+                            "add_list_item" -> {
+                                val listId = args.optLong("list_id", 0L)
+                                val itemName = args.optString("name", "Item").trim()
+                                val id = createRecordOfflineFirst(
+                                    ReadyCollections.LIST_ITEMS,
+                                    JSONObject().apply {
+                                        put("list_id", listId)
+                                        put("name", itemName)
+                                        put("qty", 1)
+                                        put("unit", "pcs")
+                                        put("checked", false)
+                                        put("priority", args.optString("priority", "normal"))
+                                        put("notes", args.optString("notes", ""))
+                                    }
+                                )
+                                localUndoLog.add(LocalUndoAction(ReadyCollections.LIST_ITEMS, id, null))
+                                itemName to JSONObject().put("ok", true).put("id", id).toString()
+                            }
+
+                            "log_crisis_event" -> {
+                                val kind = args.optString("kind", "note")
+                                val text = args.optString("text", "").trim()
+                                val id = createRecordOfflineFirst(
+                                    ReadyCollections.CRISIS_LOG,
+                                    JSONObject().apply {
+                                        put("at", ReadyDateUtil.nowIsoUtc())
+                                        put("kind", kind)
+                                        put("text", text)
+                                    }
+                                )
+                                localUndoLog.add(LocalUndoAction(ReadyCollections.CRISIS_LOG, id, null))
+                                kind to JSONObject().put("ok", true).put("id", id).toString()
+                            }
+
+                            "apply_scenario_template" -> {
+                                val query = args.optString("template_id", "").trim().lowercase()
+                                val tpl = com.example.data.local.ReadyTemplates.SCENARIOS.firstOrNull {
+                                    it.id.equals(query, true) || it.title.lowercase().contains(query)
+                                } ?: throw IllegalArgumentException(
+                                    "Unknown scenario template '$query'. Available: " +
+                                        com.example.data.local.ReadyTemplates.SCENARIOS.joinToString { it.id }
+                                )
+                                val scId = applyScenarioTemplate(tpl)
+                                localUndoLog.add(LocalUndoAction(ReadyCollections.SCENARIOS, scId, null))
+                                tpl.title to JSONObject().put("ok", true).put("scenario_id", scId).put("title", tpl.title).put("steps", tpl.steps.size).toString()
+                            }
+
+                            "apply_kit_template" -> {
+                                val query = args.optString("template_id", "").trim().lowercase()
+                                val tpl = com.example.data.local.ReadyTemplates.KITS.firstOrNull {
+                                    it.id.equals(query, true) || it.name.lowercase().contains(query)
+                                } ?: throw IllegalArgumentException(
+                                    "Unknown kit template '$query'. Available: " +
+                                        com.example.data.local.ReadyTemplates.KITS.joinToString { it.id }
+                                )
+                                val listId = applyKitTemplate(tpl)
+                                localUndoLog.add(LocalUndoAction(ReadyCollections.LISTS, listId, null))
+                                tpl.name to JSONObject().put("ok", true).put("list_id", listId).put("name", tpl.name).put("items", tpl.items.size).toString()
+                            }
+
+                            else -> "Skipped" to JSONObject().put("error", "Unknown tool '$name'").toString()
+                        }
+                    }
+                }
+
+                aiService.streamLocalChat(
+                    aiConfig = aiCfg,
+                    systemPrompt = systemPrompt,
+                    history = priorHistory,
+                    userText = displayUserText,
+                    attachments = attachments,
+                    toolExecutor = executor,
+                    onUpdate = { txt, rsn, tools -> onStreamUpdate(sourceLabel, txt, rsn, tools) }
+                ).let { res ->
+                    if (localUndoLog.isNotEmpty()) {
+                        val localBatchId = "local_${UUID.randomUUID().toString().take(8)}"
+                        localUndoBatches[localBatchId] = localUndoLog.toList()
+                        res.copy(batchId = localBatchId)
+                    } else {
+                        res
+                    }
+                }
+            }
+
+            aiDao.insertMessage(
+                AiMessageEntity(
+                    chatId = chatId,
+                    role = "assistant",
+                    content = turnResult.text,
+                    reasoning = turnResult.reasoning,
+                    toolsJson = AiToolChip.encodeList(turnResult.tools),
+                    batchId = turnResult.batchId,
+                    createdAtMillis = System.currentTimeMillis()
+                )
+            )
+            aiDao.updateChatMeta(
+                chatId = chatId,
+                title = existingChat?.title?.ifBlank { displayUserText.take(48) } ?: displayUserText.take(48),
+                updatedAt = System.currentTimeMillis()
+            )
+            Result.success(chatId to turnResult)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // ---------------- Household Settings Sync & Backup / Import ----------------
+
+    suspend fun saveHouseholdSettingsOfflineFirst(settings: HouseholdSettings) = withContext(Dispatchers.IO) {
+        themePreferences.saveHouseholdSettings(settings)
+        val cfg = themePreferences.getServerConfigSnapshot()
+        if (cfg.isConfigured && _isNetworkOnline.value) {
+            repoScope.launch {
+                runCatching {
+                    val payload = JSONObject().apply {
+                        put("household_name", settings.householdName.trim().ifBlank { "My Household" })
+                        put("location", settings.location.trim())
+                        put("climate", settings.climate.trim().ifBlank { "temperate" })
+                        put("target_days", settings.targetDays.coerceIn(1, 365))
+                        put("water_per_person_l", settings.waterPerPersonL.coerceIn(1.0, 20.0))
+                        put("kcal_per_person", settings.kcalPerPerson.coerceIn(800, 5000))
+                        put("cash_target", settings.cashTarget.coerceAtLeast(0.0))
+                        put("currency", settings.currency.trim().uppercase().ifBlank { "USD" })
+                        put("units", if (settings.isImperial) "imperial" else "metric")
+                        put("expiry_warn_days", settings.expiryWarnDays.coerceIn(7, 365))
+                    }
+                    apiClient.updateSettings(cfg, { c -> themePreferences.saveSessionCookie(c) }, payload.toString())
+                }
+            }
+        }
+    }
+
+    /**
+     * Exports all offline Ready collections and household/customize preferences as a portable JSON backup.
+     * Deliberately excludes server passcodes, session cookies, and AI API keys.
+     */
+    suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
+        val settings = themePreferences.getHouseholdSettingsSnapshot()
+        val customize = themePreferences.getCustomizeSettingsSnapshot()
+        val dataObj = JSONObject()
+        ReadyCollections.ALL_SYNCED.forEach { col ->
+            val rows = recordDao.getAllForCollection(col).filter { !it.isDeleted }
+            val arr = JSONArray()
+            rows.forEach { rec ->
+                val obj = runCatching { JSONObject(rec.payloadJson) }.getOrNull() ?: return@forEach
+                obj.put("id", rec.recordId)
+                arr.put(obj)
+            }
+            dataObj.put(col, arr)
+        }
+        val settingsObj = JSONObject().apply {
+            put("household_name", settings.householdName)
+            put("location", settings.location)
+            put("climate", settings.climate)
+            put("target_days", settings.targetDays)
+            put("water_per_person_l", settings.waterPerPersonL)
+            put("kcal_per_person", settings.kcalPerPerson)
+            put("cash_target", settings.cashTarget)
+            put("currency", settings.currency)
+            put("units", settings.units)
+            put("expiry_warn_days", settings.expiryWarnDays)
+            put("theme_mode", customize.themeMode.name)
+            put("accent", customize.accent.name)
+            put("compact_mode", customize.compactMode)
+            put("show_assistant", customize.showAssistant)
+            put("hidden_modules", JSONArray(customize.hiddenModules.toList()))
+        }
+        JSONObject().apply {
+            put("app", "Ready")
+            put("exported_at", ReadyDateUtil.nowIsoUtc())
+            put("settings", settingsObj)
+            put("data", dataObj)
+        }.toString(2)
+    }
+
+    suspend fun importBackupJson(rawJson: String): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            val root = JSONObject(rawJson.trim())
+            val dataObj = root.optJSONObject("data") ?: root
+            val settingsObj = root.optJSONObject("settings")
+            val now = System.currentTimeMillis()
+            var importedCount = 0
+
+            if (settingsObj != null) {
+                val cur = themePreferences.getHouseholdSettingsSnapshot()
+                themePreferences.saveHouseholdSettings(
+                    HouseholdSettings(
+                        householdName = settingsObj.optString("household_name", cur.householdName).ifBlank { cur.householdName },
+                        location = settingsObj.optString("location", cur.location),
+                        climate = settingsObj.optString("climate", cur.climate).ifBlank { cur.climate },
+                        targetDays = settingsObj.optInt("target_days", cur.targetDays).coerceIn(1, 365),
+                        waterPerPersonL = settingsObj.optDouble("water_per_person_l", cur.waterPerPersonL).let { if (it.isNaN()) cur.waterPerPersonL else it }.coerceIn(1.0, 20.0),
+                        kcalPerPerson = settingsObj.optInt("kcal_per_person", cur.kcalPerPerson).coerceIn(800, 5000),
+                        cashTarget = settingsObj.optDouble("cash_target", cur.cashTarget).let { if (it.isNaN()) cur.cashTarget else it }.coerceAtLeast(0.0),
+                        currency = settingsObj.optString("currency", cur.currency).ifBlank { cur.currency },
+                        units = settingsObj.optString("units", cur.units).ifBlank { cur.units },
+                        expiryWarnDays = settingsObj.optInt("expiry_warn_days", cur.expiryWarnDays).coerceIn(7, 365)
+                    )
+                )
+            }
+
+            val allowed = ReadyCollections.ALL_SYNCED.toSet()
+            val keys = dataObj.keys()
+            while (keys.hasNext()) {
+                val col = keys.next()
+                if (col !in allowed) continue
+                val arr = dataObj.optJSONArray(col) ?: continue
+                val toUpsert = mutableListOf<ReadyRecordEntity>()
+                for (i in 0 until arr.length()) {
+                    val row = arr.optJSONObject(i) ?: continue
+                    val id = row.optLong("id", -(now + importedCount + 1))
+                    toUpsert.add(
+                        ReadyRecordEntity(
+                            collection = col,
+                            recordId = id,
+                            payloadJson = row.toString(),
+                            updatedAtMillis = now,
+                            isDirty = false,
+                            isDeleted = false
+                        )
+                    )
+                    importedCount++
+                }
+                if (toUpsert.isNotEmpty()) {
+                    recordDao.upsertAll(toUpsert)
+                }
+            }
+            Result.success(importedCount)
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException("Invalid Ready backup JSON: ${e.message}"))
+        }
+    }
+
+    suspend fun restoreStarterData() = withContext(Dispatchers.IO) {
+        recordDao.upsertAll(ReadySeedData.starterRecords())
+    }
+
+    suspend fun clearAllLocalRecords() = withContext(Dispatchers.IO) {
+        recordDao.deleteAll()
+        mutationDao.clearAll()
+        conflictDao.clearAll()
+        snapshotDao.clearAll()
+    }
+}

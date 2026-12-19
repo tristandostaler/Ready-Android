@@ -1,0 +1,1909 @@
+package com.example.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import android.content.Context
+import com.example.data.local.AiConfig
+import com.example.data.local.AiMode
+import com.example.data.local.CustomizeSettings
+import com.example.data.local.HouseholdSettings
+import com.example.data.local.KitTemplate
+import com.example.data.local.LocalAiPreset
+import com.example.data.local.ReadyModule
+import com.example.data.local.ReminderSettings
+import com.example.data.local.ScenarioTemplate
+import com.example.data.local.ServerConfig
+import com.example.data.local.ThemePreferences
+import com.example.data.local.VaultLockSettings
+import com.example.notifications.ReadyReminderScheduler
+import com.example.data.model.AiChatEntity
+import com.example.data.model.AiConflictMergeProposal
+import com.example.data.model.AiImageAttachment
+import com.example.data.model.AiMessageEntity
+import com.example.data.model.DocumentAttachmentEntity
+import com.example.data.model.HubAiStatus
+import com.example.data.model.LiveAssistantTurn
+import com.example.data.model.LocalAiTestResult
+import com.example.data.model.PendingMutationEntity
+import com.example.data.model.ReadinessSummary
+import com.example.data.model.SyncConflictEntity
+import com.example.data.model.ReadyCashStash
+import com.example.data.model.ReadyCollections
+import com.example.data.model.ReadyContact
+import com.example.data.model.ReadyCrisisLogEntry
+import com.example.data.model.ReadyDashboardMetrics
+import com.example.data.model.ReadyDateUtil
+import com.example.data.model.ReadyDocument
+import com.example.data.model.ReadyGenerator
+import com.example.data.model.ReadyInventoryItem
+import com.example.data.model.ReadyListItem
+import com.example.data.model.ReadyListWithItems
+import com.example.data.model.ReadyMedication
+import com.example.data.model.ReadyMeetingPoint
+import com.example.data.model.ReadyMember
+import com.example.data.model.ReadyPowerDevice
+import com.example.data.model.ReadyPowerLoad
+import com.example.data.model.ReadyPowerStation
+import com.example.data.model.ReadyRadioChannel
+import com.example.data.model.ReadyReferenceCard
+import com.example.data.model.ReadyScenario
+import com.example.data.model.ReadyScenarioStep
+import com.example.data.model.ReadyScenarioWithSteps
+import com.example.data.model.ReadySkill
+import com.example.data.model.ReadyTask
+import com.example.data.model.ReadyVehicle
+import com.example.data.model.ReadyWaypoint
+import com.example.data.model.RecordHistoryEntity
+import com.example.data.model.ServerDashboardCache
+import com.example.data.model.SurvivalGuideEntity
+import com.example.data.remote.ConnectionTestResult
+import com.example.data.remote.HaAddonInfo
+import com.example.data.remote.HaTokenResult
+import com.example.data.repository.FieldsteadRepository
+import com.example.data.repository.ReadyReadinessCalculator
+import com.example.data.repository.SyncStatusSnapshot
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+enum class InventoryQuickFilter(val label: String) {
+    ALL("All"),
+    ALERTS("Alerts"),
+    LOW_STOCK("Low Stock"),
+    EXPIRING("Expiring")
+}
+
+class FieldsteadViewModel(
+    private val repository: FieldsteadRepository,
+    private val themePreferences: ThemePreferences
+) : ViewModel() {
+
+    init {
+        viewModelScope.launch {
+            repository.ensureSeeded()
+            refreshHubAiStatus()
+        }
+    }
+
+    val isDarkMode: StateFlow<Boolean> = themePreferences.isDarkMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val isLargeReaderText: StateFlow<Boolean> = themePreferences.isLargeReaderText
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val serverConfig: StateFlow<ServerConfig> = repository.serverConfig
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ServerConfig())
+
+    val aiConfig: StateFlow<AiConfig> = repository.aiConfig
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AiConfig())
+
+    val householdSettings: StateFlow<HouseholdSettings> = repository.householdSettings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HouseholdSettings())
+
+    val customizeSettings: StateFlow<CustomizeSettings> = repository.customizeSettings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CustomizeSettings())
+
+    val reminderSettings: StateFlow<ReminderSettings> = themePreferences.reminderSettings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ReminderSettings())
+
+    val vaultLockSettings: StateFlow<VaultLockSettings> = themePreferences.vaultLockSettings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultLockSettings())
+
+    val syncStatus: StateFlow<SyncStatusSnapshot> = repository.syncStatus
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SyncStatusSnapshot())
+
+    val pendingMutations: StateFlow<List<PendingMutationEntity>> = repository.pendingMutations
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val syncConflicts: StateFlow<List<SyncConflictEntity>> = repository.syncConflicts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val cachedServerDashboard: StateFlow<ServerDashboardCache?> = repository.cachedServerDashboard
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val inventoryCategories: StateFlow<List<String>> = repository.inventoryCategories
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            ReadyCollections.DEFAULT_INVENTORY_CATEGORIES
+        )
+
+    val guides: StateFlow<List<SurvivalGuideEntity>> = repository.allGuides
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val inventoryItems: StateFlow<List<ReadyInventoryItem>> = repository.inventoryItems
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val listsWithItems: StateFlow<List<ReadyListWithItems>> = repository.listsWithItems
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val scenariosWithSteps: StateFlow<List<ReadyScenarioWithSteps>> = repository.scenariosWithSteps
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val crisisLog: StateFlow<List<ReadyCrisisLogEntry>> = repository.crisisLog
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val tasks: StateFlow<List<ReadyTask>> = repository.tasks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val referenceCards: StateFlow<List<ReadyReferenceCard>> = repository.referenceCards
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val contacts: StateFlow<List<ReadyContact>> = repository.contacts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val meetingPoints: StateFlow<List<ReadyMeetingPoint>> = repository.meetingPoints
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val radioChannels: StateFlow<List<ReadyRadioChannel>> = repository.radioChannels
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val members: StateFlow<List<ReadyMember>> = repository.members
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val medications: StateFlow<List<ReadyMedication>> = repository.medications
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val documents: StateFlow<List<ReadyDocument>> = repository.documents
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val cashStashes: StateFlow<List<ReadyCashStash>> = repository.cashStashes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val skills: StateFlow<List<ReadySkill>> = repository.skills
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val powerDevices: StateFlow<List<ReadyPowerDevice>> = repository.powerDevices
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val powerStations: StateFlow<List<ReadyPowerStation>> = repository.powerStations
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val generators: StateFlow<List<ReadyGenerator>> = repository.generators
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val powerLoads: StateFlow<List<ReadyPowerLoad>> = repository.powerLoads
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val vehicles: StateFlow<List<ReadyVehicle>> = repository.vehicles
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val waypoints: StateFlow<List<ReadyWaypoint>> = repository.waypoints
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recordHistory: StateFlow<List<RecordHistoryEntity>> = repository.recordHistory
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val documentAttachments: StateFlow<List<DocumentAttachmentEntity>> = repository.documentAttachments
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val readinessSummary: StateFlow<ReadinessSummary> = repository.readinessSummary
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = ReadinessSummary(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        )
+
+    private data class CoreGroupA(
+        val settings: HouseholdSettings,
+        val customize: CustomizeSettings,
+        val serverDash: ServerDashboardCache?,
+        val inventory: List<ReadyInventoryItem>,
+        val lists: List<ReadyListWithItems>,
+        val scenarios: List<ReadyScenarioWithSteps>
+    )
+
+    private data class CoreGroupB(
+        val tasks: List<ReadyTask>,
+        val contacts: List<ReadyContact>,
+        val meetingPoints: List<ReadyMeetingPoint>,
+        val radioChannels: List<ReadyRadioChannel>,
+        val members: List<ReadyMember>
+    )
+
+    private data class CoreGroupC(
+        val medications: List<ReadyMedication>,
+        val documents: List<ReadyDocument>,
+        val cashStashes: List<ReadyCashStash>,
+        val skills: List<ReadySkill>,
+        val powerDevices: List<ReadyPowerDevice>,
+        val powerStations: List<ReadyPowerStation>,
+        val generators: List<ReadyGenerator>,
+        val vehicles: List<ReadyVehicle>
+    )
+
+    val readyMetrics: StateFlow<ReadyDashboardMetrics> = combine(
+        combine(
+            combine(householdSettings, customizeSettings) { h, cu -> h to cu },
+            cachedServerDashboard,
+            inventoryItems,
+            listsWithItems,
+            scenariosWithSteps
+        ) { (h, cu), dash, inv, lst, sc ->
+            CoreGroupA(h, cu, dash, inv, lst, sc)
+        },
+        combine(tasks, contacts, meetingPoints, radioChannels, members, ::CoreGroupB),
+        combine(
+            medications,
+            documents,
+            cashStashes,
+            skills,
+            combine(powerDevices, powerStations, generators, vehicles) { d, s, g, v ->
+                listOf(d, s, g, v)
+            }
+        ) { meds, docs, cash, sk, powerAndVehicles ->
+            @Suppress("UNCHECKED_CAST")
+            CoreGroupC(
+                medications = meds,
+                documents = docs,
+                cashStashes = cash,
+                skills = sk,
+                powerDevices = powerAndVehicles[0] as List<ReadyPowerDevice>,
+                powerStations = powerAndVehicles[1] as List<ReadyPowerStation>,
+                generators = powerAndVehicles[2] as List<ReadyGenerator>,
+                vehicles = powerAndVehicles[3] as List<ReadyVehicle>
+            )
+        }
+    ) { a, b, c ->
+        ReadyReadinessCalculator.compute(
+            settings = a.settings,
+            customize = a.customize,
+            serverDash = a.serverDash,
+            inventory = a.inventory,
+            lists = a.lists,
+            scenarios = a.scenarios,
+            tasks = b.tasks,
+            contacts = b.contacts,
+            meetingPoints = b.meetingPoints,
+            radioChannels = b.radioChannels,
+            members = b.members,
+            medications = c.medications,
+            documents = c.documents,
+            cashStashes = c.cashStashes,
+            skills = c.skills,
+            powerDevices = c.powerDevices,
+            powerStations = c.powerStations,
+            generators = c.generators,
+            vehicles = c.vehicles
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = ReadyDashboardMetrics(
+            overallScore = 0.0, targetDays = 14, peopleCount = 1, petsCount = 0,
+            waterHaveL = 0.0, waterNeedL = 53.2, waterDaysCovered = 0.0,
+            foodHaveKcal = 0.0, foodPerDayKcal = 2000.0, foodDaysCovered = 0.0,
+            powerReadyCount = 0, powerTotalCount = 0, cashHave = 0.0, cashTarget = 1000.0,
+            currency = "USD", areas = emptyList(), alerts = emptyList()
+        )
+    )
+
+    private val _inventoryQuickFilter = MutableStateFlow(InventoryQuickFilter.ALL)
+    val inventoryQuickFilter: StateFlow<InventoryQuickFilter> = _inventoryQuickFilter.asStateFlow()
+
+    private val _inventoryCategoryPreselect = MutableStateFlow<String?>(null)
+    val inventoryCategoryPreselect: StateFlow<String?> = _inventoryCategoryPreselect.asStateFlow()
+
+    private val _syncToast = MutableStateFlow<String?>(null)
+    val syncToast: StateFlow<String?> = _syncToast.asStateFlow()
+
+    // ---------------- AI Assistant State ----------------
+
+    val aiChats: StateFlow<List<AiChatEntity>> = repository.aiChats
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _activeAiChatId = MutableStateFlow<Long?>(null)
+    val activeAiChatId: StateFlow<Long?> = _activeAiChatId.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeAiMessages: StateFlow<List<AiMessageEntity>> = _activeAiChatId
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else repository.observeAiMessages(id) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _liveTurnsByChat = MutableStateFlow<Map<Long, LiveAssistantTurn>>(emptyMap())
+    val liveTurnsByChat: StateFlow<Map<Long, LiveAssistantTurn>> = _liveTurnsByChat.asStateFlow()
+
+    val liveAssistantTurn: StateFlow<LiveAssistantTurn?> = combine(_activeAiChatId, _liveTurnsByChat) { id, map ->
+        id?.let { map[it] }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _hubAiStatus = MutableStateFlow(HubAiStatus())
+    val hubAiStatus: StateFlow<HubAiStatus> = _hubAiStatus.asStateFlow()
+
+    private val aiStreamJobs = mutableMapOf<Long, Job>()
+
+    fun setInventoryCategoryPreselect(cat: String?) {
+        _inventoryCategoryPreselect.value = cat
+    }
+
+    fun clearSyncToast() {
+        _syncToast.value = null
+    }
+
+    fun setInventoryQuickFilter(filter: InventoryQuickFilter) {
+        _inventoryQuickFilter.value = filter
+    }
+
+    fun toggleDarkMode() {
+        viewModelScope.launch { themePreferences.setDarkMode(!isDarkMode.value) }
+    }
+
+    fun toggleLargeReaderText() {
+        viewModelScope.launch { themePreferences.setLargeReaderText(!isLargeReaderText.value) }
+    }
+
+    // ---------------- Guides ----------------
+
+    fun guideFlow(guideId: String): Flow<SurvivalGuideEntity?> = repository.getGuideById(guideId)
+
+    fun toggleGuideBookmark(guide: SurvivalGuideEntity) {
+        viewModelScope.launch { repository.toggleGuideBookmark(guide.id, guide.isBookmarked) }
+    }
+
+    fun toggleGuideReviewed(guide: SurvivalGuideEntity) {
+        viewModelScope.launch { repository.toggleGuideReviewed(guide.id, guide.isReviewed) }
+    }
+
+    // ---------------- Reference Cards ----------------
+
+    fun createReferenceCard(title: String, icon: String, body: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.REFERENCE_CARDS,
+                JSONObject().apply {
+                    put("title", title.trim())
+                    put("icon", icon.ifBlank { "📘" })
+                    put("body", body.trim())
+                }
+            )
+        }
+    }
+
+    fun updateReferenceCard(id: Long, title: String, icon: String, body: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.REFERENCE_CARDS,
+                id,
+                JSONObject().apply {
+                    put("title", title.trim())
+                    put("icon", icon.ifBlank { "📘" })
+                    put("body", body.trim())
+                }
+            )
+        }
+    }
+
+    fun deleteReferenceCard(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.REFERENCE_CARDS, id) }
+    }
+
+    // ---------------- Supplies Inventory ----------------
+
+    fun adjustInventoryQuantity(item: ReadyInventoryItem, delta: Double) {
+        viewModelScope.launch {
+            val next = (item.qty + delta).coerceAtLeast(0.0)
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.INVENTORY,
+                item.id,
+                JSONObject().put("qty", next)
+            )
+        }
+    }
+
+    fun saveInventoryItem(item: ReadyInventoryItem) {
+        viewModelScope.launch {
+            val obj = item.toJsonObject()
+            if (item.id == 0L) {
+                repository.createRecordOfflineFirst(ReadyCollections.INVENTORY, obj)
+            } else {
+                repository.patchRecordOfflineFirst(ReadyCollections.INVENTORY, item.id, obj)
+            }
+        }
+    }
+
+    fun deleteInventoryItem(itemId: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.INVENTORY, itemId) }
+    }
+
+    // ---------------- Lists & Kits ----------------
+
+    fun listFlow(listId: Long): Flow<ReadyListWithItems?> = repository.observeListWithItems(listId)
+
+    fun createList(
+        name: String,
+        kind: String,
+        description: String,
+        location: String,
+        onCreated: (Long) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val icon = when (kind) {
+                "kit" -> "🎒"
+                "packing" -> "🧳"
+                "shopping" -> "🛒"
+                else -> "📋"
+            }
+            val id = repository.createRecordOfflineFirst(
+                ReadyCollections.LISTS,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("kind", kind)
+                    put("icon", icon)
+                    put("description", description.trim())
+                    put("location", location.trim())
+                }
+            )
+            onCreated(id)
+        }
+    }
+
+    fun updateList(id: Long, name: String, kind: String, description: String, location: String, owner: String = "") {
+        viewModelScope.launch {
+            val icon = when (kind) {
+                "kit" -> "🎒"
+                "packing" -> "🧳"
+                "shopping" -> "🛒"
+                else -> "📋"
+            }
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.LISTS,
+                id,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("kind", kind)
+                    put("icon", icon)
+                    put("description", description.trim())
+                    put("location", location.trim())
+                    put("owner", owner.trim())
+                }
+            )
+        }
+    }
+
+    fun deleteList(listId: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.LISTS, listId) }
+    }
+
+    fun addListItem(listId: Long, name: String, notes: String, priority: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.LIST_ITEMS,
+                JSONObject().apply {
+                    put("list_id", listId)
+                    put("name", name.trim())
+                    put("qty", 1)
+                    put("unit", "pcs")
+                    put("checked", false)
+                    put("priority", priority)
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun updateListItem(id: Long, name: String, qty: Double, unit: String, notes: String, priority: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.LIST_ITEMS,
+                id,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("qty", qty.coerceAtLeast(0.0))
+                    put("unit", unit.trim())
+                    put("notes", notes.trim())
+                    put("priority", priority)
+                }
+            )
+        }
+    }
+
+    fun toggleListItem(item: ReadyListItem) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.LIST_ITEMS,
+                item.id,
+                JSONObject().put("checked", !item.checked)
+            )
+        }
+    }
+
+    fun deleteListItem(itemId: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.LIST_ITEMS, itemId) }
+    }
+
+    fun resetListChecks(listId: Long) {
+        viewModelScope.launch { repository.resetListChecksOfflineFirst(listId) }
+    }
+
+    // ---------------- Scenarios & Crisis Log ----------------
+
+    fun scenarioFlow(scenarioId: Long): Flow<ReadyScenarioWithSteps?> =
+        repository.observeScenarioWithSteps(scenarioId)
+
+    fun createScenario(
+        name: String,
+        category: String,
+        strategy: String,
+        durationDays: Int,
+        description: String,
+        triggers: String,
+        onCreated: (Long) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val id = repository.createRecordOfflineFirst(
+                ReadyCollections.SCENARIOS,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("icon", "⚠️")
+                    put("category", category)
+                    put("strategy", strategy)
+                    put("duration_days", durationDays.coerceAtLeast(1))
+                    put("likelihood", 3)
+                    put("impact", 3)
+                    put("description", description.trim())
+                    put("triggers", triggers.trim())
+                    put("active", false)
+                }
+            )
+            onCreated(id)
+        }
+    }
+
+    fun toggleScenarioActive(scenario: ReadyScenario) {
+        viewModelScope.launch {
+            val next = !scenario.active
+            val patch = JSONObject().apply {
+                put("active", next)
+                if (next) put("activated_at", ReadyDateUtil.nowIsoUtc())
+            }
+            repository.patchRecordOfflineFirst(ReadyCollections.SCENARIOS, scenario.id, patch)
+        }
+    }
+
+    fun updateScenario(
+        id: Long,
+        name: String,
+        icon: String,
+        category: String,
+        strategy: String,
+        durationDays: Int,
+        likelihood: Int,
+        impact: Int,
+        description: String,
+        triggers: String,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.SCENARIOS,
+                id,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("icon", icon.ifBlank { "⚠️" })
+                    put("category", category)
+                    put("strategy", strategy)
+                    put("duration_days", durationDays.coerceAtLeast(1))
+                    put("likelihood", likelihood.coerceIn(1, 5))
+                    put("impact", impact.coerceIn(1, 5))
+                    put("description", description.trim())
+                    put("triggers", triggers.trim())
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun deleteScenario(scenarioId: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.SCENARIOS, scenarioId) }
+    }
+
+    fun addScenarioStep(scenarioId: Long, phase: String, text: String, priority: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.SCENARIO_STEPS,
+                JSONObject().apply {
+                    put("scenario_id", scenarioId)
+                    put("phase", phase)
+                    put("text", text.trim())
+                    put("priority", priority)
+                    put("done", false)
+                }
+            )
+        }
+    }
+
+    fun updateScenarioStep(id: Long, phase: String, text: String, priority: String, assignee: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.SCENARIO_STEPS,
+                id,
+                JSONObject().apply {
+                    put("phase", phase)
+                    put("text", text.trim())
+                    put("priority", priority)
+                    put("assignee", assignee.trim())
+                }
+            )
+        }
+    }
+
+    fun toggleScenarioStep(step: ReadyScenarioStep) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.SCENARIO_STEPS,
+                step.id,
+                JSONObject().put("done", !step.done)
+            )
+        }
+    }
+
+    fun deleteScenarioStep(stepId: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.SCENARIO_STEPS, stepId) }
+    }
+
+    fun addCrisisLogEntry(kind: String, text: String, who: String, place: String, channel: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.CRISIS_LOG,
+                JSONObject().apply {
+                    put("at", ReadyDateUtil.nowIsoUtc())
+                    put("kind", kind)
+                    put("text", text.trim())
+                    if (who.isNotBlank()) put("who", who.trim())
+                    if (place.isNotBlank()) put("place", place.trim())
+                    if (channel.isNotBlank()) put("channel", channel.trim())
+                }
+            )
+        }
+    }
+
+    fun updateCrisisLogEntry(id: Long, kind: String, text: String, who: String, place: String, channel: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.CRISIS_LOG,
+                id,
+                JSONObject().apply {
+                    put("kind", kind)
+                    put("text", text.trim())
+                    put("who", who.trim())
+                    put("place", place.trim())
+                    put("channel", channel.trim())
+                }
+            )
+        }
+    }
+
+    fun deleteCrisisLogEntry(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.CRISIS_LOG, id) }
+    }
+
+    // ---------------- Tasks & Maintenance ----------------
+
+    fun toggleTask(task: ReadyTask) {
+        viewModelScope.launch {
+            val nextDone = !task.done
+            val patch = JSONObject().apply {
+                put("done", nextDone)
+                if (nextDone) put("last_done", ReadyDateUtil.todayIso())
+            }
+            repository.patchRecordOfflineFirst(ReadyCollections.TASKS, task.id, patch)
+        }
+    }
+
+    fun createTask(title: String, category: String, dueDate: String?, intervalDays: Int?, priority: String, notes: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.TASKS,
+                JSONObject().apply {
+                    put("title", title.trim())
+                    put("category", category.ifBlank { "General" })
+                    if (!dueDate.isNullOrBlank()) put("due_date", dueDate.trim())
+                    if (intervalDays != null && intervalDays > 0) put("interval_days", intervalDays)
+                    put("done", false)
+                    put("priority", priority)
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun updateTask(id: Long, title: String, category: String, dueDate: String?, intervalDays: Int?, priority: String, notes: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.TASKS,
+                id,
+                JSONObject().apply {
+                    put("title", title.trim())
+                    put("category", category.ifBlank { "General" })
+                    if (!dueDate.isNullOrBlank()) put("due_date", dueDate.trim()) else put("due_date", JSONObject.NULL)
+                    if (intervalDays != null && intervalDays > 0) put("interval_days", intervalDays) else put("interval_days", JSONObject.NULL)
+                    put("priority", priority)
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun deleteTask(taskId: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.TASKS, taskId) }
+    }
+
+    // ---------------- Comms, Meeting Points, Radio ----------------
+
+    fun createContact(name: String, role: String, phone: String, radio: String, isIce: Boolean, notes: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.CONTACTS,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("role", role)
+                    put("phone", phone.trim())
+                    put("radio", radio.trim())
+                    put("is_ice", isIce)
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun updateContact(
+        id: Long,
+        name: String,
+        role: String,
+        relation: String,
+        phone: String,
+        altPhone: String,
+        email: String,
+        address: String,
+        radio: String,
+        isIce: Boolean,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.CONTACTS,
+                id,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("role", role.ifBlank { "family" })
+                    put("relation", relation.trim())
+                    put("phone", phone.trim())
+                    put("alt_phone", altPhone.trim())
+                    put("email", email.trim())
+                    put("address", address.trim())
+                    put("radio", radio.trim())
+                    put("is_ice", isIce)
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun deleteContact(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.CONTACTS, id) }
+    }
+
+    fun createMeetingPoint(name: String, kind: String, address: String, route: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.MEETING_POINTS,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("kind", kind)
+                    put("address", address.trim())
+                    put("route", route.trim())
+                }
+            )
+        }
+    }
+
+    fun updateMeetingPoint(id: Long, name: String, kind: String, address: String, route: String, distanceKm: Double?, notes: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.MEETING_POINTS,
+                id,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("kind", kind.ifBlank { "neighborhood" })
+                    put("address", address.trim())
+                    put("route", route.trim())
+                    if (distanceKm != null) put("distance_km", distanceKm) else put("distance_km", JSONObject.NULL)
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun deleteMeetingPoint(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.MEETING_POINTS, id) }
+    }
+
+    fun createRadioChannel(name: String, mhz: Double, service: String, purpose: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.RADIO_CHANNELS,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("mhz", mhz)
+                    put("service", service)
+                    put("mode", "FM")
+                    put("purpose", purpose.trim())
+                }
+            )
+        }
+    }
+
+    fun updateRadioChannel(
+        id: Long,
+        name: String,
+        mhz: Double,
+        service: String,
+        mode: String,
+        duplex: String,
+        tone: Double?,
+        purpose: String,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.RADIO_CHANNELS,
+                id,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("mhz", mhz)
+                    put("service", service.ifBlank { "GMRS" })
+                    put("mode", mode.ifBlank { "FM" })
+                    put("duplex", duplex.trim())
+                    if (tone != null) put("tone", tone) else put("tone", JSONObject.NULL)
+                    put("purpose", purpose.trim())
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun deleteRadioChannel(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.RADIO_CHANNELS, id) }
+    }
+
+    // ---------------- Household & Meds ----------------
+
+    fun createMember(name: String, kind: String, bloodType: String, allergies: String, medical: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.MEMBERS,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("kind", kind)
+                    put("blood_type", bloodType.trim())
+                    put("allergies", allergies.trim())
+                    put("medical", medical.trim())
+                }
+            )
+        }
+    }
+
+    fun updateMember(id: Long, name: String, kind: String, bloodType: String, allergies: String, medical: String, notes: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.MEMBERS,
+                id,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("kind", kind)
+                    put("blood_type", bloodType.trim())
+                    put("allergies", allergies.trim())
+                    put("medical", medical.trim())
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun deleteMember(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.MEMBERS, id) }
+    }
+
+    fun createMedication(memberId: Long, name: String, dose: String, qty: Double, unit: String, perDay: Double) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.MEDICATIONS,
+                JSONObject().apply {
+                    put("member_id", memberId)
+                    put("name", name.trim())
+                    put("dose", dose.trim())
+                    put("qty", qty)
+                    put("unit", unit.ifBlank { "tablets" })
+                    put("per_day", perDay)
+                    put("counted_on", ReadyDateUtil.todayIso())
+                }
+            )
+        }
+    }
+
+    fun updateMedication(
+        id: Long,
+        memberId: Long,
+        name: String,
+        dose: String,
+        qty: Double,
+        unit: String,
+        perDay: Double,
+        expiryDate: String?,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.MEDICATIONS,
+                id,
+                JSONObject().apply {
+                    put("member_id", memberId)
+                    put("name", name.trim())
+                    put("dose", dose.trim())
+                    put("qty", qty.coerceAtLeast(0.0))
+                    put("unit", unit.ifBlank { "tablets" })
+                    put("per_day", perDay.coerceAtLeast(0.0))
+                    put("counted_on", ReadyDateUtil.todayIso())
+                    if (!expiryDate.isNullOrBlank()) put("expiry_date", expiryDate.trim()) else put("expiry_date", JSONObject.NULL)
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun updateMedicationQty(med: ReadyMedication, newQty: Double) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.MEDICATIONS,
+                med.id,
+                JSONObject().apply {
+                    put("qty", newQty.coerceAtLeast(0.0))
+                    put("counted_on", ReadyDateUtil.todayIso())
+                }
+            )
+        }
+    }
+
+    fun deleteMedication(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.MEDICATIONS, id) }
+    }
+
+    // ---------------- Documents & Cash ----------------
+
+    fun toggleDocumentField(doc: ReadyDocument, field: String, currentValue: Boolean) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.DOCUMENTS,
+                doc.id,
+                JSONObject().put(field, !currentValue)
+            )
+        }
+    }
+
+    fun createDocument(name: String, category: String, priority: String, location: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.DOCUMENTS,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("category", category)
+                    put("priority", priority)
+                    put("location", location.trim())
+                }
+            )
+        }
+    }
+
+    fun updateDocument(id: Long, name: String, category: String, priority: String, location: String, notes: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.DOCUMENTS,
+                id,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("category", category.ifBlank { "Identity" })
+                    put("priority", priority.ifBlank { "normal" })
+                    put("location", location.trim())
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun deleteDocument(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.DOCUMENTS, id) }
+    }
+
+    fun createCashStash(location: String, amount: Double, currency: String, denominations: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.CASH_STASHES,
+                JSONObject().apply {
+                    put("location", location.trim())
+                    put("amount", amount)
+                    put("currency", currency.ifBlank { "USD" })
+                    put("denominations", denominations.trim())
+                }
+            )
+        }
+    }
+
+    fun updateCashStash(id: Long, location: String, amount: Double, currency: String, denominations: String, notes: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.CASH_STASHES,
+                id,
+                JSONObject().apply {
+                    put("location", location.trim())
+                    put("amount", amount.coerceAtLeast(0.0))
+                    put("currency", currency.ifBlank { "USD" }.uppercase())
+                    put("denominations", denominations.trim())
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun deleteCashStash(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.CASH_STASHES, id) }
+    }
+
+    // ---------------- Sync & Server Connection ----------------
+
+    fun syncNow() {
+        viewModelScope.launch {
+            val res = repository.syncNow()
+            _syncToast.value = res.fold(
+                onSuccess = { it },
+                onFailure = { it.message ?: "Sync failed" }
+            )
+        }
+    }
+
+    fun testAndSaveServer(
+        serverUrl: String,
+        passcode: String,
+        customHeaderName: String,
+        customHeaderValue: String,
+        autoSyncOnReconnect: Boolean,
+        onResult: (ConnectionTestResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = repository.testAndSaveConnection(
+                serverUrl = serverUrl,
+                passcode = passcode,
+                customHeaderName = customHeaderName,
+                customHeaderValue = customHeaderValue,
+                autoSyncOnReconnect = autoSyncOnReconnect
+            )
+            if (res.ok) {
+                refreshHubAiStatus()
+            }
+            onResult(res)
+        }
+    }
+
+    fun saveServerOffline(
+        serverUrl: String,
+        passcode: String,
+        customHeaderName: String,
+        customHeaderValue: String,
+        autoSyncOnReconnect: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.saveConnectionWithoutTesting(
+                serverUrl = serverUrl,
+                passcode = passcode,
+                customHeaderName = customHeaderName,
+                customHeaderValue = customHeaderValue,
+                autoSyncOnReconnect = autoSyncOnReconnect
+            )
+            _syncToast.value = "Server settings saved (will sync when reachable)"
+        }
+    }
+
+    fun exchangeHaAuthCode(
+        haUrl: String,
+        code: String,
+        onResult: (Result<HaTokenResult>) -> Unit
+    ) {
+        viewModelScope.launch {
+            onResult(repository.exchangeHaAuthCode(haUrl, code))
+        }
+    }
+
+    fun discoverHaAddons(
+        haUrl: String,
+        accessToken: String,
+        onResult: (Result<List<HaAddonInfo>>) -> Unit
+    ) {
+        viewModelScope.launch {
+            onResult(repository.discoverHaAddons(haUrl, accessToken))
+        }
+    }
+
+    fun testAndSaveHomeAssistantServer(
+        haUrl: String,
+        accessToken: String,
+        refreshToken: String,
+        tokenExpiresAtMillis: Long,
+        addonSlug: String,
+        addonName: String,
+        ingressPath: String,
+        passcode: String,
+        autoSyncOnReconnect: Boolean,
+        onResult: (ConnectionTestResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = repository.testAndSaveHomeAssistantConnection(
+                haUrl = haUrl,
+                accessToken = accessToken,
+                refreshToken = refreshToken,
+                tokenExpiresAtMillis = tokenExpiresAtMillis,
+                addonSlug = addonSlug,
+                addonName = addonName,
+                ingressPath = ingressPath,
+                passcode = passcode,
+                autoSyncOnReconnect = autoSyncOnReconnect
+            )
+            if (res.ok) {
+                refreshHubAiStatus()
+            }
+            onResult(res)
+        }
+    }
+
+    fun disconnectServer() {
+        viewModelScope.launch {
+            repository.disconnectServer()
+            _hubAiStatus.value = HubAiStatus(hasChecked = true)
+            _syncToast.value = "Disconnected — running in offline local mode"
+        }
+    }
+
+    fun discardPendingMutation(mutation: PendingMutationEntity) {
+        viewModelScope.launch {
+            repository.discardPendingMutation(mutation)
+        }
+    }
+
+    // ---------------- Git-Like Sync Conflict Resolution ----------------
+
+    fun resolveConflictUseHub(conflictId: Long) {
+        viewModelScope.launch {
+            val res = repository.resolveConflictUseHub(conflictId)
+            _syncToast.value = res.fold(
+                onSuccess = { it },
+                onFailure = { it.message ?: "Failed to apply Hub version" }
+            )
+        }
+    }
+
+    fun resolveConflictUseLocal(conflictId: Long) {
+        viewModelScope.launch {
+            val res = repository.resolveConflictUseLocal(conflictId)
+            _syncToast.value = res.fold(
+                onSuccess = { it },
+                onFailure = { it.message ?: "Failed to keep Local version" }
+            )
+        }
+    }
+
+    fun resolveConflictManualMerge(conflictId: Long, mergedJson: String, deleteRecord: Boolean = false) {
+        viewModelScope.launch {
+            val res = repository.resolveConflictWithMergedJson(conflictId, mergedJson, deleteRecord)
+            _syncToast.value = res.fold(
+                onSuccess = { it },
+                onFailure = { it.message ?: "Failed to apply merged version" }
+            )
+        }
+    }
+
+    fun requestAiConflictMerge(
+        conflictId: Long,
+        instruction: String,
+        onResult: (Result<AiConflictMergeProposal>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = repository.requestAiConflictMerge(
+                conflictId = conflictId,
+                instruction = instruction,
+                hubStatus = _hubAiStatus.value
+            )
+            onResult(res)
+        }
+    }
+
+    // ---------------- Household Settings, Skills, Power, Shortfalls ----------------
+
+    fun saveHouseholdSettings(settings: HouseholdSettings) {
+        viewModelScope.launch {
+            repository.saveHouseholdSettingsOfflineFirst(settings)
+            _syncToast.value = "Household plan saved"
+        }
+    }
+
+    fun saveCustomizeSettings(settings: CustomizeSettings) {
+        viewModelScope.launch {
+            themePreferences.saveCustomizeSettings(settings)
+        }
+    }
+
+    fun toggleModuleVisibility(module: ReadyModule) {
+        val cur = customizeSettings.value
+        val next = if (module.key in cur.hiddenModules) cur.hiddenModules - module.key else cur.hiddenModules + module.key
+        saveCustomizeSettings(cur.copy(hiddenModules = next))
+    }
+
+    fun exportBackupJson(onReady: (String) -> Unit) {
+        viewModelScope.launch {
+            onReady(repository.exportBackupJson())
+        }
+    }
+
+    fun importBackupJson(rawJson: String) {
+        viewModelScope.launch {
+            val res = repository.importBackupJson(rawJson)
+            _syncToast.value = res.fold(
+                onSuccess = { count -> "Imported $count record(s) offline" },
+                onFailure = { it.message ?: "Import failed" }
+            )
+        }
+    }
+
+    fun restoreStarterData() {
+        viewModelScope.launch {
+            repository.restoreStarterData()
+            _syncToast.value = "Starter preparedness items restored"
+        }
+    }
+
+    fun clearAllLocalData() {
+        viewModelScope.launch {
+            repository.clearAllLocalRecords()
+            _syncToast.value = "Local records cleared"
+        }
+    }
+
+    fun addShortfallsToShopping(onComplete: (Int) -> Unit = {}) {
+        viewModelScope.launch {
+            val added = repository.addShortfallsToShoppingOfflineFirst()
+            _syncToast.value = if (added > 0) {
+                "Added $added shortfall item(s) to Shopping list"
+            } else {
+                "Shopping list already covers all current shortfalls"
+            }
+            onComplete(added)
+        }
+    }
+
+    fun createSkill(name: String, category: String, level: String, notes: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.SKILLS,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("category", category.ifBlank { "General" })
+                    put("level", level)
+                    put("last_practiced", ReadyDateUtil.todayIso())
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun updateSkill(id: Long, name: String, category: String, level: String, lastPracticed: String?, notes: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.SKILLS,
+                id,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("category", category.ifBlank { "General" })
+                    put("level", level)
+                    if (!lastPracticed.isNullOrBlank()) put("last_practiced", lastPracticed.trim()) else put("last_practiced", JSONObject.NULL)
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun cycleSkillLevel(skill: ReadySkill) {
+        val order = listOf("none", "learning", "confident", "can_teach")
+        val next = order[(order.indexOf(skill.level.lowercase()) + 1) % order.size]
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.SKILLS,
+                skill.id,
+                JSONObject().apply {
+                    put("level", next)
+                    put("last_practiced", ReadyDateUtil.todayIso())
+                }
+            )
+        }
+    }
+
+    fun deleteSkill(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.SKILLS, id) }
+    }
+
+    fun createPowerDevice(name: String, batteryType: String, cells: Int, qty: Int, notes: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.POWER_DEVICES,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("battery_type", batteryType.ifBlank { "AA" })
+                    put("cells", cells.coerceAtLeast(1))
+                    put("qty", qty.coerceAtLeast(1))
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun updatePowerDevice(id: Long, name: String, batteryType: String, cells: Int, qty: Int, watts: Double?, notes: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.POWER_DEVICES,
+                id,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("battery_type", batteryType.ifBlank { "AA" })
+                    put("cells", cells.coerceAtLeast(1))
+                    put("qty", qty.coerceAtLeast(1))
+                    if (watts != null) put("watts", watts) else put("watts", JSONObject.NULL)
+                    put("notes", notes.trim())
+                }
+            )
+        }
+    }
+
+    fun deletePowerDevice(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.POWER_DEVICES, id) }
+    }
+
+    fun createPowerStation(name: String, capacityWh: Double, maxWatts: Double, chargePct: Int, solarWatts: Double, location: String) {
+        viewModelScope.launch {
+            repository.createRecordOfflineFirst(
+                ReadyCollections.POWER_STATIONS,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("capacity_wh", capacityWh.coerceAtLeast(0.0))
+                    put("max_watts", maxWatts.coerceAtLeast(0.0))
+                    put("charge_pct", chargePct.coerceIn(0, 100))
+                    put("solar_watts", solarWatts.coerceAtLeast(0.0))
+                    put("location", location.trim())
+                }
+            )
+        }
+    }
+
+    fun updatePowerStation(id: Long, name: String, capacityWh: Double, maxWatts: Double, chargePct: Int, solarWatts: Double, location: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.POWER_STATIONS,
+                id,
+                JSONObject().apply {
+                    put("name", name.trim())
+                    put("capacity_wh", capacityWh.coerceAtLeast(0.0))
+                    put("max_watts", maxWatts.coerceAtLeast(0.0))
+                    put("charge_pct", chargePct.coerceIn(0, 100))
+                    put("solar_watts", solarWatts.coerceAtLeast(0.0))
+                    put("location", location.trim())
+                }
+            )
+        }
+    }
+
+    fun updatePowerStationCharge(station: ReadyPowerStation, newPct: Int) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.POWER_STATIONS,
+                station.id,
+                JSONObject().put("charge_pct", newPct.coerceIn(0, 100))
+            )
+        }
+    }
+
+    fun deletePowerStation(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.POWER_STATIONS, id) }
+    }
+
+    // ---------------- AI Assistant Actions (Hub + Local) ----------------
+
+    fun refreshHubAiStatus() {
+        viewModelScope.launch {
+            _hubAiStatus.update { it.copy(isChecking = true) }
+            val fetched = repository.fetchHubAiStatus()
+            _hubAiStatus.value = fetched.copy(isChecking = false, hasChecked = true)
+        }
+    }
+
+    fun saveHubAiApiKey(apiKey: String) {
+        viewModelScope.launch {
+            val res = repository.saveHubAiApiKey(apiKey)
+            res.onSuccess { status ->
+                _hubAiStatus.value = status
+                _syncToast.value = if (apiKey.isBlank()) "Hub API key removed" else "Hub AI API key saved"
+            }.onFailure { err ->
+                _syncToast.value = err.message ?: "Could not update Hub API key"
+            }
+        }
+    }
+
+    fun saveLocalAiConfig(
+        mode: AiMode,
+        preset: LocalAiPreset,
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        hubModel: String,
+        customSystemPrompt: String = ""
+    ) {
+        viewModelScope.launch {
+            themePreferences.saveAiConfig(mode, preset, baseUrl, model, apiKey, hubModel, customSystemPrompt)
+            _syncToast.value = "AI settings saved"
+        }
+    }
+
+    fun testLocalAiProvider(
+        preset: LocalAiPreset,
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        onResult: (LocalAiTestResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val testCfg = AiConfig(
+                mode = AiMode.LOCAL,
+                localPreset = preset,
+                localBaseUrl = baseUrl,
+                localModel = model,
+                localApiKey = apiKey
+            )
+            onResult(repository.testLocalAiProvider(testCfg))
+        }
+    }
+
+    fun startNewAiChat() {
+        // Keep any other chats streaming in the background while opening a fresh chat
+        _activeAiChatId.value = null
+    }
+
+    fun selectAiChat(chatId: Long) {
+        // Switching chats never cancels active background streams
+        _activeAiChatId.value = chatId
+    }
+
+    fun deleteAiChat(chatId: Long) {
+        aiStreamJobs.remove(chatId)?.cancel()
+        _liveTurnsByChat.update { it - chatId }
+        viewModelScope.launch {
+            repository.deleteAiChat(chatId)
+            if (_activeAiChatId.value == chatId) {
+                _activeAiChatId.value = null
+            }
+        }
+    }
+
+    fun stopAiStream(chatId: Long? = _activeAiChatId.value) {
+        val targetId = chatId ?: return
+        aiStreamJobs.remove(targetId)?.cancel()
+        _liveTurnsByChat.update { map ->
+            val current = map[targetId]
+            if (current == null || (current.text.isBlank() && current.reasoning.isBlank())) {
+                map - targetId
+            } else {
+                map + (targetId to current.copy(isStreaming = false))
+            }
+        }
+    }
+
+    fun undoHubAiBatch(batchId: String) {
+        viewModelScope.launch {
+            val res = repository.undoHubAiBatch(batchId)
+            _syncToast.value = res.fold(
+                onSuccess = { "Undid AI changes" },
+                onFailure = { it.message ?: "Could not undo changes" }
+            )
+        }
+    }
+
+    fun sendAiMessage(
+        text: String,
+        attachments: List<AiImageAttachment> = emptyList(),
+        pageContext: String = ""
+    ) {
+        val clean = text.trim()
+        if (clean.isEmpty() && attachments.isEmpty()) return
+        val displayUserText = clean.ifBlank { "Analyze attached photo(s)" }
+        val requestedChatId = _activeAiChatId.value
+
+        viewModelScope.launch {
+            val chatId = repository.prepareChatForMessage(
+                existingChatId = requestedChatId,
+                userText = displayUserText,
+                attachments = attachments,
+                hubStatus = _hubAiStatus.value
+            )
+            // Focus the chat we just sent to (unless user already switched away while preparing)
+            if (_activeAiChatId.value == requestedChatId) {
+                _activeAiChatId.value = chatId
+            }
+
+            // Cancel only an existing stream on THIS specific chat; other chats keep running concurrently
+            aiStreamJobs.remove(chatId)?.cancel()
+
+            _liveTurnsByChat.update { map ->
+                map + (chatId to LiveAssistantTurn(
+                    chatId = chatId,
+                    userText = displayUserText,
+                    attachments = attachments,
+                    isStreaming = true
+                ))
+            }
+
+            val job = viewModelScope.launch {
+                val result = repository.sendAssistantMessage(
+                    chatId = chatId,
+                    userText = displayUserText,
+                    attachments = attachments,
+                    pageContext = pageContext,
+                    currentMetrics = readyMetrics.value,
+                    hubStatus = _hubAiStatus.value,
+                    onStreamUpdate = { sourceLabel, liveText, liveReason, tools ->
+                        _liveTurnsByChat.update { map ->
+                            map + (chatId to LiveAssistantTurn(
+                                chatId = chatId,
+                                userText = displayUserText,
+                                attachments = attachments,
+                                text = liveText,
+                                reasoning = liveReason,
+                                tools = tools,
+                                sourceLabel = sourceLabel,
+                                isStreaming = true
+                            ))
+                        }
+                    }
+                )
+                aiStreamJobs.remove(chatId)
+                result.onSuccess { (_, turnResult) ->
+                    if (turnResult.hubChatId != null && !_hubAiStatus.value.active) {
+                        _hubAiStatus.update {
+                            it.copy(
+                                reachable = true,
+                                active = true,
+                                error = "",
+                                isChecking = false,
+                                hasChecked = true
+                            )
+                        }
+                        if (_hubAiStatus.value.models.isEmpty()) {
+                            refreshHubAiStatus()
+                        }
+                    }
+                    _liveTurnsByChat.update { it - chatId }
+                }.onFailure { err ->
+                    _liveTurnsByChat.update { map ->
+                        map + (chatId to LiveAssistantTurn(
+                            chatId = chatId,
+                            userText = displayUserText,
+                            attachments = attachments,
+                            isStreaming = false,
+                            error = err.message ?: "Assistant request failed"
+                        ))
+                    }
+                }
+            }
+            aiStreamJobs[chatId] = job
+        }
+    }
+
+    // ---------------- Generators, Power Loads, Vehicles & Waypoints CRUD ----------------
+
+    fun saveGenerator(
+        existingId: Long? = null,
+        name: String,
+        fuelType: String,
+        runningWatts: Double,
+        startingWatts: Double,
+        tankLiters: Double,
+        runtimeHours: Double,
+        lastRun: String?,
+        oilChanged: String?,
+        location: String,
+        notes: String
+    ) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val body = JSONObject()
+                .put("name", name.trim())
+                .put("fuel_type", fuelType.ifBlank { "gasoline" })
+                .put("running_watts", runningWatts.coerceAtLeast(0.0))
+                .put("starting_watts", startingWatts.coerceAtLeast(0.0))
+                .put("tank_liters", tankLiters.coerceAtLeast(0.0))
+                .put("runtime_hours", runtimeHours.coerceAtLeast(0.0))
+                .put("last_run", lastRun?.trim()?.ifBlank { null } ?: JSONObject.NULL)
+                .put("oil_changed", oilChanged?.trim()?.ifBlank { null } ?: JSONObject.NULL)
+                .put("location", location.trim())
+                .put("notes", notes.trim())
+            if (existingId == null) {
+                repository.createRecordOfflineFirst(ReadyCollections.GENERATORS, body)
+            } else {
+                repository.patchRecordOfflineFirst(ReadyCollections.GENERATORS, existingId, body)
+            }
+        }
+    }
+
+    fun markGeneratorExercised(gen: ReadyGenerator) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.GENERATORS,
+                gen.id,
+                JSONObject().put("last_run", ReadyDateUtil.todayIso())
+            )
+            _syncToast.value = "Logged exercise run for ${gen.name}"
+        }
+    }
+
+    fun deleteGenerator(id: Long) {
+        viewModelScope.launch {
+            repository.deleteRecordOfflineFirst(ReadyCollections.GENERATORS, id)
+        }
+    }
+
+    fun savePowerLoad(
+        existingId: Long? = null,
+        name: String,
+        watts: Double,
+        hoursPerDay: Double,
+        priority: String,
+        notes: String
+    ) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val body = JSONObject()
+                .put("name", name.trim())
+                .put("watts", watts.coerceAtLeast(0.0))
+                .put("hours_per_day", hoursPerDay.coerceIn(0.0, 24.0))
+                .put("priority", priority.ifBlank { "important" })
+                .put("notes", notes.trim())
+            if (existingId == null) {
+                repository.createRecordOfflineFirst(ReadyCollections.POWER_LOADS, body)
+            } else {
+                repository.patchRecordOfflineFirst(ReadyCollections.POWER_LOADS, existingId, body)
+            }
+        }
+    }
+
+    fun deletePowerLoad(id: Long) {
+        viewModelScope.launch {
+            repository.deleteRecordOfflineFirst(ReadyCollections.POWER_LOADS, id)
+        }
+    }
+
+    fun saveVehicle(
+        existingId: Long? = null,
+        name: String,
+        makeModel: String,
+        fuelType: String,
+        tankLiters: Double,
+        fuelPct: Int,
+        rangeKm: Double,
+        hasKit: Boolean,
+        lastService: String?,
+        notes: String
+    ) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val body = JSONObject()
+                .put("name", name.trim())
+                .put("make_model", makeModel.trim())
+                .put("fuel_type", fuelType.ifBlank { "gasoline" })
+                .put("tank_liters", tankLiters.coerceAtLeast(0.0))
+                .put("fuel_pct", fuelPct.coerceIn(0, 100))
+                .put("range_km", rangeKm.coerceAtLeast(0.0))
+                .put("has_kit", hasKit)
+                .put("last_service", lastService?.trim()?.ifBlank { null } ?: JSONObject.NULL)
+                .put("notes", notes.trim())
+            if (existingId == null) {
+                repository.createRecordOfflineFirst(ReadyCollections.VEHICLES, body)
+            } else {
+                repository.patchRecordOfflineFirst(ReadyCollections.VEHICLES, existingId, body)
+            }
+        }
+    }
+
+    fun updateVehicleFuelPct(vehicleId: Long, fuelPct: Int) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(
+                ReadyCollections.VEHICLES,
+                vehicleId,
+                JSONObject().put("fuel_pct", fuelPct.coerceIn(0, 100))
+            )
+        }
+    }
+
+    fun deleteVehicle(id: Long) {
+        viewModelScope.launch {
+            repository.deleteRecordOfflineFirst(ReadyCollections.VEHICLES, id)
+        }
+    }
+
+    fun saveWaypoint(
+        existingId: Long? = null,
+        name: String,
+        kind: String,
+        address: String,
+        lat: Double?,
+        lng: Double?,
+        distanceKm: Double?,
+        route: String,
+        notes: String
+    ) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val body = JSONObject()
+                .put("name", name.trim())
+                .put("kind", kind.ifBlank { "evac" })
+                .put("address", address.trim())
+                .put("lat", lat ?: JSONObject.NULL)
+                .put("lng", lng ?: JSONObject.NULL)
+                .put("distance_km", distanceKm ?: JSONObject.NULL)
+                .put("route", route.trim())
+                .put("notes", notes.trim())
+            if (existingId == null) {
+                repository.createRecordOfflineFirst(ReadyCollections.WAYPOINTS, body)
+            } else {
+                repository.patchRecordOfflineFirst(ReadyCollections.WAYPOINTS, existingId, body)
+            }
+        }
+    }
+
+    fun deleteWaypoint(id: Long) {
+        viewModelScope.launch {
+            repository.deleteRecordOfflineFirst(ReadyCollections.WAYPOINTS, id)
+        }
+    }
+
+    // ---------------- Templates, Activity Undo & Offline Document Vault ----------------
+
+    fun applyScenarioTemplate(template: ScenarioTemplate, onCreated: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val id = repository.applyScenarioTemplate(template)
+            _syncToast.value = "Added plan: ${template.title}"
+            onCreated(id)
+        }
+    }
+
+    fun applyKitTemplate(template: KitTemplate, onCreated: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val id = repository.applyKitTemplate(template)
+            _syncToast.value = "Added kit: ${template.name}"
+            onCreated(id)
+        }
+    }
+
+    fun revertHistoryEntry(historyId: Long) {
+        viewModelScope.launch {
+            val res = repository.revertHistoryEntry(historyId)
+            _syncToast.value = res.fold(
+                onSuccess = { it },
+                onFailure = { it.message ?: "Could not undo change" }
+            )
+        }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            repository.clearHistory()
+            _syncToast.value = "Cleared activity history"
+        }
+    }
+
+    fun getDocumentAttachmentFile(attachment: DocumentAttachmentEntity): java.io.File =
+        repository.getDocumentAttachmentFile(attachment)
+
+    fun attachDocumentBytes(
+        documentId: Long,
+        displayName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ) {
+        viewModelScope.launch {
+            val res = repository.addDocumentAttachment(documentId, displayName, mimeType, bytes)
+            _syncToast.value = res.fold(
+                onSuccess = { "Attached ${it.displayName} offline" },
+                onFailure = { it.message ?: "Could not attach file" }
+            )
+        }
+    }
+
+    fun deleteDocumentAttachment(attachment: DocumentAttachmentEntity) {
+        viewModelScope.launch {
+            repository.deleteDocumentAttachment(attachment)
+            _syncToast.value = "Removed attachment ${attachment.displayName}"
+        }
+    }
+
+    fun postToast(message: String) {
+        _syncToast.value = message
+    }
+
+    fun saveReminderSettings(context: Context, settings: ReminderSettings) {
+        viewModelScope.launch {
+            themePreferences.saveReminderSettings(settings)
+            ReadyReminderScheduler.syncSchedule(context.applicationContext, settings)
+            _syncToast.value = if (settings.enabled) {
+                "Offline reminders scheduled every ${settings.intervalHours}h"
+            } else {
+                "Offline reminders paused"
+            }
+        }
+    }
+
+    fun runReminderCheckNow(context: Context) {
+        viewModelScope.launch {
+            val result = ReadyReminderScheduler.runCheckAndNotifyNow(
+                context = context.applicationContext,
+                forceSummaryWhenClear = true
+            )
+            _syncToast.value = result
+        }
+    }
+
+    fun saveVaultLockSettings(settings: VaultLockSettings) {
+        viewModelScope.launch {
+            themePreferences.saveVaultLockSettings(settings)
+            _syncToast.value = if (settings.enabled) {
+                if (settings.lockEntireApp) "Biometric lock enabled for entire Ready app"
+                else "Biometric lock enabled for Documents, Cash & Medical Vault"
+            } else {
+                "Biometric vault lock disabled"
+            }
+        }
+    }
+
+    class Factory(
+        private val repository: FieldsteadRepository,
+        private val themePreferences: ThemePreferences
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return FieldsteadViewModel(repository, themePreferences) as T
+        }
+    }
+}

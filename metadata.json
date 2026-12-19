@@ -1,0 +1,6 @@
+{
+  "name": "Ready",
+  "description": "Native offline-first Android companion and standalone client for Ready (shtf-planner) with exact Ready UI, background sync queue, and local or hub AI assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
