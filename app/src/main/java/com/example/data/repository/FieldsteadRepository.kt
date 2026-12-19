@@ -88,6 +88,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -2931,6 +2932,9 @@ class FieldsteadRepository(
         }
     }
 
+    /** Street-map tiles older than this are re-checked with OpenStreetMap when viewed online. */
+    private val OSM_TILE_REFRESH_MS = 30L * 24 * 60 * 60 * 1000
+
     private fun mapTileFile(source: String, z: Int, x: Int, y: Int): java.io.File =
         // "osm-v2": earlier builds could save OpenStreetMap's "Access blocked" tiles under "osm"; never read them.
         java.io.File(appContext.filesDir, "map_tiles/${if (source == "osm") "osm-v2" else source}/$z/$x/$y.tile")
@@ -2954,7 +2958,13 @@ class FieldsteadRepository(
         }
         clearStaleOsmTiles()
         val f = mapTileFile(source, z, x, y)
-        if (f.exists()) return@withContext f.readBytes().takeIf { it.isNotEmpty() }
+        if (f.exists()) {
+            // Saved tiles show at once; old street-map tiles are re-checked in the background when online.
+            if (fetch && source == "osm" && _isNetworkOnline.value &&
+                System.currentTimeMillis() - f.lastModified() > OSM_TILE_REFRESH_MS
+            ) refreshOsmTile(z, x, y, f)
+            return@withContext f.readBytes().takeIf { it.isNotEmpty() }
+        }
         if (!fetch || !_isNetworkOnline.value) return@withContext null
         val bytes: ByteArray? = runCatching {
             if (source == "osm") apiClient.getPublicTile("https://tile.openstreetmap.org/$z/$x/$y.png")
@@ -2970,6 +2980,42 @@ class FieldsteadRepository(
         }
         bytes?.takeIf { it.isNotEmpty() }
     }
+
+    private val tileRefreshing = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val tileRefreshLimit = kotlinx.coroutines.sync.Semaphore(2)
+
+    /**
+     * Re-checks one saved street-map tile with OpenStreetMap and replaces it if the map changed there. The saved
+     * copy stays (and keeps showing) if the check fails; a tile that did not change is not asked about again
+     * for another refresh period, and one that could not be checked is tried again a day later.
+     */
+    private fun refreshOsmTile(z: Int, x: Int, y: Int, f: java.io.File) {
+        val key = "$z/$x/$y"
+        if (!tileRefreshing.add(key)) return
+        repoScope.launch {
+            try {
+                tileRefreshLimit.withPermit {
+                    val (ok, bytes) = apiClient.refreshPublicTile("https://tile.openstreetmap.org/$z/$x/$y.png", f.lastModified())
+                    if (ok && bytes != null) {
+                        val tmp = java.io.File(f.parentFile, f.name + ".part")
+                        tmp.writeBytes(bytes)
+                        if (!tmp.renameTo(f)) { tmp.copyTo(f, overwrite = true); tmp.delete() }
+                    } else if (ok) {
+                        f.setLastModified(System.currentTimeMillis()) // unchanged: good for another period
+                    } else {
+                        // Could not check (blocked, error): try again in a day.
+                        f.setLastModified(System.currentTimeMillis() - OSM_TILE_REFRESH_MS + 24L * 60 * 60 * 1000)
+                    }
+                }
+            } finally {
+                tileRefreshing.remove(key)
+            }
+        }
+    }
+
+    /** True when this tile is already on the phone (saved, or known to be empty), so saving it again costs nothing. */
+    fun isMapTileCached(source: String, z: Int, x: Int, y: Int): Boolean =
+        source.startsWith("local") || mapTileFile(source, z, x, y).exists()
 
     fun mapTileCacheBytes(): Long =
         java.io.File(appContext.filesDir, "map_tiles").walkTopDown().filter { it.isFile }.sumOf { it.length() }

@@ -391,6 +391,33 @@ class ReadyApiClient {
         }
     }
 
+    /**
+     * Re-checks a public tile saved at `savedAt` (ms): asks the server whether it changed since then.
+     * Returns (true, bytes) when it changed, (true, null) when it did not (304), and (false, null) on failure
+     * or a blocked reply, so the saved copy is kept.
+     */
+    fun refreshPublicTile(url: String, savedAt: Long): Pair<Boolean, ByteArray?> {
+        val since = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", java.util.Locale.US)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("GMT") }.format(java.util.Date(savedAt))
+        val req = Request.Builder().url(url)
+            .header("User-Agent", PUBLIC_TILE_USER_AGENT)
+            .header("Referer", PUBLIC_TILE_REFERER)
+            .header("If-Modified-Since", since)
+            .get().build()
+        return try {
+            fileClient.newCall(req).execute().use { r ->
+                when {
+                    r.code == 304 -> true to null
+                    r.isSuccessful && r.header("x-blocked") == null ->
+                        r.body?.bytes()?.takeIf { it.isNotEmpty() }?.let { true to it } ?: (false to null)
+                    else -> false to null
+                }
+            }
+        } catch (e: IOException) {
+            false to null
+        }
+    }
+
     suspend fun downloadFile(
         config: ServerConfig,
         onNewCookie: suspend (String) -> Unit,

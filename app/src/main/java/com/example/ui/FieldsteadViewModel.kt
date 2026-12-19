@@ -2146,6 +2146,17 @@ class FieldsteadViewModel(
 
     fun mapTileCacheBytes(): Long = repository.mapTileCacheBytes()
 
+    fun isMapTileCached(source: String, z: Int, x: Int, y: Int): Boolean = repository.isMapTileCached(source, z, x, y)
+
+    /** Space used by saved street and Hub map tiles (browsed or saved on purpose). */
+    suspend fun mapTileCacheSize(): Long = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repository.mapTileCacheBytes() }
+
+    /** Deletes saved street and Hub map tiles; map files added on the phone are kept. */
+    suspend fun clearMapTilesNow() {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repository.clearMapTileCache() }
+        postToast("Saved map tiles cleared")
+    }
+
     fun clearMapTileCache() {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { repository.clearMapTileCache(); postToast("Map cache cleared") }
     }

@@ -12,6 +12,7 @@ import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.mutableIntStateOf
 import kotlin.math.roundToInt
 import androidx.compose.material3.RangeSlider
 import androidx.compose.foundation.clickable
@@ -190,6 +191,9 @@ fun OfflineMapScreen(
     localMaps: List<FieldsteadRepository.HubMap>,
     onImportLocalMap: (uri: Uri, displayName: String?, onAdded: (FieldsteadRepository.HubMap) -> Unit) -> Unit,
     onDeleteLocalMap: (id: Long) -> Unit,
+    isTileCached: (source: String, z: Int, x: Int, y: Int) -> Boolean,
+    tileCacheSize: suspend () -> Long,
+    onClearTileCache: suspend () -> Unit,
     isOnline: Boolean,
     onBack: () -> Unit,
     onRefreshHubMaps: () -> Unit,
@@ -301,6 +305,14 @@ fun OfflineMapScreen(
     // The view (centre, zoom, size) captured when "Save this area offline" was tapped.
     var saveArea by remember { mutableStateOf<SaveArea?>(null) }
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    // Space used by saved street/Hub tiles: every tile the map downloads, browsing or saving, is kept offline.
+    var cacheBytes by remember { mutableStateOf<Long?>(null) }
+    var cacheVersion by remember { mutableIntStateOf(0) }
+    var confirmClear by remember { mutableStateOf(false) }
+    LaunchedEffect(tiles.size / 10, progress, cacheVersion) {
+        delay(1500)
+        cacheBytes = runCatching { tileCacheSize() }.getOrNull()
+    }
     var pdfFile by remember { mutableStateOf<Pair<String, File>?>(null) }
 
     val tileZ = floor(zoom).toInt().coerceIn(minZ, maxZ)
@@ -311,26 +323,38 @@ fun OfflineMapScreen(
 
     val visible = if (pdfMode) emptyList() else visibleTiles(tileZ, scale)
     val visibleKeys = visible.map { (z, x, y) -> "$source/$z/$x/$y" }
+    fun launchLoad(key: String, src: String, z: Int, x: Int, y: Int, download: Boolean) {
+        jobs[key] = scope.launch {
+            try {
+                val bytes = if (download) loadLimit.withPermit {
+                    try { loadTile(src, z, x, y) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+                } else {
+                    // Saved on the phone: read it straight away, outside the download queue.
+                    try { loadTile(src, z, x, y) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+                }
+                val bmp = bytes?.let { b -> withContext(Dispatchers.Default) { runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() } }
+                if (bmp != null) tiles[key] = bmp else missing.add(key)
+            } finally {
+                if (jobs[key] == coroutineContext[Job]) jobs.remove(key)
+            }
+        }
+    }
     LaunchedEffect(visibleKeys, isOnline) {
-        // Wait for the view to settle, so a pinch or fling does not start downloads for every zoom it passes.
+        val src = source
+        val todo = visible.indices.filter { i -> visibleKeys[i].let { it !in tiles && it !in missing && it !in jobs } }
+        // 1. Tiles already saved on the phone show at once, even while the map is still moving.
+        val saved = withContext(Dispatchers.IO) { todo.filter { i -> visible[i].let { (z, x, y) -> isTileCached(src, z, x, y) } }.toSet() }
+        saved.forEach { i -> val (z, x, y) = visible[i]; if (visibleKeys[i] !in jobs) launchLoad(visibleKeys[i], src, z, x, y, download = false) }
+        // 2. The rest are downloaded once the view settles, so a pinch or fling does not start downloads for
+        // every zoom it passes.
         delay(120)
         val wanted = visibleKeys.toSet()
         jobs.keys.filter { it !in wanted }.forEach { k -> jobs.remove(k)?.cancel() }
-        visible.forEachIndexed { i, (z, x, y) ->
+        todo.filter { it !in saved }.forEach { i ->
             val key = visibleKeys[i]
-            if (key in tiles || key in missing || key in jobs) return@forEachIndexed
-            val src = source
-            jobs[key] = scope.launch {
-                try {
-                    val bytes = loadLimit.withPermit {
-                        try { loadTile(src, z, x, y) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
-                    }
-                    val bmp = bytes?.let { b -> runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() }
-                    if (bmp != null) tiles[key] = bmp else missing.add(key)
-                } finally {
-                    if (jobs[key] == coroutineContext[Job]) jobs.remove(key)
-                }
-            }
+            if (key in tiles || key in missing || key in jobs) return@forEach
+            val (z, x, y) = visible[i]
+            launchLoad(key, src, z, x, y, download = true)
         }
         // Keep memory bounded: drop tiles far from the view (lower zooms stay longest, they fill gaps while loading).
         if (tiles.size > 220) {
@@ -463,6 +487,20 @@ fun OfflineMapScreen(
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(onClick = { confirmRemove = m }) { Text("Remove") }
+            }
+        }
+        if (source == "osm" || source.startsWith("hub")) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Saved for offline: ${cacheBytes?.let { sizeLabel(it) } ?: "…"} · areas you view are kept, and refreshed monthly when online",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(enabled = (cacheBytes ?: 0L) > 0L, onClick = { confirmClear = true }) { Text("Clear") }
             }
         }
         if (pdfMode) {
@@ -751,7 +789,24 @@ fun OfflineMapScreen(
         }
         val lo = range.start.roundToInt()
         val hi = range.endInclusive.roundToInt()
-        val count = countFor(lo, hi)
+        val total = countFor(lo, hi)
+        // Tiles already on the phone (browsed or saved before) are not downloaded again and don't count toward
+        // the limit: list the range's tiles and keep the new ones. Ranges far over the limit are not listed.
+        var newTiles by remember(area) { mutableStateOf<List<Triple<Int, Int, Int>>?>(null) }
+        var checking by remember(area) { mutableStateOf(true) }
+        val src = source
+        LaunchedEffect(area, lo, hi) {
+            checking = true
+            delay(150) // the slider is still moving
+            newTiles = if (total > 50_000) null else withContext(Dispatchers.IO) {
+                (lo..hi).flatMap { z ->
+                    MapMath.visibleTiles(area.mx, area.my, z, 2.0.pow((area.zoom - z).toDouble()).toFloat(), area.width, area.height)
+                }.distinct().filter { (z, x, y) -> !isTileCached(src, z, x, y) }
+            }
+            checking = false
+        }
+        val count = newTiles?.size?.toLong() ?: total
+        val saved = if (newTiles != null) total - count else 0L
         val tooMany = count > cap
         AlertDialog(
             onDismissRequest = { saveArea = null },
@@ -768,7 +823,12 @@ fun OfflineMapScreen(
                     )
                     Text(zoomDetail(lo, hi), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
-                        String.format(Locale.US, "%,d tiles · about %s", count, sizeLabel(count * if (osm) 20_000L else 30_000L)),
+                        when {
+                            checking && newTiles == null -> String.format(Locale.US, "%,d tiles · checking what is already saved…", total)
+                            count == 0L -> "Everything in this range is already saved on the phone."
+                            else -> String.format(Locale.US, "%,d tiles to download · about %s", count, sizeLabel(count * if (osm) 20_000L else 30_000L)) +
+                                (if (saved > 0) String.format(Locale.US, "\n%,d already saved", saved) else "")
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (tooMany) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                     )
@@ -780,16 +840,33 @@ fun OfflineMapScreen(
                 }
             },
             confirmButton = {
-                Button(enabled = !tooMany && count > 0, onClick = {
-                    val list = (lo..hi).flatMap { z ->
-                        MapMath.visibleTiles(area.mx, area.my, z, 2.0.pow((area.zoom - z).toDouble()).toFloat(), area.width, area.height)
-                    }.distinct()
+                Button(enabled = !checking && !tooMany && count > 0, onClick = {
+                    val list = newTiles ?: return@Button
                     progress = 0 to list.size
                     onDownloadArea(source, list) { d, t -> progress = d to t }
                     saveArea = null
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { saveArea = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear saved map tiles?") },
+            text = { Text("Deletes the ${cacheBytes?.let { sizeLabel(it) } ?: ""} of street and Hub map tiles saved on this phone, from browsing and from saved areas. They download again when you view the map online. Map files you added, PDF maps and your places are kept.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmClear = false
+                    scope.launch {
+                        onClearTileCache()
+                        missing.clear()
+                        cacheVersion++
+                    }
+                }) { Text("Clear") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
         )
     }
 
