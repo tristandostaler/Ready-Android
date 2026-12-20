@@ -138,6 +138,7 @@ fun HubScreen(
             if (customizeSettings.isModuleVisible("comms")) {
                 add(MoreNavRow("Comms & radio", "$contactCount contacts · $radioCount channels", Icons.Filled.Radio, ReadyTone.BLUE, testTag = "hub_comms_card", onClick = onOpenComms))
             }
+            add(MoreNavRow("Offline maps", "Home, meeting points, waypoints & offline maps", Icons.Filled.Map, ReadyTone.GREEN, testTag = "more_maps", onClick = onOpenMaps))
             add(MoreNavRow("Vehicles & routes", "$vehicleCount vehicles · $waypointCount waypoints", Icons.Filled.DirectionsCar, ReadyTone.GREEN, testTag = "more_vehicles_routes", onClick = onOpenVehicles))
         },
         "Stock" to buildList {
@@ -156,6 +157,7 @@ fun HubScreen(
             if (customizeSettings.isModuleVisible("documents")) {
                 add(MoreNavRow("Documents & Binder PDF", "$documentCount tracked · offline vault", Icons.Filled.Description, ReadyTone.ACCENT, testTag = "hub_docs_cash_card", onClick = onOpenDocuments))
             }
+            add(MoreNavRow("Manuals & warranties", "Equipment manuals, receipts & warranties", Icons.Filled.MenuBook, ReadyTone.BLUE, testTag = "more_manuals", onClick = onOpenManuals))
             if (customizeSettings.isModuleVisible("power")) {
                 add(MoreNavRow("Power & batteries", "$powerCount tracked · generators & loads", Icons.Filled.BatteryChargingFull, ReadyTone.YELLOW, testTag = "more_power", onClick = onOpenPower))
             }
@@ -183,15 +185,13 @@ fun HubScreen(
             if (customizeSettings.isModuleVisible("skills")) {
                 add(MoreNavRow("Skills", "$skillCount logged", Icons.Filled.School, ReadyTone.BLUE, testTag = "more_skills", onClick = onOpenSkills))
             }
-            add(MoreNavRow("Activity & undo history", "$historyCount recent changes", Icons.Filled.History, ReadyTone.NEUTRAL, testTag = "more_activity_history", onClick = onOpenHistory))
         },
         "Tools" to buildList {
             if (customizeSettings.isModuleVisible("tools")) {
                 add(MoreNavRow("Field tools & guides", "Offline manuals, cards & calculators", Icons.Filled.Calculate, ReadyTone.GREEN, testTag = "more_tools", onClick = onOpenFieldTools))
             }
-            add(MoreNavRow("Manuals & receipts", "Equipment manuals, receipts & warranties", Icons.Filled.MenuBook, ReadyTone.BLUE, testTag = "more_manuals", onClick = onOpenManuals))
-            add(MoreNavRow("Map", "Home, meeting points, waypoints & offline maps", Icons.Filled.Map, ReadyTone.GREEN, testTag = "more_maps", onClick = onOpenMaps))
             add(MoreNavRow("Dropdowns, defaults & templates", "Customize the choices the household uses", Icons.Filled.Tune, ReadyTone.NEUTRAL, testTag = "more_customize_data", onClick = onOpenCustomizeData))
+            add(MoreNavRow("Activity & undo history", "$historyCount recent changes", Icons.Filled.History, ReadyTone.NEUTRAL, testTag = "more_activity_history", onClick = onOpenHistory))
             if (customizeSettings.showAssistant) {
                 add(MoreNavRow("Ready Assistant", "Hub DeepSeek or Local AI", Icons.Filled.AutoAwesome, ReadyTone.ACCENT, testTag = "more_assistant", onClick = onOpenAssistant))
             }

@@ -34,6 +34,9 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Payments
@@ -1343,6 +1346,7 @@ private fun ReadyDesktopSidebar(
             if (customizeSettings.isModuleVisible("scenarios")) add(SidebarLink(ROUTE_SCENARIOS, "Scenarios", Icons.Filled.Warning))
             if (customizeSettings.isModuleVisible("household")) add(SidebarLink(ROUTE_HOUSEHOLD, "Household", Icons.Filled.Groups))
             if (customizeSettings.isModuleVisible("comms")) add(SidebarLink(ROUTE_COMMS, "Comms & radio", Icons.Filled.Radio))
+            add(SidebarLink(ROUTE_MAPS, "Offline maps", Icons.Filled.Map))
             add(SidebarLink(ROUTE_VEHICLES_ROUTES, "Vehicles & routes", Icons.Filled.DirectionsCar))
         },
         "STOCK" to buildList {
@@ -1351,17 +1355,19 @@ private fun ReadyDesktopSidebar(
             if (customizeSettings.isModuleVisible("documents") || customizeSettings.isModuleVisible("cash")) {
                 add(SidebarLink(ROUTE_DOCS_CASH, "Documents & cash", Icons.Filled.Description))
             }
+            add(SidebarLink(ROUTE_MANUALS, "Manuals & warranties", Icons.Filled.MenuBook))
             if (customizeSettings.isModuleVisible("power")) add(SidebarLink(ROUTE_POWER, "Power & batteries", Icons.Filled.BatteryChargingFull))
             if (customizeSettings.isModuleVisible("shopping")) add(SidebarLink(ROUTE_SHOPPING, "Shopping", Icons.Filled.ShoppingCart))
         },
         "MAINTAIN" to buildList {
             if (customizeSettings.isModuleVisible("tasks")) add(SidebarLink(ROUTE_TASKS, "Tasks", Icons.Filled.CalendarMonth, overdueTaskCount))
             if (customizeSettings.isModuleVisible("skills")) add(SidebarLink(ROUTE_SKILLS, "Skills", Icons.Filled.School))
-            add(SidebarLink(ROUTE_ACTIVITY_HISTORY, "Activity & undo", Icons.Filled.History))
         },
         "TOOLS" to buildList {
             if (customizeSettings.isModuleVisible("tools")) add(SidebarLink(ROUTE_FIELD_TOOLS, "Field tools & guides", Icons.Filled.Calculate))
-            add(SidebarLink(ROUTE_SERVER_SETTINGS, "Customize & Settings", Icons.Filled.Settings))
+            add(SidebarLink(ROUTE_CUSTOMIZE_DATA, "Customize", Icons.Filled.Tune))
+            add(SidebarLink(ROUTE_ACTIVITY_HISTORY, "Activity & undo", Icons.Filled.History))
+            add(SidebarLink(ROUTE_SERVER_SETTINGS, "Settings & AI", Icons.Filled.Settings))
         }
     ).filter { it.second.isNotEmpty() }
 
