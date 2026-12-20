@@ -69,7 +69,9 @@ data class ReadyPlanSettings(
     val radioBackupChannel: Long? = null,
     val checkins: List<ReadyCheckin> = emptyList(),
     /** Contact ids printed first on every member's wallet card. */
-    val cardContactsAll: List<Long> = emptyList()
+    val cardContactsAll: List<Long> = emptyList(),
+    /** The Hub's default map: "" = automatic, "online", or a Hub map id (as text). */
+    val defaultMap: String = ""
 ) {
     /** The next check-in across the schedule, with its start time. */
     fun nextCheckin(now: Long = System.currentTimeMillis()): Pair<ReadyCheckin, Long>? =
@@ -111,7 +113,8 @@ data class ReadyPlanSettings(
                 cardContactsAll = runCatching {
                     val arr = j.optJSONArray("card_contacts_all") ?: org.json.JSONArray()
                     (0 until arr.length()).mapNotNull { arr.optLong(it).takeIf { v -> v > 0 } }
-                }.getOrDefault(emptyList())
+                }.getOrDefault(emptyList()),
+                defaultMap = s("default_map", "")
             )
         }
 

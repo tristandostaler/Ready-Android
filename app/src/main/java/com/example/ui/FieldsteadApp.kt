@@ -968,7 +968,13 @@ fun FieldsteadApp(
                             val hubMaps by viewModel.hubMaps.collectAsStateWithLifecycle()
                             val localMaps by viewModel.localMaps.collectAsStateWithLifecycle()
                             val online by viewModel.isOnline.collectAsStateWithLifecycle()
+                            val defaultMap by viewModel.defaultMap.collectAsStateWithLifecycle()
                             com.example.ui.screens.OfflineMapScreen(
+                                defaultMapPref = defaultMap,
+                                onSetDefaultMap = { key, label ->
+                                    viewModel.setDefaultMap(key)
+                                    viewModel.postToast(if (key.isEmpty()) "This phone opens the Hub's default map" else "$label opens by default on this phone")
+                                },
                                 focus = mapFocus,
                                 onFocusShown = { mapFocus = null },
                                 planSettings = planSettings,

@@ -199,6 +199,8 @@ val LocalOpenInAppMap = androidx.compose.runtime.staticCompositionLocalOf<(MapFo
 @Composable
 fun OfflineMapScreen(
     planSettings: ReadyPlanSettings,
+    defaultMapPref: String = "",
+    onSetDefaultMap: (source: String, label: String) -> Unit = { _, _ -> },
     focus: MapFocus? = null,
     onFocusShown: () -> Unit = {},
     meetingPoints: List<ReadyMeetingPoint>,
@@ -236,7 +238,25 @@ fun OfflineMapScreen(
     val vectorMaps = hubMaps.filter { !it.isRaster && !it.isPdf }
     // Tile maps: the Hub's raster maps, then map files kept on this phone.
     val tileMaps = rasterMaps + localMaps
-    var source by rememberSaveable { mutableStateOf(tileMaps.firstOrNull()?.sourceKey ?: "osm") }
+    // The default map: this phone's own choice, else the Hub's (Settings → Default map), else the first tile map.
+    fun available(key: String): Boolean = key == "osm" || tileMaps.any { it.sourceKey == key } ||
+        pdfMaps.any { "pdf${it.id}" == key && it.georef != null }
+    val automatic = tileMaps.firstOrNull()?.sourceKey ?: "osm"
+    val hubDefault = when (val d = planSettings.defaultMap.trim()) {
+        "" -> null
+        "online" -> "osm"
+        else -> hubMaps.firstOrNull { !it.local && it.id.toString() == d }?.let { m -> if (m.isPdf) "pdf${m.id}" else m.sourceKey }
+    }
+    val defaultSource = listOfNotNull(defaultMapPref.ifBlank { null }, hubDefault).firstOrNull { available(it) } ?: automatic
+    fun sourceLabel(key: String): String = when {
+        key == "osm" -> "Street map"
+        key.startsWith("pdf") -> pdfMaps.firstOrNull { "pdf${it.id}" == key }?.name ?: "PDF map"
+        else -> tileMaps.firstOrNull { it.sourceKey == key }?.name ?: "Map"
+    }
+    var source by rememberSaveable { mutableStateOf(defaultSource) }
+    // Until the user picks a map here, follow the default as the maps and settings load.
+    var sourcePicked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(defaultSource) { if (!sourcePicked && focus == null) source = defaultSource }
     val activeHub = tileMaps.firstOrNull { it.sourceKey == source }
     // A GeoPDF shown in the map itself, with places and GPS on it ("pdf<id>").
     val activePdf = pdfMaps.firstOrNull { "pdf${it.id}" == source && it.georef != null }
@@ -259,6 +279,7 @@ fun OfflineMapScreen(
             }.getOrNull()
             onImportLocalMap(uri, display) { m ->
                 source = m.sourceKey
+                sourcePicked = true
                 if (m.centerLat != null && m.centerLon != null) {
                     mx = lonToMx(m.centerLon); my = latToMy(m.centerLat); zoom = (m.centerZoom ?: (m.minZoom + 2)).toFloat()
                 }
@@ -495,6 +516,7 @@ fun OfflineMapScreen(
     // "Open map" from another screen: centre on that place and select it, or look its address up.
     suspend fun showFocus(f: MapFocus) {
         // On a GeoPDF that doesn't cover the place, switch to the tile map first.
+        sourcePicked = true
         if (pdfMode && f.lat != null && f.lon != null && activePdf?.georef?.inside(f.lat, f.lon) != true) {
             source = tileMaps.firstOrNull()?.sourceKey ?: "osm"
         }
@@ -549,9 +571,10 @@ fun OfflineMapScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            item { FilterChip(selected = source == "osm", onClick = { source = "osm" }, label = { Text("Street map") }) }
+            item { FilterChip(selected = source == "osm", onClick = { source = "osm"; sourcePicked = true }, label = { Text("Street map") }) }
             items(tileMaps) { m -> FilterChip(selected = source == m.sourceKey, onClick = {
                 source = m.sourceKey
+                sourcePicked = true
                 // Jump to the map's area unless the view is already on it.
                 val c = MapMath.mxToLon(mx) to MapMath.myToLat(my)
                 val onIt = m.bounds?.let { b -> c.first in b[0]..b[2] && c.second in b[1]..b[3] } ?: (home != null)
@@ -561,6 +584,7 @@ fun OfflineMapScreen(
                 FilterChip(selected = source == "pdf${m.id}", onClick = {
                     if (m.georef != null) {
                         source = "pdf${m.id}"
+                        sourcePicked = true
                     } else scope.launch {
                         // Not georeferenced: nothing can be placed on it, so it opens in the page viewer.
                         onOpenPdfMap(m).onSuccess { pdfFile = m.name to it }.onFailure { onToast(it.message ?: "Could not open the map") }
@@ -573,6 +597,23 @@ fun OfflineMapScreen(
                     label = { Text("Add map file") },
                     leadingIcon = { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)) }
                 )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (source == defaultSource) "★ Opens by default" else "Opens on: ${sourceLabel(defaultSource)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            if (source != defaultSource) {
+                TextButton(onClick = { onSetDefaultMap(source, sourceLabel(source)) }) { Text("Make default") }
+            }
+            if (defaultMapPref.isNotBlank()) {
+                TextButton(onClick = { onSetDefaultMap("", "") }) { Text("Same as the Hub") }
             }
         }
         activeHub?.takeIf { it.local }?.let { m ->

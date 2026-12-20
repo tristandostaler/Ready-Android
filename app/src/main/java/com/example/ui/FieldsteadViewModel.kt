@@ -110,6 +110,14 @@ class FieldsteadViewModel(
     val isLargeReaderText: StateFlow<Boolean> = themePreferences.isLargeReaderText
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    /** This phone's default map ("" = same as the Hub). Loaded eagerly so the map opens on it straight away. */
+    val defaultMap: StateFlow<String> = themePreferences.defaultMap
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
+    fun setDefaultMap(source: String) {
+        viewModelScope.launch { themePreferences.setDefaultMap(source) }
+    }
+
     val serverConfig: StateFlow<ServerConfig> = repository.serverConfig
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ServerConfig())
 

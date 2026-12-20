@@ -275,6 +275,8 @@ class ThemePreferences(private val context: Context) {
     private val keyShowDashAlerts = booleanPreferencesKey("ready_show_dash_alerts")
     private val keyHiddenModules = stringSetPreferencesKey("ready_hidden_modules")
     private val keyLargeReaderText = booleanPreferencesKey("large_reader_text")
+    /** The map this phone opens on: "" = same as the Hub's default map, else a map source key ("osm", "hub3", "local2", "pdf5"). */
+    private val keyDefaultMap = stringPreferencesKey("ready_default_map")
 
     private val keyServerAuthMode = stringPreferencesKey("ready_server_auth_mode")
     private val keyServerUrl = stringPreferencesKey("ready_server_url")
@@ -479,6 +481,12 @@ class ThemePreferences(private val context: Context) {
             prefs[keyShowDashAlerts] = settings.showDashAlerts
             prefs[keyHiddenModules] = settings.hiddenModules
         }
+    }
+
+    val defaultMap: Flow<String> = context.dataStore.data.map { prefs -> prefs[keyDefaultMap] ?: "" }
+
+    suspend fun setDefaultMap(source: String) {
+        context.dataStore.edit { it[keyDefaultMap] = source }
     }
 
     suspend fun setLargeReaderText(enabled: Boolean) {
