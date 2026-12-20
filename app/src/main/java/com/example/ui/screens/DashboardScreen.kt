@@ -483,7 +483,7 @@ fun DashboardScreen(
                 item(key = "kpi_grid") {
                     val waterRatio = (metrics.waterDaysCovered / metrics.targetDays.toDouble()).coerceIn(0.0, 1.0)
                     val foodRatio = (metrics.foodDaysCovered / metrics.targetDays.toDouble()).coerceIn(0.0, 1.0)
-                    val powerRatio = if (metrics.powerTotalCount == 0) 0.0 else (metrics.powerReadyCount.toDouble() / metrics.powerTotalCount.toDouble()).coerceIn(0.0, 1.0)
+                    val powerRatio = (metrics.powerScore ?: 0.0).coerceIn(0.0, 1.0)
                     val cashRatio = if (metrics.cashTarget <= 0.0) 0.0 else (metrics.cashHave / metrics.cashTarget).coerceIn(0.0, 1.0)
                     val waterCaption = if (householdSettings.isImperial) {
                         "${"%.1f".format(metrics.waterHaveL / 3.785)} gal of ${"%.1f".format(metrics.waterNeedL / 3.785)} gal"
@@ -527,10 +527,10 @@ fun DashboardScreen(
                                     icon = Icons.Filled.BatteryChargingFull,
                                     iconTint = statusColors.ready,
                                     value = if (metrics.powerTotalCount == 0) "—" else "${metrics.powerReadyCount}",
-                                    unit = if (metrics.powerTotalCount == 0) "" else "/ ${metrics.powerTotalCount} ready",
+                                    unit = if (metrics.powerTotalCount == 0) "" else "/ ${metrics.powerTotalCount} types",
                                     progress = powerRatio.toFloat(),
-                                    barColor = readyScoreColor(if (metrics.powerTotalCount == 0) null else powerRatio),
-                                    caption = if (metrics.powerTotalCount == 0) "Add devices to track" else "Power & cells",
+                                    barColor = readyScoreColor(metrics.powerScore),
+                                    caption = if (metrics.powerTotalCount == 0) "Add devices to track" else metrics.batteryShortText,
                                     testTag = "kpi_power_card",
                                     onClick = { onNavigateRoute("power") }
                                 )

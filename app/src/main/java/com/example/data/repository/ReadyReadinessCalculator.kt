@@ -54,7 +54,8 @@ object ReadyReadinessCalculator {
         powerStations: List<ReadyPowerStation>,
         generators: List<ReadyGenerator> = emptyList(),
         vehicles: List<ReadyVehicle> = emptyList(),
-        equipmentDocs: List<com.example.data.model.ReadyEquipmentDoc> = emptyList()
+        equipmentDocs: List<com.example.data.model.ReadyEquipmentDoc> = emptyList(),
+        powerLoads: List<com.example.data.model.ReadyPowerLoad> = emptyList()
     ): ReadyDashboardMetrics {
         val targetDays = settings.targetDays.coerceAtLeast(1)
         val petKinds = setOf("dog", "cat", "other_pet")
@@ -62,36 +63,24 @@ object ReadyReadinessCalculator {
         val pets = members.count { it.kind.lowercase() in petKinds }
 
         // Per-member needs (age, weight, sex, activity, overrides; climate for water), as on the Hub.
-        val memberNeeds = members.map {
-            ReadyNutrition.need(it, settings.climate, settings.kcalPerPerson, settings.waterPerPersonL)
-        }
+        val memberNeeds = members.map { ReadyNutrition.need(it, settings.climate) }
 
         // Water: sum of member needs; with nobody entered yet, one adult at the household default.
+        // Stock: fresh (not expired) water items, in liters from their volume per unit or a volume unit
+        // (L, gal, mL); bottles or cases without a volume per unit count as 0, as on the Hub.
         val waterPerDayL = if (memberNeeds.isEmpty()) settings.waterPerPersonL else memberNeeds.sumOf { it.waterL }
         val waterNeedL = waterPerDayL * targetDays
-        val waterHaveL = inventory
-            .filter { com.example.data.model.ReadyChoices.current.countsAs(it.category) == "water" }
-            .sumOf { item ->
-                when {
-                    item.volumeL != null && item.volumeL > 0.0 -> item.qty * item.volumeL
-                    item.unit.equals("gal", ignoreCase = true) || item.unit.equals("gallon", ignoreCase = true) || item.unit.equals("gallons", ignoreCase = true) -> item.qty * 3.785
-                    item.unit.equals("ml", ignoreCase = true) -> item.qty / 1000.0
-                    else -> item.qty
-                }
-            }
+        val waterHaveL = ReadyNeeds.waterOnHandL(inventory)
         val waterDaysCovered = if (waterPerDayL > 0.0) waterHaveL / waterPerDayL else 0.0
-        val waterScore = min(1.0, waterDaysCovered / targetDays)
+        val waterScore: Double? = if (members.isEmpty()) null else min(1.0, waterDaysCovered / targetDays)
 
-        // Food calculation (customizable kcal/person/day + 350 kcal/pet/day)
+        // Food: fresh items × kcal per unit (items without kcal are not counted, as on the Hub).
         val foodPerDayKcal = if (memberNeeds.isEmpty()) settings.kcalPerPerson.toDouble() else memberNeeds.sumOf { it.kcal.toDouble() }
         val foodHaveKcal = inventory
-            .filter { com.example.data.model.ReadyChoices.current.countsAs(it.category) == "food" }
-            .sumOf { item ->
-                val kcal = item.caloriesPerUnit ?: 400.0
-                item.qty * kcal
-            }
+            .filter { !ReadyNeeds.isExpired(it) && com.example.data.model.ReadyChoices.current.countsAs(it.category) == "food" }
+            .sumOf { item -> item.qty * (item.caloriesPerUnit ?: 0.0) }
         val foodDaysCovered = if (foodPerDayKcal > 0.0) foodHaveKcal / foodPerDayKcal else 0.0
-        val foodScore = min(1.0, foodDaysCovered / targetDays)
+        val foodScore: Double? = if (members.isEmpty()) null else min(1.0, foodDaysCovered / targetDays)
 
         // Plans (scenarios)
         val totalScenarioSteps = scenarios.sumOf { it.totalCount }
@@ -126,23 +115,15 @@ object ReadyReadinessCalculator {
             if (radioChannels.isNotEmpty()) 0.2 else 0.0
         ).sum().coerceIn(0.0, 1.0)
 
-        // Power & Batteries
-        val batterySupplies = inventory.filter {
-            com.example.data.model.ReadyChoices.current.countsAs(it.category) == "batteries" ||
-                it.category.contains("Batter", ignoreCase = true) || it.category.contains("Power", ignoreCase = true)
-        }
-        val powerTotalCount = powerDevices.size + powerStations.size + batterySupplies.size
-        val powerReadyCount = powerStations.count { it.chargePct >= 50 } +
-            batterySupplies.count { it.status() == InventoryStatus.STOCKED } +
-            powerDevices.count { dev ->
-                // Supplies tagged with the battery type (Hub battery_type), or named after it for older items.
-                val onHand = batterySupplies.filter { s ->
-                    s.batteryType?.equals(dev.batteryType, ignoreCase = true)
-                        ?: s.name.contains(dev.batteryType, ignoreCase = true)
-                }.sumOf { it.qty }
-                onHand >= dev.totalCellsNeeded
-            }
-        val powerScore: Double? = if (powerTotalCount == 0) null else min(1.0, powerReadyCount.toDouble() / powerTotalCount.toDouble())
+        // Power & Batteries: battery types covered for the target days, and how long the power stations
+        // keep the essentials running (same as the Hub's readiness()).
+        val powerArea = ReadyNeeds.powerArea(powerDevices, inventory, powerStations, powerLoads, targetDays)
+        val batteryNeeds = ReadyNeeds.batteries(powerDevices, inventory, targetDays)
+        val powerReadyCount = batteryNeeds.count { it.have >= it.need }
+        val powerTotalCount = batteryNeeds.size
+        val batteryShortText = batteryNeeds.filter { it.short > 0 }.joinToString(", ") { "${it.short}×${it.type}" }
+            .let { if (it.isEmpty()) "All covered" else "$it short" }
+        val powerScore: Double? = powerArea.score
 
         // Cash
         val cashHave = cashStashes.sumOf { it.amount }
@@ -171,13 +152,13 @@ object ReadyReadinessCalculator {
             serverAreaByKey[key]?.detail?.ifBlank { local } ?: local
 
         val allAreas = listOf(
-            ReadyAreaMetric("water", "Water", resolveScore("water", waterScore), resolveDetail("water", "${"%.1f".format(waterDaysCovered)}d / ${targetDays}d"), "supplies_water"),
-            ReadyAreaMetric("food", "Food", resolveScore("food", foodScore), resolveDetail("food", "${"%.1f".format(foodDaysCovered)}d / ${targetDays}d"), "supplies_food"),
+            ReadyAreaMetric("water", "Water", resolveScore("water", waterScore), resolveDetail("water", if (members.isEmpty()) "Add household members" else "${"%.1f".format(waterDaysCovered)} of $targetDays days"), "supplies_water"),
+            ReadyAreaMetric("food", "Food", resolveScore("food", foodScore), resolveDetail("food", if (members.isEmpty()) "Add household members" else "${"%.1f".format(foodDaysCovered)} of $targetDays days"), "supplies_food"),
             ReadyAreaMetric("plans", "Plans", resolveScore("plans", plansScore), resolveDetail("plans", "${scenarios.size} scenarios · $doneScenarioSteps/$totalScenarioSteps do-now"), "scenarios"),
             ReadyAreaMetric("kits", "Go-bags", resolveScore("kits", kitsScore), resolveDetail("kits", "$checkedKitItems/$totalKitItems items packed"), "checklists"),
             ReadyAreaMetric("documents", "Documents", resolveScore("documents", docsScore), resolveDetail("documents", if (documents.isEmpty()) "Add documents to print" else "${documents.count { it.isComplete }}/${scoredDocs.size} complete"), "documents"),
             ReadyAreaMetric("comms", "Comms plan", resolveScore("comms", commsScore), resolveDetail("comms", "${contacts.size} contacts · ${radioChannels.size} ch"), "comms"),
-            ReadyAreaMetric("power", "Batteries", resolveScore("power", powerScore), resolveDetail("power", if (powerTotalCount == 0) "Add devices to track" else "$powerReadyCount/$powerTotalCount ready"), "power"),
+            ReadyAreaMetric("power", "Batteries", resolveScore("power", powerScore), resolveDetail("power", powerArea.detail), "power"),
             ReadyAreaMetric("cash", "Cash", resolveScore("cash", cashScore), resolveDetail("cash", "${cashHave.roundToInt()} / ${cashTarget.roundToInt()} ${settings.currency}"), "cash"),
             ReadyAreaMetric("maintenance", "Maintenance", resolveScore("maintenance", maintenanceScore), resolveDetail("maintenance", if (overdueTasks.isNotEmpty()) "${overdueTasks.size} overdue" else "${openTasks.size} open"), "tasks"),
             ReadyAreaMetric("skills", "Skills", resolveScore("skills", skillsScore), resolveDetail("skills", if (skills.isEmpty()) "Add household skills" else "${skills.count { it.atTarget }}/${skills.size} at target"), "skills")
@@ -347,7 +328,9 @@ object ReadyReadinessCalculator {
             cashTarget = cashTarget,
             currency = settings.currency,
             areas = areas,
-            alerts = alerts
+            alerts = alerts,
+            powerScore = areas.firstOrNull { it.key == "power" }?.score ?: powerScore,
+            batteryShortText = batteryShortText
         )
     }
 
@@ -385,8 +368,8 @@ object ReadyReadinessCalculator {
         sb.appendLine("Household snapshot:")
         sb.appendLine("- Name: ${settings.householdName}; target: ${metrics.targetDays} days self-sufficiency; ${metrics.peopleCount} people, ${metrics.petsCount} pets.")
         sb.appendLine("- Overall readiness: ${metrics.overallPercent}%.")
-        sb.appendLine("- Water: ${"%.1f".format(metrics.waterHaveL)} L (${"%.1f".format(metrics.waterDaysCovered)} days of ${metrics.targetDays}d goal at ${settings.waterPerPersonL} L/person/day).")
-        sb.appendLine("- Food: ${metrics.foodHaveKcal.roundToInt()} kcal (${"%.1f".format(metrics.foodDaysCovered)} days at ${settings.kcalPerPerson} kcal/person/day).")
+        sb.appendLine("- Water: ${"%.1f".format(metrics.waterHaveL)} L (${"%.1f".format(metrics.waterDaysCovered)} days of ${metrics.targetDays}d goal at ${"%.1f".format(metrics.waterNeedL / metrics.targetDays.coerceAtLeast(1))} L/day for the household).")
+        sb.appendLine("- Food: ${metrics.foodHaveKcal.roundToInt()} kcal (${"%.1f".format(metrics.foodDaysCovered)} days at ${metrics.foodPerDayKcal.roundToInt()} kcal/day for the household).")
         sb.appendLine("- Cash: ${metrics.cashHave.roundToInt()} / ${metrics.cashTarget.roundToInt()} ${metrics.currency}.")
         sb.appendLine("- Areas: " + metrics.areas.joinToString(", ") { a ->
             "${a.label} ${a.score?.let { "${(it * 100).roundToInt()}%" } ?: "n/a"}"

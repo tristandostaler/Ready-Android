@@ -151,6 +151,68 @@ internal fun SubPageTopBar(title: String, onBack: () -> Unit) {
 
 // ---------------- 1. Power & Batteries Screen ----------------
 
+private fun fmtHours(h: Double): String =
+    if (h % 1.0 == 0.0) h.toInt().toString() else String.format(java.util.Locale.US, "%.1f", h)
+
+/** Batteries needed per type for the chosen days against stock tagged with that type, as on the Hub's Power page. */
+@Composable
+private fun BatteryNeedsCard(
+    needs: List<com.example.data.repository.ReadyNeeds.BatteryNeed>,
+    days: Int,
+    onDaysChange: (Int) -> Unit
+) {
+    val status = LocalFieldsteadStatusColors.current
+    ReadyCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Batteries needed", style = MaterialTheme.typography.titleMedium)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(listOf(3, 7, 14, 30, 90).let { if (days in it) it else (it + days).sorted() }) { d ->
+                    FilterChip(selected = days == d, onClick = { onDaysChange(d) }, label = { Text("$d days") })
+                }
+            }
+            if (needs.isEmpty()) {
+                Text(
+                    "Add devices to see how many batteries you need.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                needs.forEach { b ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ReadyBadge(b.type, ReadyTone.NEUTRAL)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "Need ${b.need} · have ${b.have}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (b.short > 0) {
+                                Text("${b.short} short", style = MaterialTheme.typography.labelMedium, color = status.critical)
+                            } else {
+                                Text("covered", style = MaterialTheme.typography.labelMedium, color = status.ready)
+                            }
+                        }
+                        ReadyProgressBar(
+                            progress = b.coverage.toFloat(),
+                            color = when {
+                                b.coverage >= 1.0 -> status.ready
+                                b.coverage >= 0.5 -> status.warning
+                                else -> status.critical
+                            }
+                        )
+                    }
+                }
+                Text(
+                    "Stock counts Supplies in a batteries category with this battery type set (expired stock is left out).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun PowerScreen(
     powerStations: List<ReadyPowerStation>,
@@ -170,9 +232,16 @@ fun PowerScreen(
     onCreateDevice: (String, String, Int, Int, String) -> Unit,
     onUpdateDevice: (Long, String, String, Int, Int, Double?, String) -> Unit,
     onDeleteDevice: (Long) -> Unit,
+    inventory: List<com.example.data.model.ReadyInventoryItem> = emptyList(),
+    targetDays: Int = 14,
     modifier: Modifier = Modifier
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    // Days to work out battery needs for (the Hub's "Calculate for" on the Power page).
+    var batteryDays by rememberSaveable(targetDays) { mutableIntStateOf(targetDays.coerceAtLeast(1)) }
+    val batteryNeeds = remember(powerDevices, inventory, batteryDays) {
+        com.example.data.repository.ReadyNeeds.batteries(powerDevices, inventory, batteryDays)
+    }
     var showAdd by remember { mutableStateOf(false) }
     var editingStation by remember { mutableStateOf<ReadyPowerStation?>(null) }
     var editingGenerator by remember { mutableStateOf<ReadyGenerator?>(null) }
@@ -548,6 +617,13 @@ fun PowerScreen(
                                     )
                                 }
                             } else {
+                                item(key = "battery_needs") {
+                                    BatteryNeedsCard(
+                                        needs = batteryNeeds,
+                                        days = batteryDays,
+                                        onDaysChange = { batteryDays = it }
+                                    )
+                                }
                                 items(powerDevices, key = { it.id }) { dev ->
                                     ReadyCard(
                                         onClick = { editingDevice = dev },
@@ -562,8 +638,10 @@ fun PowerScreen(
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(dev.name, style = MaterialTheme.typography.titleSmall)
                                                 Text(
-                                                    "${dev.totalCellsNeeded}× ${dev.batteryType} (${dev.deviceCount} device × ${dev.cellsPerDevice})" +
-                                                        (dev.watts?.let { " · ${it.roundToInt()} W" } ?: ""),
+                                                    "${dev.batteriesFor(batteryDays)}× ${dev.batteryType} for $batteryDays days · " +
+                                                        "${if (dev.deviceCount > 1) "${dev.deviceCount} devices × " else ""}${dev.cellsPerDevice} per set · " +
+                                                        "${fmtHours(dev.runtimeHours)} h/set · ${fmtHours(dev.hoursPerDay)} h/day" +
+                                                        (if (dev.rechargeable) " · rechargeable" else ""),
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )

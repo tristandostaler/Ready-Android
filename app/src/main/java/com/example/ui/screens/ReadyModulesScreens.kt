@@ -390,6 +390,7 @@ fun CommsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val openInAppMap = com.example.ui.screens.LocalOpenInAppMap.current
     var pendingChirp by remember { mutableStateOf<List<JSONObject>?>(null) }
     var chirpError by remember { mutableStateOf<String?>(null) }
     var showPresets by remember { mutableStateOf(false) }
@@ -613,13 +614,14 @@ fun CommsScreen(
                                                 if (mp.route.isNotBlank()) Text("Route: ${mp.route}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
                                                 if (mp.notes.isNotBlank()) Text(mp.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
-                                            if (mp.address.isNotBlank() || mp.name.isNotBlank()) {
+                                            if (mp.lat != null && mp.lon != null || mp.address.isNotBlank()) {
                                                 IconButton(
                                                     onClick = {
-                                                        openLocationInMaps(
-                                                            context = context,
-                                                            label = mp.name,
-                                                            address = mp.address.ifBlank { mp.name }
+                                                        openInAppMap(
+                                                            com.example.ui.screens.MapFocus(
+                                                                key = "mp${mp.id}", label = mp.name,
+                                                                lat = mp.lat, lon = mp.lon, address = mp.address
+                                                            )
                                                         )
                                                     },
                                                     modifier = Modifier.testTag("rally_open_maps_${mp.id}")
@@ -1099,8 +1101,6 @@ fun HouseholdScreen(
     onUpdateMedQty: (ReadyMedication, Double) -> Unit,
     onDeleteMedication: (Long) -> Unit,
     climate: String = "temperate",
-    adultKcal: Int = 2200,
-    adultWaterL: Double = 3.8,
     modifier: Modifier = Modifier
 ) {
     val statusColors = LocalFieldsteadStatusColors.current
@@ -1184,7 +1184,7 @@ fun HouseholdScreen(
                                                 if (m.isDirty) StatusPillBadge("QUEUED", statusColors.warning, statusColors.warningContainer)
                                             }
                                             Text(m.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                                            val need = ReadyNutrition.need(m, climate, adultKcal, adultWaterL)
+                                            val need = ReadyNutrition.need(m, climate)
                                             Text(
                                                 text = listOfNotNull(
                                                     ReadyNutrition.ageLabel(need.ageMonths),

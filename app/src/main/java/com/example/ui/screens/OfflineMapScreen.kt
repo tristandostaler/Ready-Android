@@ -183,10 +183,24 @@ internal val MEETING_KIND_GLYPH = mapOf(
     "home" to "🏠", "neighborhood" to "🏘️", "town" to "🏙️", "out-of-area" to "🧭", "evacuation-destination" to "🏁"
 )
 
+/** A place to show on the in-app map: a marker key ("wp12", "mp3", "home") when it is one, else a pin with [label]. */
+data class MapFocus(
+    val key: String? = null,
+    val label: String,
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val address: String = ""
+)
+
+/** Opens the in-app offline map on a place; provided by the app's navigation host. */
+val LocalOpenInAppMap = androidx.compose.runtime.staticCompositionLocalOf<(MapFocus) -> Unit> { {} }
+
 @SuppressLint("MissingPermission")
 @Composable
 fun OfflineMapScreen(
     planSettings: ReadyPlanSettings,
+    focus: MapFocus? = null,
+    onFocusShown: () -> Unit = {},
     meetingPoints: List<ReadyMeetingPoint>,
     waypoints: List<ReadyWaypoint>,
     hubMaps: List<FieldsteadRepository.HubMap>,
@@ -476,6 +490,46 @@ fun OfflineMapScreen(
             mx = lonToMx(lon); my = latToMy(lat); if (zoom < 15f) zoom = 15f
         }
         return true
+    }
+
+    // "Open map" from another screen: centre on that place and select it, or look its address up.
+    suspend fun showFocus(f: MapFocus) {
+        // On a GeoPDF that doesn't cover the place, switch to the tile map first.
+        if (pdfMode && f.lat != null && f.lon != null && activePdf?.georef?.inside(f.lat, f.lon) != true) {
+            source = tileMaps.firstOrNull()?.sourceKey ?: "osm"
+        }
+        if (f.lat != null && f.lon != null) {
+            mx = lonToMx(f.lon); my = latToMy(f.lat); if (zoom < 15f) zoom = 15f
+            val marker = markers.firstOrNull { it.key == f.key }
+            if (marker != null) { selected = marker; pressed = null; pressedLabel = null }
+            else { selected = null; pressed = f.lat to f.lon; pressedLabel = f.label }
+            return
+        }
+        val query = f.address.ifBlank { f.label }.trim()
+        if (query.isEmpty()) return
+        if (!isOnline) {
+            onToast("${f.label} has no position yet. Set one from the places list (long-press the map or use GPS).")
+            showPlaces = true
+            return
+        }
+        val hit = geocode(query).getOrNull()?.firstOrNull()
+        if (hit == null) {
+            onToast("Couldn't find \"$query\" on the map")
+            showPlaces = true
+        } else {
+            mx = lonToMx(hit.lon); my = latToMy(hit.lat); if (zoom < 15f) zoom = 15f
+            selected = null; pressed = hit.lat to hit.lon; pressedLabel = f.label.ifBlank { hit.name }
+        }
+    }
+
+    LaunchedEffect(focus) {
+        val f = focus ?: return@LaunchedEffect
+        // Cleared only once shown: clearing it first would restart this effect and cancel an address lookup.
+        try {
+            showFocus(f)
+        } finally {
+            onFocusShown()
+        }
     }
 
     fun savePlace(p: MapPlace, name: String, kind: String, address: String, notes: String, lat: Double?, lon: Double?) {

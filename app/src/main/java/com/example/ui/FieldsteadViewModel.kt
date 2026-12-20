@@ -261,7 +261,8 @@ class FieldsteadViewModel(
         val powerStations: List<ReadyPowerStation>,
         val generators: List<ReadyGenerator>,
         val vehicles: List<ReadyVehicle>,
-        val equipmentDocs: List<com.example.data.model.ReadyEquipmentDoc>
+        val equipmentDocs: List<com.example.data.model.ReadyEquipmentDoc>,
+        val powerLoads: List<ReadyPowerLoad>
     )
 
     val readyMetrics: StateFlow<ReadyDashboardMetrics> = combine(
@@ -280,8 +281,8 @@ class FieldsteadViewModel(
             documents,
             cashStashes,
             skills,
-            combine(powerDevices, powerStations, generators, vehicles, equipmentDocs) { d, s, g, v, e ->
-                listOf(d, s, g, v, e)
+            combine(powerDevices, powerStations, generators, vehicles, combine(equipmentDocs, powerLoads) { e, l -> e to l }) { d, s, g, v, el ->
+                listOf(d, s, g, v, el.first, el.second)
             }
         ) { meds, docs, cash, sk, powerAndVehicles ->
             @Suppress("UNCHECKED_CAST")
@@ -294,7 +295,8 @@ class FieldsteadViewModel(
                 powerStations = powerAndVehicles[1] as List<ReadyPowerStation>,
                 generators = powerAndVehicles[2] as List<ReadyGenerator>,
                 vehicles = powerAndVehicles[3] as List<ReadyVehicle>,
-                equipmentDocs = powerAndVehicles[4] as List<com.example.data.model.ReadyEquipmentDoc>
+                equipmentDocs = powerAndVehicles[4] as List<com.example.data.model.ReadyEquipmentDoc>,
+                powerLoads = powerAndVehicles[5] as List<ReadyPowerLoad>
             )
         }
     ) { a, b, c ->
@@ -318,7 +320,8 @@ class FieldsteadViewModel(
             powerStations = c.powerStations,
             generators = c.generators,
             vehicles = c.vehicles,
-            equipmentDocs = c.equipmentDocs
+            equipmentDocs = c.equipmentDocs,
+            powerLoads = c.powerLoads
         )
     }.stateIn(
         scope = viewModelScope,

@@ -91,15 +91,13 @@ object ReadyNutrition {
         val isPerson: Boolean get() = kind !in PET_KINDS
     }
 
-    /**
-     * Needs for one member. [adultKcal] and [adultWaterL] are the household's own per-adult defaults
-     * (Settings); other kinds' defaults scale from them the way the Hub's kind table does.
-     */
-    fun need(member: ReadyMember, climate: String, adultKcal: Int = 2200, adultWaterL: Double = 3.8): Need {
+    /** Needs for one member, with the Hub's per-kind defaults (calc.mjs KIND_DEFAULTS) when nothing more is known. */
+    fun need(member: ReadyMember, climate: String): Need {
         val months = ageMonths(member)
         val kind = effectiveKind(member, months)
         val def = KIND_DEFAULTS[kind] ?: KIND_DEFAULTS.getValue("adult")
-        val kcalDefault = if (def.person) (def.kcal * adultKcal / 2200.0).roundToInt() else def.kcal
+        // The Hub takes the default calories from the kind as entered, and the water from the life stage.
+        val kcalDefault = (KIND_DEFAULTS[member.kind] ?: def).kcal
         val (kcal, basis) = when {
             (member.caloriesPerDay ?: 0) > 0 -> member.caloriesPerDay!! to Basis.OVERRIDE
             else -> {
@@ -112,8 +110,8 @@ object ReadyNutrition {
             }
         }
         val climateFactor = CLIMATE_WATER[climate] ?: 1.0
-        val waterDefault = if (def.person) def.waterL * adultWaterL / 3.8 else def.waterL
-        val water = member.waterLPerDay?.takeIf { it > 0.0 } ?: (waterDefault * climateFactor)
+        val water = member.waterLPerDay?.takeIf { it > 0.0 }
+            ?: (Math.round(def.waterL * climateFactor * 100.0) / 100.0)
         return Need(kcal, water, basis, kind, months)
     }
 

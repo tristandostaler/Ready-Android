@@ -119,6 +119,7 @@ fun VehiclesRoutesScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val openInAppMap = com.example.ui.screens.LocalOpenInAppMap.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var waypointFilter by rememberSaveable { mutableStateOf("all") }
     var showAdd by remember { mutableStateOf(false) }
@@ -375,12 +376,8 @@ fun VehiclesRoutesScreen(
                                         if ((wp.lat != null && wp.lng != null) || wp.address.isNotBlank()) {
                                             IconButton(
                                                 onClick = {
-                                                    openLocationInMaps(
-                                                        context = context,
-                                                        label = wp.name,
-                                                        lat = wp.lat,
-                                                        lng = wp.lng,
-                                                        address = wp.address
+                                                    openInAppMap(
+                                                        MapFocus(key = "wp${wp.id}", label = wp.name, lat = wp.lat, lon = wp.lng, address = wp.address)
                                                     )
                                                 },
                                                 modifier = Modifier.testTag("waypoint_open_maps_${wp.id}")

@@ -144,6 +144,7 @@ fun OfflineFieldSensorsPane(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val openInAppMap = com.example.ui.screens.LocalOpenInAppMap.current
     val statusColors = LocalFieldsteadStatusColors.current
 
     // ---- 1. Magnetic Compass via SensorManager (Zero permissions required) ----
@@ -660,12 +661,8 @@ fun OfflineFieldSensorsPane(
                             }
                             IconButton(
                                 onClick = {
-                                    openLocationInMaps(
-                                        context = context,
-                                        label = wp.name,
-                                        lat = lat,
-                                        lng = lng,
-                                        address = wp.address
+                                    openInAppMap(
+                                        MapFocus(key = "wp${wp.id}", label = wp.name, lat = lat, lon = lng, address = wp.address)
                                     )
                                 },
                                 modifier = Modifier.testTag("bearing_open_maps_${wp.id}")

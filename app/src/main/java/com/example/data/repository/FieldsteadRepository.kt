@@ -548,6 +548,18 @@ class FieldsteadRepository(
         localId
     }
 
+    /** [hub] plus the fields of [local] that the Hub's copy lacks (fields only this device keeps). */
+    private fun withLocalOnlyFields(hub: JSONObject, local: JSONObject?): JSONObject {
+        if (local == null) return hub
+        val out = JSONObject(hub.toString())
+        val keys = local.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (!out.has(k)) out.put(k, local.get(k))
+        }
+        return out
+    }
+
     suspend fun patchRecordOfflineFirst(
         collection: String,
         recordId: Long,
@@ -1526,8 +1538,11 @@ class FieldsteadRepository(
                                 val realId = created.optLong("id", 0L)
                                 if (realId > 0L) {
                                     idRemap[mutation.collection to mutation.recordId] = realId
+                                    val localCreated = recordDao.getByKey(mutation.collection, mutation.recordId)
+                                        ?.let { runCatching { JSONObject(it.payloadJson) }.getOrNull() }
+                                        ?: runCatching { JSONObject(resolvedPayload) }.getOrNull()
                                     recordDao.deleteByKey(mutation.collection, mutation.recordId)
-                                    val createdStr = created.toString()
+                                    val createdStr = withLocalOnlyFields(created, localCreated).toString()
                                     recordDao.upsert(
                                         ReadyRecordEntity(
                                             collection = mutation.collection,
@@ -1551,7 +1566,10 @@ class FieldsteadRepository(
                                 val localObj = localRec?.let { runCatching { JSONObject(it.payloadJson) }.getOrNull() }
                                 val baseObj = localRec?.basePayloadJson?.takeIf { it.isNotBlank() }
                                     ?.let { runCatching { JSONObject(it) }.getOrNull() }
-                                val hubObj = hubMap[mutation.collection to resolvedRecordId]
+                                // The Hub drops fields its schema doesn't know (generator last run, barcode…): compare and
+                                // store its copy with this device's values for those, so they neither conflict nor vanish.
+                                val hubRaw = hubMap[mutation.collection to resolvedRecordId]
+                                val hubObj = hubRaw?.let { withLocalOnlyFields(it, localObj) }
 
                                 // Check 1: Hub deleted the record while we modified it locally -> CONFLICT
                                 if (hubObj == null) {
@@ -1593,7 +1611,7 @@ class FieldsteadRepository(
 
                                 // Check 3: Hub diverged from our BASE ancestor (or no base on first connect) -> CONFLICT!
                                 val hubChangedSinceBase = baseObj == null ||
-                                    !ReadySyncConflictHelper.jsonObjectsEquivalent(hubObj, baseObj)
+                                    !ReadySyncConflictHelper.jsonObjectsEquivalent(withLocalOnlyFields(hubRaw!!, baseObj), baseObj)
                                 if (hubChangedSinceBase) {
                                     val diff = ReadySyncConflictHelper.computeDiffFields(localObj, hubObj)
                                     if (diff.isNotEmpty()) {
@@ -1624,7 +1642,7 @@ class FieldsteadRepository(
                                     changesJson = resolvedPayload,
                                     batchId = mutation.batchId
                                 )
-                                val updatedStr = updated.toString()
+                                val updatedStr = withLocalOnlyFields(updated, localObj).toString()
                                 recordDao.upsert(
                                     ReadyRecordEntity(
                                         collection = mutation.collection,
@@ -1652,7 +1670,7 @@ class FieldsteadRepository(
                                 val hubObj = hubMap[mutation.collection to resolvedRecordId]
 
                                 // If Hub modified the record while we deleted it locally -> Modify/Delete CONFLICT
-                                if (hubObj != null && (baseObj == null || !ReadySyncConflictHelper.jsonObjectsEquivalent(hubObj, baseObj))) {
+                                if (hubObj != null && (baseObj == null || !ReadySyncConflictHelper.jsonObjectsEquivalent(withLocalOnlyFields(hubObj, baseObj), baseObj))) {
                                     val diff = ReadySyncConflictHelper.computeDiffFields(null, hubObj)
                                     conflictDao.upsert(
                                         SyncConflictEntity(

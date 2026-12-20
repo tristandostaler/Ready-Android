@@ -180,6 +180,8 @@ fun FieldsteadApp(
     val isLargeReaderText by viewModel.isLargeReaderText.collectAsStateWithLifecycle()
     val customizeSettings by viewModel.customizeSettings.collectAsStateWithLifecycle()
     val householdSettings by viewModel.householdSettings.collectAsStateWithLifecycle()
+    // A place another screen asked the offline map to show ("Open map" on a waypoint or meeting point).
+    var mapFocus by remember { mutableStateOf<com.example.ui.screens.MapFocus?>(null) }
     val reminderSettings by viewModel.reminderSettings.collectAsStateWithLifecycle()
     val vaultLockSettings by viewModel.vaultLockSettings.collectAsStateWithLifecycle()
     val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
@@ -419,6 +421,12 @@ fun FieldsteadApp(
                 }
 
                 Box(modifier = Modifier.weight(1f)) {
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        com.example.ui.screens.LocalOpenInAppMap provides { focus ->
+                            mapFocus = focus
+                            navController.navigate(ROUTE_MAPS) { launchSingleTop = true }
+                        }
+                    ) {
                     NavHost(
                         navController = navController,
                         startDestination = ROUTE_DASHBOARD
@@ -811,9 +819,7 @@ fun FieldsteadApp(
                                     onUpdateMedication = viewModel::updateMedication,
                                     onUpdateMedQty = viewModel::updateMedicationQty,
                                     onDeleteMedication = viewModel::deleteMedication,
-                                    climate = householdSettings.climate,
-                                    adultKcal = householdSettings.kcalPerPerson,
-                                    adultWaterL = householdSettings.waterPerPersonL
+                                    climate = householdSettings.climate
                                 )
                             }
                         }
@@ -867,7 +873,9 @@ fun FieldsteadApp(
                                 onDeletePowerLoad = viewModel::deletePowerLoad,
                                 onCreateDevice = viewModel::createPowerDevice,
                                 onUpdateDevice = viewModel::updatePowerDevice,
-                                onDeleteDevice = viewModel::deletePowerDevice
+                                onDeleteDevice = viewModel::deletePowerDevice,
+                                inventory = inventoryItems,
+                                targetDays = householdSettings.targetDays
                             )
                         }
 
@@ -961,6 +969,8 @@ fun FieldsteadApp(
                             val localMaps by viewModel.localMaps.collectAsStateWithLifecycle()
                             val online by viewModel.isOnline.collectAsStateWithLifecycle()
                             com.example.ui.screens.OfflineMapScreen(
+                                focus = mapFocus,
+                                onFocusShown = { mapFocus = null },
                                 planSettings = planSettings,
                                 meetingPoints = meetingPoints,
                                 waypoints = waypoints,
@@ -1081,6 +1091,7 @@ fun FieldsteadApp(
                                 onDeleteReferenceCard = viewModel::deleteReferenceCard
                             )
                         }
+                    }
                     }
                 }
             }

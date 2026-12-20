@@ -276,10 +276,7 @@ data class ReadyPowerDevice(
 
     /** Batteries needed for [days] of use, same formula as the server (sets used × cells per set). */
     fun batteriesFor(days: Int): Int {
-        if (rechargeable) return totalCellsNeeded
-        val rt = runtimeHours.takeIf { it > 0.0 } ?: return totalCellsNeeded
-        val sets = kotlin.math.ceil(hoursPerDay * days / rt).toInt().coerceAtLeast(1)
-        return sets * cellsPerDevice * deviceCount
+        return com.example.data.repository.ReadyNeeds.deviceBatteries(this, days)
     }
 
     companion object {
@@ -328,9 +325,10 @@ data class ReadyPowerStation(
 
     /** Solar energy it can take per day with the panels owned, capped by its solar input. */
     fun solarWhPerDay(sunHours: Double): Double {
+        // As on the Hub: the panels owned, capped by the solar input of every unit together.
         val panels = if (solarPanelW > 0.0) solarPanelW else 0.0
-        val cap = if (solarWatts > 0.0) solarWatts else panels
-        return minOf(panels, cap) * quantity.coerceAtLeast(1) * sunHours * 0.75
+        val cap = if (solarWatts > 0.0) solarWatts * quantity.coerceAtLeast(1) else panels
+        return minOf(panels, cap) * sunHours * 0.75
     }
 
     fun daysSinceCharged(): Long? = lastCharged?.let { ReadyDateUtil.daysSinceIsoDate(it) }
@@ -399,7 +397,11 @@ data class ReadyDashboardMetrics(
     val cashTarget: Double,
     val currency: String,
     val areas: List<ReadyAreaMetric>,
-    val alerts: List<ReadyAlertItem>
+    val alerts: List<ReadyAlertItem>,
+    /** The Batteries area score (battery types and power stations), as on the Hub. */
+    val powerScore: Double? = null,
+    /** Battery shortfalls for the target days, e.g. "4×AA, 2×CR123A short"; "All covered" when none. */
+    val batteryShortText: String = ""
 ) {
     val overallPercent: Int get() = (overallScore * 100.0).toInt().coerceIn(0, 100)
 }
