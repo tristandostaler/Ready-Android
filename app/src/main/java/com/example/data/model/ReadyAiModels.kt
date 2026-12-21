@@ -404,6 +404,17 @@ data class ReadyDashboardMetrics(
     val batteryShortText: String = ""
 ) {
     val overallPercent: Int get() = (overallScore * 100.0).toInt().coerceIn(0, 100)
+
+    companion object {
+        /** Stand-in for screens that need figures before the plan has loaded; the dashboard waits instead. */
+        val EMPTY = ReadyDashboardMetrics(
+            overallScore = 0.0, targetDays = 14, peopleCount = 1, petsCount = 0,
+            waterHaveL = 0.0, waterNeedL = 0.0, waterDaysCovered = 0.0,
+            foodHaveKcal = 0.0, foodPerDayKcal = 0.0, foodDaysCovered = 0.0,
+            powerReadyCount = 0, powerTotalCount = 0, cashHave = 0.0, cashTarget = 0.0,
+            currency = "USD", areas = emptyList(), alerts = emptyList()
+        )
+    }
 }
 
 

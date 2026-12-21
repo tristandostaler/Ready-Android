@@ -273,23 +273,29 @@ class FieldsteadViewModel(
         val powerLoads: List<ReadyPowerLoad>
     )
 
-    val readyMetrics: StateFlow<ReadyDashboardMetrics> = combine(
+    /**
+     * The dashboard's figures, or null until the phone's own copy of the plan has loaded.
+     * Built from the repository's flows rather than the StateFlows above: those start with placeholders
+     * (empty lists, default settings), which made the dashboard show 0% for a moment on launch.
+     * The Hub's numbers (cachedServerDashboard) replace these once a sync stores them.
+     */
+    val readyMetrics: StateFlow<ReadyDashboardMetrics?> = combine(
         combine(
-            combine(householdSettings, customizeSettings) { h, cu -> h to cu },
-            cachedServerDashboard,
-            inventoryItems,
-            listsWithItems,
-            scenariosWithSteps
+            combine(repository.householdSettings, repository.customizeSettings) { h, cu -> h to cu },
+            repository.cachedServerDashboard,
+            repository.inventoryItems,
+            repository.listsWithItems,
+            repository.scenariosWithSteps
         ) { (h, cu), dash, inv, lst, sc ->
             CoreGroupA(h, cu, dash, inv, lst, sc)
         },
-        combine(tasks, contacts, meetingPoints, radioChannels, members, ::CoreGroupB),
+        combine(repository.tasks, repository.contacts, repository.meetingPoints, repository.radioChannels, repository.members, ::CoreGroupB),
         combine(
-            medications,
-            documents,
-            cashStashes,
-            skills,
-            combine(powerDevices, powerStations, generators, vehicles, combine(equipmentDocs, powerLoads) { e, l -> e to l }) { d, s, g, v, el ->
+            repository.medications,
+            repository.documents,
+            repository.cashStashes,
+            repository.skills,
+            combine(repository.powerDevices, repository.powerStations, repository.generators, repository.vehicles, combine(repository.equipmentDocs, repository.powerLoads) { e, l -> e to l }) { d, s, g, v, el ->
                 listOf(d, s, g, v, el.first, el.second)
             }
         ) { meds, docs, cash, sk, powerAndVehicles ->
@@ -334,13 +340,7 @@ class FieldsteadViewModel(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = ReadyDashboardMetrics(
-            overallScore = 0.0, targetDays = 14, peopleCount = 1, petsCount = 0,
-            waterHaveL = 0.0, waterNeedL = 53.2, waterDaysCovered = 0.0,
-            foodHaveKcal = 0.0, foodPerDayKcal = 2000.0, foodDaysCovered = 0.0,
-            powerReadyCount = 0, powerTotalCount = 0, cashHave = 0.0, cashTarget = 1000.0,
-            currency = "USD", areas = emptyList(), alerts = emptyList()
-        )
+        initialValue = null
     )
 
     private val _inventoryQuickFilter = MutableStateFlow(InventoryQuickFilter.ALL)
@@ -1707,7 +1707,7 @@ class FieldsteadViewModel(
                     userText = displayUserText,
                     attachments = attachments,
                     pageContext = pageContext,
-                    currentMetrics = readyMetrics.value,
+                    currentMetrics = readyMetrics.value ?: ReadyDashboardMetrics.EMPTY,
                     hubStatus = _hubAiStatus.value,
                     onStreamUpdate = { sourceLabel, liveText, liveReason, tools ->
                         _liveTurnsByChat.update { map ->

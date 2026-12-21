@@ -97,7 +97,9 @@ import com.example.data.local.CustomizeSettings
 import com.example.data.local.EmergencyBinderPayload
 import com.example.data.local.HouseholdSettings
 import com.example.data.model.InventoryStatus
+import com.example.data.model.ReadyDashboardMetrics
 import com.example.ui.components.ReadyBadge
+import com.example.ui.components.readyAmbientBackground
 import com.example.ui.components.ReadyTone
 import com.example.ui.components.SyncStatusBadge
 import com.example.ui.screens.ActivityHistoryScreen
@@ -193,7 +195,9 @@ fun FieldsteadApp(
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val pendingMutations by viewModel.pendingMutations.collectAsStateWithLifecycle()
     val syncConflicts by viewModel.syncConflicts.collectAsStateWithLifecycle()
-    val metrics by viewModel.readyMetrics.collectAsStateWithLifecycle()
+    // Null until the plan has loaded from the phone's database, so the dashboard never shows placeholder zeros.
+    val loadedMetrics by viewModel.readyMetrics.collectAsStateWithLifecycle()
+    val metrics = loadedMetrics ?: ReadyDashboardMetrics.EMPTY
     val customTemplates by viewModel.customTemplates.collectAsStateWithLifecycle()
     val guides by viewModel.guides.collectAsStateWithLifecycle()
     val referenceCards by viewModel.referenceCards.collectAsStateWithLifecycle()
@@ -267,8 +271,8 @@ fun FieldsteadApp(
     }
 
     // Keep Home Screen Readiness Widget updated automatically
-    LaunchedEffect(metrics, householdSettings.householdName, scenarios) {
-        val m = metrics ?: return@LaunchedEffect
+    LaunchedEffect(loadedMetrics, householdSettings.householdName, scenarios) {
+        val m = loadedMetrics ?: return@LaunchedEffect
         val activeSc = scenarios.firstOrNull { it.scenario.active }?.scenario
         ReadyWidgetUpdater.updateFromMetrics(
             context = context,
@@ -435,11 +439,17 @@ fun FieldsteadApp(
                         startDestination = ROUTE_DASHBOARD
                     ) {
                         composable(ROUTE_DASHBOARD) {
+                            val dashboardMetrics = loadedMetrics
+                            if (dashboardMetrics == null) {
+                                // A blank background for the moment the local plan takes to load, instead of 0% figures.
+                                Box(Modifier.fillMaxSize().readyAmbientBackground())
+                                return@composable
+                            }
                             DashboardScreen(
                                 planSettings = planSettings,
                                 householdSettings = householdSettings,
                                 customizeSettings = customizeSettings,
-                                metrics = metrics,
+                                metrics = dashboardMetrics,
                                 syncStatus = syncStatus,
                                 scenarios = scenarios,
                                 onAskAssistant = { prompt -> openAssistant(prompt) },
