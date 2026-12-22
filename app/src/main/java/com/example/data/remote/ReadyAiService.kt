@@ -37,6 +37,32 @@ interface LocalAiToolExecutor {
     suspend fun executeTool(name: String, args: JSONObject): Pair<String, String> // (summary, jsonResult)
 }
 
+/** Photos as the Hub's chat endpoint takes them: a list of data URLs. It refuses anything else. */
+internal fun hubImages(attachments: List<AiImageAttachment>): JSONArray =
+    JSONArray().apply { attachments.forEach { put(it.dataUrl) } }
+
+/** Text sent to the Hub when it does not have the conversation so far: the earlier messages, then the new one. */
+internal const val HUB_TRANSCRIPT_MARK = "\n\nMy new message:\n\n"
+
+internal fun withTranscript(prior: List<AiMessageEntity>, text: String): String {
+    if (prior.none { it.role == "assistant" }) return text
+    val lines = prior.takeLast(14).joinToString("\n\n") { (if (it.role == "user") "Me: " else "You: ") + it.content }
+    return "Our conversation so far:\n\n$lines$HUB_TRANSCRIPT_MARK$text"
+}
+
+/**
+ * Where to cut the Hub's copy of a chat to replace [target], as an index into [hub] (its user messages, in order).
+ * The phone and the Hub number messages differently, and a message may have failed before reaching the Hub or been
+ * answered by the local AI, so they are matched by text.
+ */
+internal fun hubRewindIndex(prior: List<String>, target: String, hub: List<String>): Int {
+    fun find(text: String, from: Int) =
+        (from until hub.size).firstOrNull { hub[it] == text || hub[it].endsWith(HUB_TRANSCRIPT_MARK + text) }
+    var next = 0
+    prior.forEach { p -> find(p, next)?.let { next = it + 1 } }
+    return find(target, next) ?: next
+}
+
 /**
  * Dual-mode AI service supporting:
  * 1) Ready Hub Server AI (/api/ai endpoints and SSE /api/chats/:id/messages with image attachments)
@@ -194,6 +220,29 @@ class ReadyAiService {
             }
         }
 
+    /**
+     * Makes the Hub forget [target] and everything after it. Returns false when the Hub has nothing from before it to
+     * build on (or is too old to do this), so the message must go to a new Hub chat with the conversation so far.
+     */
+    suspend fun rewindHubChat(config: ServerConfig, hubChatId: Long, prior: List<String>, target: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val messages = client.newCall(buildHubRequest(config, "/api/chats/$hubChatId", "GET")).execute().use { resp ->
+                if (resp.code == 404) return@withContext false
+                if (!resp.isSuccessful) throw IOException("Could not open the chat on the Hub (HTTP ${resp.code})")
+                JSONObject(resp.body?.string().orEmpty()).optJSONArray("messages") ?: JSONArray()
+            }
+            val users = (0 until messages.length()).map { messages.getJSONObject(it) }.filter { it.optString("role") == "user" }
+            val cut = hubRewindIndex(prior, target, users.map { it.optString("content").trim() })
+            if (cut < users.size) {
+                val path = "/api/chats/$hubChatId/messages/${users[cut].getLong("id")}"
+                client.newCall(buildHubRequest(config, path, "DELETE")).execute().use { resp ->
+                    if (resp.code == 404) return@withContext false
+                    if (!resp.isSuccessful) throw IOException("Could not update the chat on the Hub (HTTP ${resp.code})")
+                }
+            }
+            cut > 0 || prior.isEmpty()
+        }
+
     suspend fun streamHubChat(
         config: ServerConfig,
         existingHubChatId: Long?,
@@ -201,6 +250,7 @@ class ReadyAiService {
         attachments: List<AiImageAttachment> = emptyList(),
         pageContext: String,
         hubModel: String = "",
+        onChatCreated: suspend (Long) -> Unit = {},
         onUpdate: (text: String, reasoning: String, tools: List<AiToolChip>) -> Unit
     ): AiTurnResult = withContext(Dispatchers.IO) {
         val chatId = existingHubChatId ?: run {
@@ -210,26 +260,13 @@ class ReadyAiService {
                 JSONObject(resp.body?.string().orEmpty()).optLong("id", 0L)
             }.also {
                 if (it <= 0L) throw IOException("Ready hub returned invalid chat id")
-            }
-        }
-
-        val imagesArr = JSONArray().apply {
-            attachments.forEach { img ->
-                put(
-                    JSONObject().apply {
-                        put("dataUrl", img.dataUrl)
-                        put("mime", img.mimeType)
-                        put("mimeType", img.mimeType)
-                        put("name", img.name)
-                        put("data", img.base64Data)
-                    }
-                )
+                onChatCreated(it)
             }
         }
 
         val payload = JSONObject().apply {
             put("text", userText)
-            put("images", imagesArr)
+            put("images", hubImages(attachments))
             put("documents", JSONArray())
             put("context", pageContext)
             if (hubModel.isNotBlank()) put("model", hubModel)

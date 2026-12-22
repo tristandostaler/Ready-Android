@@ -23,7 +23,7 @@ interface ReadyAiDao {
     suspend fun updateChatMeta(chatId: Long, title: String, updatedAt: Long)
 
     @Query("UPDATE ai_chats SET hubChatId = :hubChatId, updatedAtMillis = :updatedAt WHERE id = :chatId")
-    suspend fun updateHubChatId(chatId: Long, hubChatId: Long, updatedAt: Long)
+    suspend fun updateHubChatId(chatId: Long, hubChatId: Long?, updatedAt: Long)
 
     @Query("DELETE FROM ai_chats WHERE id = :chatId")
     suspend fun deleteChat(chatId: Long)
@@ -36,6 +36,10 @@ interface ReadyAiDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: AiMessageEntity): Long
+
+    /** Removes a message and everything after it, in the order [getMessagesOnce] lists them. */
+    @Query("DELETE FROM ai_messages WHERE chatId = :chatId AND (createdAtMillis > :createdAt OR (createdAtMillis = :createdAt AND id >= :messageId))")
+    suspend fun deleteMessagesFrom(chatId: Long, messageId: Long, createdAt: Long)
 
     @Query("DELETE FROM ai_messages WHERE chatId = :chatId")
     suspend fun deleteMessagesForChat(chatId: Long)

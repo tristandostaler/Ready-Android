@@ -79,6 +79,8 @@ import com.example.data.remote.LocalAiToolExecutor
 import com.example.data.remote.ReadyAiService
 import com.example.data.remote.ReadyApiClient
 import com.example.data.remote.ReadyApiException
+import com.example.data.remote.withTranscript
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -2139,6 +2141,7 @@ class FieldsteadRepository(
         pageContext: String,
         currentMetrics: ReadyDashboardMetrics,
         hubStatus: HubAiStatus,
+        replaceFromId: Long? = null,
         onStreamUpdate: (sourceLabel: String, text: String, reasoning: String, tools: List<AiToolChip>) -> Unit
     ): Result<Pair<Long, AiTurnResult>> {
         val trimmed = userText.trim()
@@ -2176,8 +2179,29 @@ class FieldsteadRepository(
         val sourceLabel = if (useHub) "Ready Hub AI" else "Local AI (${aiCfg.localModel.ifBlank { aiCfg.localPreset.defaultModel }})"
         val now = System.currentTimeMillis()
         val existingChat = aiDao.getChat(chatId)
-        val priorHistory = aiDao.getMessagesOnce(chatId)
+        val savedMessages = aiDao.getMessagesOnce(chatId)
+        val replaced = savedMessages.firstOrNull { it.id == replaceFromId }
+        val priorHistory = if (replaced == null) savedMessages else savedMessages.takeWhile { it.id != replaced.id }
         val displayUserText = trimmed.ifBlank { "Analyze attached photo(s)" }
+
+        // Edit or retry: the Hub's copy first, so that nothing is lost on the phone when the Hub can't be reached.
+        var hubChatId = existingChat?.hubChatId
+        if (replaced != null) {
+            if (hubChatId != null) {
+                val canContinue = useHub && try {
+                    aiService.rewindHubChat(serverCfg, hubChatId, priorHistory.filter { it.role == "user" }.map { it.content }, replaced.content)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return Result.failure(e)
+                }
+                if (!canContinue) {
+                    hubChatId = null
+                    aiDao.updateHubChatId(chatId, null, now)
+                }
+            }
+            aiDao.deleteMessagesFrom(chatId, replaced.id, replaced.createdAtMillis)
+        }
 
         aiDao.insertMessage(
             AiMessageEntity(
@@ -2199,16 +2223,14 @@ class FieldsteadRepository(
             val turnResult = if (useHub) {
                 aiService.streamHubChat(
                     config = serverCfg,
-                    existingHubChatId = existingChat?.hubChatId,
-                    userText = displayUserText,
+                    existingHubChatId = hubChatId,
+                    userText = if (hubChatId == null) withTranscript(priorHistory, displayUserText) else displayUserText,
                     attachments = attachments,
                     pageContext = pageContext,
                     hubModel = aiCfg.hubModel,
+                    onChatCreated = { aiDao.updateHubChatId(chatId, it, System.currentTimeMillis()) },
                     onUpdate = { txt, rsn, tools -> onStreamUpdate(sourceLabel, txt, rsn, tools) }
                 ).also { res ->
-                    if (res.hubChatId != null && res.hubChatId != existingChat?.hubChatId) {
-                        aiDao.updateHubChatId(chatId, res.hubChatId, System.currentTimeMillis())
-                    }
                     if (res.changesCount > 0 || res.tools.isNotEmpty()) {
                         syncNow()
                     }
