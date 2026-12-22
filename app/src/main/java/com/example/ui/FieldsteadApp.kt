@@ -631,6 +631,7 @@ fun FieldsteadApp(
                                 onOpenSettings = { navController.navigate(ROUTE_SERVER_SETTINGS) },
                                 onOpenConflicts = { navController.navigate(ROUTE_SYNC_CONFLICTS) { launchSingleTop = true } },
                                 onSendMessage = { msg, attachments -> viewModel.sendAiMessage(msg, attachments, currentRoute) },
+                                onReplaceMessage = { id, msg, attachments -> viewModel.sendAiMessage(msg, attachments, currentRoute, replaceFromId = id) },
                                 onStopStream = viewModel::stopAiStream,
                                 onNewChat = viewModel::startNewAiChat,
                                 onSelectChat = viewModel::selectAiChat,

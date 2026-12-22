@@ -109,6 +109,7 @@ import com.example.data.model.ReadyRadioChannel
 import com.example.data.model.ReadyTask
 import com.example.ui.components.FieldEmptyState
 import com.example.ui.components.StatusPillBadge
+import com.example.ui.components.rememberTakePhoto
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFieldsteadStatusColors
 import java.io.ByteArrayOutputStream
@@ -1553,11 +1554,9 @@ fun DocumentsCashScreen(
         }
     }
 
-    val cameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicturePreview()
-    ) { bitmap: Bitmap? ->
+    val takePhoto = rememberTakePhoto(onMessage = onToast) { bitmap ->
         val docId = attachTargetDocId
-        if (bitmap != null && docId != null) {
+        if (docId != null) {
             val out = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
             onAttachDocumentBytes(docId, "Scan_${ReadyDateUtil.todayIso()}.jpg", "image/jpeg", out.toByteArray())
@@ -1782,7 +1781,7 @@ fun DocumentsCashScreen(
                                                 AssistChip(
                                                     onClick = {
                                                         attachTargetDocId = doc.id
-                                                        cameraLauncher.launch(null)
+                                                        takePhoto()
                                                     },
                                                     leadingIcon = { Icon(Icons.Filled.CameraAlt, null, modifier = Modifier.size(16.dp)) },
                                                     label = { Text("Scan") },
