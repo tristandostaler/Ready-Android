@@ -1,0 +1,112 @@
+# Notes for coding agents
+
+Ready for Android is the native companion to **Ready**, a self-hosted emergency-preparedness planner (repo
+`tristandostaler/shtf-planner`, called **the Hub** here and in the code). Kotlin, Jetpack Compose, Room and OkHttp;
+one module, `app`. It has to stay useful with **no internet and no Hub**: every screen reads from the phone's
+database, and a Hub, when one is set up, is only synced with. The app also works standalone with no Hub at all.
+
+The project started in Google AI Studio, which is why the package is `com.example` and many classes are named
+`Fieldstead*`. Those names are historical; the app is "Ready". Do not rename the `applicationId`
+(`com.aistudio.fieldstead.kpxmvr`) or the database file (`fieldstead_offline.db`): installed apps would lose their data.
+
+## Shipping a change
+
+1. Bump **both** `versionCode` (+1) and `versionName` (`"<versionCode>.0"`) in `app/build.gradle.kts` for every change
+   that reaches users. Documentation-only and test-only changes need no bump. Several changes in one session can share one.
+2. Run the tests (below), then commit. Pushing to `main` is the owner's call: ask unless they already said to.
+3. The owner pulls `main` into Google AI Studio and publishes from there. AI Studio signs the app. Leave the
+   `signingConfigs`, the build types' `signingConfig` lines and the secrets plugin in `app/build.gradle.kts` alone.
+
+### Always delete branches once everything is on `main`
+
+When work is finished and all of it is on `main`, delete its branch, on GitHub and locally. `main` should be the only
+branch left between tasks. Check first that nothing would be lost:
+
+```bash
+git fetch --prune origin
+git log --oneline origin/main..origin/<branch>   # must print nothing
+git push origin --delete <branch>
+git branch -d <branch>
+```
+
+- If the log prints commits, `git cherry -v origin/main origin/<branch>` marks with `+` the ones whose change is not on
+  `main` (`-` means the same change is there under another commit). Do not delete a branch with `+` commits: say what is
+  on it and ask.
+- If a session is not allowed to delete branches (HTTP 403), say so and list the ones left to delete. Do not report
+  them as deleted.
+
+## Build and test
+
+Needs JDK 17 or later and the Android SDK (platform 36.1), with `ANDROID_HOME` set.
+
+```bash
+bash gradlew :app:testDebugUnitTest                            # all unit tests
+bash gradlew :app:testDebugUnitTest --tests '*MapMathTest'     # one class
+bash gradlew :app:compileDebugKotlin                           # compile only
+```
+
+- Unit tests run on the JVM; those needing Android or Compose use Robolectric (`@Config(sdk = [36])`).
+  `OfflineMapZoomTest` shows how to test a whole screen. It draws the view into a bitmap, because `captureToImage()`
+  times out under Robolectric.
+- `assembleDebug` needs a `debug.keystore` at the repo root and a release build needs the upload key. Neither is in git.
+- In a cloud session the network must allow `dl.google.com` (SDK and Android Gradle plugin). If Maven Central answers
+  429, use Google's mirror, `https://maven-central.storage-download.googleapis.com/maven2/`, from an init script kept
+  outside the repo; for Robolectric's own download pass `-Drobolectric.dependency.repo.url=<mirror>` to the test JVM.
+
+## Layout
+
+Everything is under `app/src/main/java/com/example/`.
+
+| Path | What |
+|---|---|
+| `MainActivity.kt` | Builds the database, preferences, repository and view model by hand (no DI framework); opens the route a notification asks for |
+| `ui/FieldsteadApp.kt` | Navigation: the `ROUTE_*` constants, the nav host that wires each screen to the view model, phone top/bottom bars and tablet sidebar |
+| `ui/FieldsteadViewModel.kt` | The one view model: turns repository flows into screen state and holds the actions |
+| `ui/screens/` | One file per page or group of pages. `ReadyModulesScreens.kt`: tasks, comms, household, documents and cash. `ReadyExtraScreens.kt`: power, skills, shopping, field tools. `HubScreen.kt`: the More page |
+| `ui/components/`, `ui/theme/` | Shared pieces (cards, badges, gauges), colours and fonts |
+| `data/repository/FieldsteadRepository.kt` | All data access: offline-first writes, sync, conflicts, undo, AI chats and tools, manuals, maps, backup |
+| `data/repository/ReadyNeeds.kt`, `ReadyReadinessCalculator.kt` | Supply needs, readiness scores and alerts, ported from the Hub's `server/calc.mjs` |
+| `data/repository/ReadySyncConflictHelper.kt` | Comparing records and finding the fields that differ |
+| `data/remote/ReadyApiClient.kt` | The Hub's REST API, public map tiles and geocoding |
+| `data/remote/HomeAssistantAuthClient.kt` | Signing in to a Hub that runs behind Home Assistant ingress |
+| `data/remote/ReadyAiService.kt` | The assistant: through the Hub, or directly to an OpenAI-compatible server (Ollama, LM Studio, DeepSeek) |
+| `data/model/` | Typed views of records, parsed from their JSON. `ReadyModels.kt` has `ReadyCollections`, the list of synced collections |
+| `data/local/` | Room database and DAOs, DataStore preferences (`ThemePreferences.kt`: Hub connection, AI, household and look), built-in templates and guides, calculators, map files, exports |
+| `notifications/`, `widget/`, `security/` | Reminders (WorkManager), home-screen readiness widget, app lock and backup encryption |
+
+## How data works
+
+- **Records are JSON.** Every plan item is a row of `ready_records`, keyed by collection and id, with the Hub's fields in
+  `payloadJson`. Collection and field names must match the Hub's `server/schema.mjs`. A new field needs no database
+  change: add it to the model that parses the JSON and to its editor. A new collection also goes in
+  `ReadyCollections.ALL_SYNCED`.
+- **Write only through the repository's** `createRecordOfflineFirst`, `patchRecordOfflineFirst` and
+  `deleteRecordOfflineFirst`. They save locally at once, record history for undo, and queue the change for the Hub.
+  Writing to the DAO directly skips all three.
+- **Ids:** records created on the phone get negative ids until the Hub gives them a real one; sync then rewrites the
+  references of child records. A new field that points at another record must be handled in `rewriteForeignKeys` and
+  `remapChildRecordsInRoom`.
+- **Sync (`syncNow`)** pulls the Hub's data first, pushes the queue, then stores the Hub's copy. A change is pushed only
+  if the Hub's record still matches `basePayloadJson` (the last version both agreed on); otherwise it becomes a conflict
+  the user resolves. Never overwrite either side silently.
+- **Fields the Hub doesn't know** are kept on the phone by `withLocalOnlyFields`. Go through it when storing a Hub record.
+- **Replace Hub data in one transaction**, so screens never show half-loaded figures. Figures are null until every
+  source has loaded; show nothing rather than zeros.
+
+## Things that bite
+
+- **Room version bumps need a migration.** `FieldsteadDatabase` falls back to a destructive migration, so changing an
+  entity and the version without a `Migration` wipes the user's plan, including changes not yet synced.
+- **Keep the numbers the same as the Hub.** Needs, scores and alerts are ports of `server/calc.mjs`; when one side
+  changes, change the other. Menus also follow the Hub's order.
+- **Category names are editable.** Never compare with a hard-coded category such as "Water"; use
+  `ReadyChoices.current.countsAs(...)`.
+- **`ReadyHubTemplates.kt` is generated** from the Hub's `server/templates.mjs`. Regenerate it, don't edit it.
+- **Maps** (`OfflineMapScreen.kt`) draw their own tiles; there is no map library. Sources are `osm`, `hub<id>`, `local<id>`
+  (MBTiles file on the phone) and `pdf<id>` (GeoPDF). Every tile viewed is saved for offline use. A tile that is not on the
+  phone is replaced by the closest coarser saved one, enlarged. OpenStreetMap forbids bulk downloads: keep the
+  caps on saving an area and the identifying User-Agent.
+- **Plain HTTP is allowed on purpose**, for Hubs on a home network.
+- **Secrets:** never put passcodes, session cookies or API keys in backups, exports, logs or commits.
+  `exportBackupJson` leaves them out; keep it so.
+- **Text for users** is plain and short, and says what works offline.
