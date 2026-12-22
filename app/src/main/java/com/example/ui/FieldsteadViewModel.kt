@@ -80,6 +80,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -229,6 +230,9 @@ class FieldsteadViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val waypoints: StateFlow<List<ReadyWaypoint>> = repository.waypoints
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val routes: StateFlow<List<com.example.data.model.ReadyRoute>> = repository.routes
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recordHistory: StateFlow<List<RecordHistoryEntity>> = repository.recordHistory
@@ -1925,6 +1929,30 @@ class FieldsteadViewModel(
         viewModelScope.launch {
             repository.deleteRecordOfflineFirst(ReadyCollections.WAYPOINTS, id)
         }
+    }
+
+    /** Saves a planned route; returns its id. */
+    suspend fun saveRoute(existingId: Long?, name: String, walk: Boolean, route: com.example.data.local.MapRoute): Long {
+        val km = Math.round(com.example.data.local.PictureRouter.length(route) / 10) / 100.0
+        val body = JSONObject()
+            .put("name", name.trim())
+            .put("mode", if (walk) "walk" else "drive")
+            .put("distance_km", km)
+            .put("shape", com.example.data.local.PictureRouter.pack(route))
+        // One deleted elsewhere meanwhile is saved again as a new route.
+        if (existingId == null || repository.routes.first().none { it.id == existingId }) return repository.createRecordOfflineFirst(ReadyCollections.ROUTES, body)
+        repository.patchRecordOfflineFirst(ReadyCollections.ROUTES, existingId, body)
+        return existingId
+    }
+
+    fun editRoute(id: Long, name: String, notes: String) {
+        viewModelScope.launch {
+            repository.patchRecordOfflineFirst(ReadyCollections.ROUTES, id, JSONObject().put("name", name.trim()).put("notes", notes.trim()))
+        }
+    }
+
+    fun deleteRoute(id: Long) {
+        viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.ROUTES, id) }
     }
 
     // ---------------- Templates, Activity Undo & Offline Document Vault ----------------

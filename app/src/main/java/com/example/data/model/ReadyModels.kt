@@ -33,6 +33,7 @@ object ReadyCollections {
     const val POWER_LOADS = "power_loads"
     const val VEHICLES = "vehicles"
     const val WAYPOINTS = "waypoints"
+    const val ROUTES = "routes"
     const val MANUALS = "manuals"
     const val EQUIPMENT_DOCS = "equipment_docs"
     const val CUSTOM_TEMPLATES = "custom_templates"
@@ -42,7 +43,7 @@ object ReadyCollections {
         LISTS, LIST_ITEMS, DOCUMENTS, TASKS, CONTACTS, MEETING_POINTS,
         RADIO_CHANNELS, CASH_STASHES, REFERENCE_CARDS, CRISIS_LOG,
         SKILLS, POWER_STATIONS, GENERATORS, POWER_DEVICES, POWER_LOADS,
-        VEHICLES, WAYPOINTS, MANUALS, EQUIPMENT_DOCS, CUSTOM_TEMPLATES
+        VEHICLES, WAYPOINTS, ROUTES, MANUALS, EQUIPMENT_DOCS, CUSTOM_TEMPLATES
     )
 
     val DEFAULT_INVENTORY_CATEGORIES = listOf(

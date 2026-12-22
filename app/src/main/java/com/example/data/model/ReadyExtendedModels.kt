@@ -205,6 +205,30 @@ data class ReadyWaypoint(
     }
 }
 
+/** A route planned on the map. [route] is null when its line can't be read. */
+data class ReadyRoute(
+    val id: Long,
+    val name: String,
+    val walk: Boolean,
+    val distanceKm: Double?,
+    val notes: String,
+    val route: com.example.data.local.MapRoute?
+) {
+    companion object {
+        fun fromRecord(rec: ReadyRecordEntity): ReadyRoute {
+            val j = runCatching { JSONObject(rec.payloadJson) }.getOrDefault(JSONObject())
+            return ReadyRoute(
+                id = rec.recordId,
+                name = j.extStr("name", "Route"),
+                walk = j.extStr("mode", "drive") == "walk",
+                distanceKm = j.extDblOrNull("distance_km"),
+                notes = j.extStr("notes", ""),
+                route = com.example.data.local.PictureRouter.unpack(j.optJSONObject("shape"))
+            )
+        }
+    }
+}
+
 @Entity(
     tableName = "record_history",
     indices = [Index(value = ["createdAtMillis"])]

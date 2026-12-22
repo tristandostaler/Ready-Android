@@ -987,12 +987,18 @@ fun FieldsteadApp(
                             val localMaps by viewModel.localMaps.collectAsStateWithLifecycle()
                             val online by viewModel.isOnline.collectAsStateWithLifecycle()
                             val defaultMap by viewModel.defaultMap.collectAsStateWithLifecycle()
+                            val routes by viewModel.routes.collectAsStateWithLifecycle()
                             com.example.ui.screens.OfflineMapScreen(
                                 defaultMapPref = defaultMap,
                                 onSetDefaultMap = { key, label ->
                                     viewModel.setDefaultMap(key)
                                     viewModel.postToast(if (key.isEmpty()) "This phone opens the Hub's default map" else "$label opens by default on this phone")
                                 },
+                                routes = routes,
+                                imperial = householdSettings.isImperial,
+                                onSaveRoute = viewModel::saveRoute,
+                                onEditRoute = viewModel::editRoute,
+                                onDeleteRoute = viewModel::deleteRoute,
                                 focus = mapFocus,
                                 onFocusShown = { mapFocus = null },
                                 planSettings = planSettings,

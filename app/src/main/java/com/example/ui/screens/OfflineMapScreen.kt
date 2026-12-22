@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.platform.testTag
@@ -85,9 +86,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.data.local.GeoPos
+import com.example.data.local.MapRoute
+import com.example.data.local.PictureRouter
 import com.example.data.local.ReadyCalc
 import com.example.data.model.ReadyMeetingPoint
 import com.example.data.model.ReadyPlanSettings
+import com.example.data.model.ReadyRoute
 import com.example.data.model.ReadyWaypoint
 import com.example.data.repository.FieldsteadRepository
 import kotlinx.coroutines.CancellationException
@@ -242,7 +247,13 @@ fun OfflineMapScreen(
     geocode: suspend (String) -> Result<List<FieldsteadRepository.GeoHit>>,
     onSetHome: (lat: Double, lon: Double) -> Unit,
     onToast: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    routes: List<ReadyRoute> = emptyList(),
+    imperial: Boolean = false,
+    /** Saves a route (a new one when the id is null) and returns its id. */
+    onSaveRoute: suspend (id: Long?, name: String, walk: Boolean, route: MapRoute) -> Long = { id, _, _, _ -> id ?: 0L },
+    onEditRoute: (id: Long, name: String, notes: String) -> Unit = { _, _, _ -> },
+    onDeleteRoute: (id: Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -596,6 +607,65 @@ fun OfflineMapScreen(
         }
     }
 
+    // ---- Route planner: follows the roads in the picture of the map on screen (MapRoutes.kt) ----
+    val planner = rememberSaveable(saver = RoutePlanner.saver) { RoutePlanner() }
+    val roadColors = remember { RoadColors(context) }
+    val pictures: PictureSource? = remember(source, minZ, maxZ, activePdf?.id) {
+        when {
+            activePdf != null -> PdfSource("pdf${activePdf.id}", activePdf.georef!!) { onOpenPdfMap(activePdf).getOrThrow() }
+            source.startsWith("pdf") -> null
+            else -> TileSource(source, minZ, maxZ) { z, x, y -> loadTile(source, z, x, y) }
+        }
+    }
+    var taught by remember(source) { mutableStateOf(roadColors.get(source)) }
+    fun teach(colors: List<Int>) { roadColors.set(source, colors); taught = colors; planner.again() }
+    RouteWorker(planner, pictures, taught)
+    var showRoutes by remember { mutableStateOf(false) }
+    // A route saved offline gets its real id when it syncs; one deleted elsewhere is no longer saved.
+    LaunchedEffect(routes) {
+        val id = planner.savedId ?: return@LaunchedEffect
+        if (routes.isEmpty() || routes.any { it.id == id }) return@LaunchedEffect
+        val same = routes.firstOrNull { it.name == planner.name && it.id > 0 && id < 0 }
+        planner.savedId = same?.id
+        if (same == null) planner.dirty = true
+    }
+    fun startPlanning() { showRoutes = false; selected = null; pressed = null; pressedLabel = null; planner.open = true }
+    /** From your position when it is known, else from home (unless that is where it goes), else it asks. */
+    fun routeTo(lat: Double, lon: Double) {
+        val from = gps?.let { GeoPos(it.latitude, it.longitude) }
+            ?: home?.takeIf { kotlin.math.abs(it.first - lat) + kotlin.math.abs(it.second - lon) > 1e-5 }?.let { GeoPos(it.first, it.second) }
+        planner.routeTo(GeoPos(lat, lon), from)
+        selected = null; pressed = null; pressedLabel = null
+    }
+    /** A tap while planning: a stop (at a place, when one was tapped), or a road to learn the colour of. */
+    fun planTap(at: GeoPos, place: MapMarker?) {
+        when (planner.tool) {
+            RouteTool.STOP -> planner.add(place?.let { GeoPos(it.lat, it.lon) } ?: at)
+            RouteTool.COLOR -> scope.launch {
+                try {
+                    val pic = pictures?.picture(at, at) ?: return@launch
+                    val c = PictureRouter.roadColorAt(pic.px, pic.w, pic.h, pic.toPx(at))
+                    if (c == null) planner.problem = "No clear colour there. Zoom in and tap the middle of a road."
+                    else { planner.problem = null; teach((taught + c).takeLast(8)) }
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { planner.problem = (e as? RouteProblem)?.message ?: "Could not read the map there." }
+            }
+            RouteTool.DRAW -> {}
+        }
+    }
+    fun showRoute(r: MapRoute) {
+        val line = r.legs.flatMap { it.line }
+        val lats = line.map { it.lat }; val lons = line.map { it.lon }
+        val lat = (lats.min() + lats.max()) / 2; val lon = (lons.min() + lons.max()) / 2
+        if (pdfMode) {
+            if (activePdf?.georef?.inside(lat, lon) == true) pdfCenterOn(lat, lon) else onToast("That route is outside this map")
+            return
+        }
+        val dx = lonToMx(lons.max()) - lonToMx(lons.min()); val dy = latToMy(lats.min()) - latToMy(lats.max())
+        zoom = log2(minOf(size.width * 0.8 / 256 / dx.coerceAtLeast(1e-9), size.height * 0.45 / 256 / dy.coerceAtLeast(1e-9))).toFloat().coerceIn(2f, 16f)
+        // Above the middle: the planner's buttons cover the bottom of the map.
+        mx = lonToMx(lon); my = (latToMy(lats.min()) + latToMy(lats.max())) / 2 + size.height * 0.15 / (256 * 2.0.pow(zoom.toDouble()))
+    }
+
     fun savePlace(p: MapPlace, name: String, kind: String, address: String, notes: String, lat: Double?, lon: Double?) {
         when {
             p.isHome -> if (lat != null && lon != null) onSetHome(lat, lon)
@@ -625,26 +695,29 @@ fun OfflineMapScreen(
                             pdfOffset += pan
                         }
                     }
-                    .pointerInput(markers, activePdf?.id) {
+                    .pointerInput(markers, activePdf?.id, pdfBitmap, pictures, taught) {
                         detectTapGestures(
                             onTap = { p ->
                                 val g = activePdf?.georef
                                 val hit = markers.filter { g?.inside(it.lat, it.lon) == true }
                                     .mapNotNull { m -> pdfToScreen(m.lat, m.lon)?.let { m to (it - p).getDistance() } }
                                     .minByOrNull { it.second }?.takeIf { it.second < 48f }?.first
+                                if (planner.open) { pdfScreenToLatLon(p)?.let { planTap(GeoPos(it.first, it.second), hit) }; return@detectTapGestures }
                                 selected = hit
                                 pressed = null
                             },
-                            onLongPress = { p -> pdfScreenToLatLon(p)?.let { pressed = it; selected = null } },
+                            onLongPress = { p -> if (!planner.open) pdfScreenToLatLon(p)?.let { pressed = it; selected = null } },
                             onDoubleTap = { p -> pdfZoomBy(2f, p) }
                         )
                     }
+                    .routeGestures(planner, { pdfToScreen(it.lat, it.lon) }, { p -> pdfScreenToLatLon(p)?.let { GeoPos(it.first, it.second) } })
             ) {
                 val b = pdfBitmap ?: return@Canvas
                 val dst = IntOffset(pdfOffset.x.toInt(), pdfOffset.y.toInt())
                 drawImage(b, dstOffset = dst, dstSize = IntSize((b.width * pdfScale).toInt(), (b.height * pdfScale).toInt()))
                 val g = activePdf?.georef ?: return@Canvas
                 drawPlaces(markers.filter { g.inside(it.lat, it.lon) }, selected, true) { lat, lon -> pdfToScreen(lat, lon) }
+                drawRoute(planner) { pdfToScreen(it.lat, it.lon) }
                 gps?.takeIf { g.inside(it.latitude, it.longitude) }?.let { fix -> pdfToScreen(fix.latitude, fix.longitude)?.let { drawGpsDot(it, null) } }
                 pressed?.let { (lat, lon) -> pdfToScreen(lat, lon)?.let { drawPin(it) } }
             } else Canvas(
@@ -667,21 +740,23 @@ fun OfflineMapScreen(
                             zoom = newZoom
                         }
                     }
-                    .pointerInput(markers) {
+                    .pointerInput(markers, pictures, taught) {
                         detectTapGestures(
                             onTap = { p ->
                                 val hit = markers.minByOrNull { (latLonToScreen(it.lat, it.lon) - p).getDistance() }
                                     ?.takeIf { (latLonToScreen(it.lat, it.lon) - p).getDistance() < 48f }
+                                if (planner.open) { planTap(screenToLatLon(p).let { GeoPos(it.first, it.second) }, hit); return@detectTapGestures }
                                 selected = hit
                                 pressed = null
                             },
-                            onLongPress = { p -> pressed = screenToLatLon(p); pressedLabel = null; selected = null },
+                            onLongPress = { p -> if (!planner.open) { pressed = screenToLatLon(p); pressedLabel = null; selected = null } },
                             onDoubleTap = { p ->
                                 val target = screenToLatLon(p)
                                 mx = lonToMx(target.second); my = latToMy(target.first); zoom = (zoom + 1f).coerceAtMost(20f)
                             }
                         )
                     }
+                    .routeGestures(planner, { latLonToScreen(it.lat, it.lon) }, { p -> screenToLatLon(p).let { GeoPos(it.first, it.second) } })
             ) {
                 val n = worldTiles
                 val cx = mx * n * 256
@@ -718,6 +793,7 @@ fun OfflineMapScreen(
                     }
                 }
                 drawPlaces(markers, selected, zoom >= 11f) { lat, lon -> latLonToScreen(lat, lon) }
+                drawRoute(planner) { latLonToScreen(it.lat, it.lon) }
                 gps?.let { g ->
                     val accPx = (g.accuracy / (40075016.686 * kotlin.math.cos(g.latitude * PI / 180) / (256.0 * 2.0.pow(zoom.toDouble())))).toFloat()
                     drawGpsDot(latLonToScreen(g.latitude, g.longitude), accPx)
@@ -763,7 +839,7 @@ fun OfflineMapScreen(
             }
 
             Column(
-                modifier = Modifier.align(Alignment.CenterEnd).padding(10.dp),
+                modifier = Modifier.align(if (planner.open) Alignment.TopEnd else Alignment.CenterEnd).padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SmallFloatingActionButton(onClick = { showPlaces = true }, modifier = Modifier.testTag("map_places_button")) { Icon(Icons.Filled.Search, "Places and search") }
@@ -788,14 +864,22 @@ fun OfflineMapScreen(
                 }) {
                     Icon(Icons.Filled.Home, "Home")
                 }
+                if (!planner.open) SmallFloatingActionButton(onClick = {
+                    if (routes.isEmpty()) startPlanning() else showRoutes = true
+                }, modifier = Modifier.testTag("map_routes_button")) { Icon(Icons.Filled.Route, "Routes") }
                 // Map files on the phone and PDFs are already offline: nothing to save.
-                if (!pdfMode && !source.startsWith("local")) SmallFloatingActionButton(onClick = {
+                if (!planner.open && !pdfMode && !source.startsWith("local")) SmallFloatingActionButton(onClick = {
                     if (!isOnline) { onToast("Connect to the internet or your Hub to save map tiles"); return@SmallFloatingActionButton }
                     saveArea = SaveArea(mx, my, zoom, size.width, size.height, tileZ, minZ, maxZ)
                 }) { Icon(Icons.Filled.Download, "Save this area offline") }
             }
 
-            val info = selected?.let { Triple(it.label, it.sub, it.lat to it.lon) }
+            if (planner.open) RoutePanel(
+                planner = planner, imperial = imperial, teachable = pictures?.known == false, colors = taught, onForgetColor = { i -> teach(taught.filterIndexed { k, _ -> k != i }) },
+                gps = gps?.let { GeoPos(it.latitude, it.longitude) }, home = home?.let { GeoPos(it.first, it.second) },
+                onSave = onSaveRoute, onToast = onToast, modifier = Modifier.align(Alignment.BottomCenter)
+            )
+            val info = if (planner.open) null else selected?.let { Triple(it.label, it.sub, it.lat to it.lon) }
                 ?: pressed?.let { Triple("Dropped pin", pressedLabel ?: "Long-press anywhere to drop a pin", it) }
             info?.let { (title, sub, ll) ->
                 Surface(
@@ -827,6 +911,7 @@ fun OfflineMapScreen(
                                 OutlinedButton(onClick = { editing = place }) { Text(if (place.isHome) "Move" else "Edit") }
                                 if (!place.isHome) OutlinedButton(onClick = { confirmDelete = place }) { Text("Delete") }
                             }
+                            OutlinedButton(onClick = { routeTo(ll.first, ll.second) }) { Text("Route to here") }
                             TextButton(onClick = { selected = null; pressed = null; pressedLabel = null }) { Text("Close") }
                         }
                     }
@@ -834,6 +919,12 @@ fun OfflineMapScreen(
             }
         }
     }
+
+    if (showRoutes) RoutesSheet(
+        routes = routes, imperial = imperial, onPlan = { startPlanning() },
+        onOpen = { r -> if (planner.load(r)) { startPlanning(); r.route?.let { showRoute(it) } } else onToast("This route has no line saved") },
+        onEdit = onEditRoute, onDelete = onDeleteRoute, onDismiss = { showRoutes = false }
+    )
 
     if (showMaps) {
         val choices = buildList {

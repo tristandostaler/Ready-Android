@@ -374,6 +374,10 @@ class FieldsteadRepository(
         recordDao.observeCollection(ReadyCollections.WAYPOINTS)
             .map { rows -> rows.map(ReadyWaypoint::fromRecord) }
 
+    val routes: Flow<List<com.example.data.model.ReadyRoute>> =
+        recordDao.observeCollection(ReadyCollections.ROUTES)
+            .map { rows -> rows.map(com.example.data.model.ReadyRoute::fromRecord).sortedBy { it.name.lowercase() } }
+
     val cachedServerDashboard: Flow<ServerDashboardCache?> =
         snapshotDao.observeSnapshot("dashboard").map { snap ->
             ServerDashboardCache.parse(snap?.payloadJson)
@@ -2286,6 +2290,7 @@ class FieldsteadRepository(
                                 rows.forEach { rec ->
                                     val obj = runCatching { JSONObject(rec.payloadJson) }.getOrDefault(JSONObject())
                                     obj.put("id", rec.recordId)
+                                    obj.remove("shape") // a map route's line: long, and of no use as text
                                     arr.put(obj)
                                 }
                                 "${rows.size} $col" to JSONObject().put("collection", col).put("count", rows.size).put("records", arr).toString()
@@ -2294,6 +2299,7 @@ class FieldsteadRepository(
                             "create_record" -> {
                                 val col = args.optString("collection", "").trim()
                                 if (col !in allowedCollections) throw IllegalArgumentException("Unknown collection '$col'")
+                                if (col == ReadyCollections.ROUTES) throw IllegalArgumentException("Routes are drawn by the user on the Offline map")
                                 val fields = args.optJSONObject("fields") ?: JSONObject()
                                 val id = createRecordOfflineFirst(col, fields)
                                 localUndoLog.add(LocalUndoAction(col, id, null))
@@ -2308,6 +2314,7 @@ class FieldsteadRepository(
                                 val prev = recordDao.getByKey(col, id)
                                     ?: throw IllegalArgumentException("Record #$id not found in $col")
                                 val fields = args.optJSONObject("fields") ?: JSONObject()
+                                if (col == ReadyCollections.ROUTES) listOf("shape", "distance_km", "mode").forEach(fields::remove)
                                 localUndoLog.add(LocalUndoAction(col, id, prev))
                                 patchRecordOfflineFirst(col, id, fields)
                                 val label = ReadySyncConflictHelper.extractTitle(col, runCatching { JSONObject(prev.payloadJson) }.getOrNull())

@@ -77,6 +77,8 @@ Everything is under `app/src/main/java/com/example/`.
 | `data/remote/HomeAssistantAuthClient.kt` | Signing in to a Hub that runs behind Home Assistant ingress |
 | `data/remote/ReadyAiService.kt` | The assistant: through the Hub, or directly to an OpenAI-compatible server (Ollama, LM Studio, DeepSeek) |
 | `data/model/` | Typed views of records, parsed from their JSON. `ReadyModels.kt` has `ReadyCollections`, the list of synced collections |
+| `data/local/PictureRouter.kt` | Offline route planner: finds roads by colour in a picture of the map and searches a route over them; the saved format of a route's `shape`; GPX. Ported from the Hub's `shared/pictureroute.mjs`: change both, and keep both test files the same |
+| `ui/screens/MapRoutes.kt` | The planner on the map: draws the part of the map around a leg into a picture (tiles or GeoPDF), works out legs one by one, touch editing, the panel and the list of saved routes |
 | `data/local/` | Room database and DAOs, DataStore preferences (`ThemePreferences.kt`: Hub connection, AI, household and look), built-in templates and guides, calculators, map files, exports |
 | `notifications/`, `widget/`, `security/` | Reminders (WorkManager), home-screen readiness widget, app lock and backup encryption |
 

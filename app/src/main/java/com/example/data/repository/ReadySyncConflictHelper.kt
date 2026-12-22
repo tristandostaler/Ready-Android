@@ -48,6 +48,7 @@ object ReadySyncConflictHelper {
 
     fun displayValue(raw: Any?): String {
         if (raw == null || raw == JSONObject.NULL) return "—"
+        if (raw is JSONObject && raw.has("stops")) return "The line on the map"
         val s = raw.toString().trim()
         return if (s.isEmpty()) "—" else s
     }
