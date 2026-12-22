@@ -1003,6 +1003,7 @@ fun FieldsteadApp(
                                 isOnline = online,
                                 onBack = { navController.popBackStack() },
                                 onRefreshHubMaps = viewModel::refreshHubMaps,
+                                loadSavedTile = { src, z, x, y -> viewModel.mapTile(src, z, x, y, fetch = false) },
                                 loadTile = { src, z, x, y -> viewModel.mapTile(src, z, x, y) },
                                 onDownloadArea = viewModel::downloadMapArea,
                                 onOpenPdfMap = { viewModel.openHubMapPdf(it) },

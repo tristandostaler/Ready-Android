@@ -61,4 +61,20 @@ class MapMathTest {
         // The whole world at zoom 1 is 4 tiles, however wide the view.
         assertEquals(4L, MapMath.tileCount(0.5, 0.5, 0.5f, 3000, 3000, 1))
     }
+
+    @Test
+    fun coarserTileStandsInForAMissingOne() {
+        // Montréal at zoom 13 is inside the tile that covers it at zoom 5, 8 levels up.
+        assertEquals(tileOf(45.5017, -73.5673, 5), MapMath.ancestor(2421, 2930, 8))
+        // One level up: the odd column, even row is the top-right quarter.
+        assertEquals(listOf(128, 0, 128, 128), MapMath.ancestorPart(2421, 2930, 1, 256, 256).toList())
+        // 512 px tiles use their own size.
+        assertEquals(listOf(256, 0, 256, 256), MapMath.ancestorPart(2421, 2930, 1, 512, 512).toList())
+        // However far up, the part is at least a pixel and stays inside the picture.
+        for (d in 1..19) {
+            val last = (1 shl 19) - 1
+            val (x, y, w, h) = MapMath.ancestorPart(last, last, d, 256, 256)
+            assertTrue("$d levels", w >= 1 && h >= 1 && x + w <= 256 && y + h <= 256)
+        }
+    }
 }

@@ -158,6 +158,20 @@ internal object MapMath {
         }
         return out.distinct()
     }
+
+    /** The tile `levels` zooms up that covers tile (x, y). */
+    fun ancestor(x: Int, y: Int, levels: Int): Pair<Int, Int> = (x shr levels) to (y shr levels)
+
+    /**
+     * The part of the tile `levels` zooms up, a width×height picture, that covers tile (x, y): left, top, width,
+     * height in its pixels. Never smaller than one pixel, so any zoom can be drawn from any coarser tile.
+     */
+    fun ancestorPart(x: Int, y: Int, levels: Int, width: Int, height: Int): IntArray {
+        val f = 1L shl levels
+        val left = ((x % f) * width / f).toInt()
+        val top = ((y % f) * height / f).toInt()
+        return intArrayOf(left, top, (width / f).toInt().coerceAtLeast(1), (height / f).toInt().coerceAtLeast(1))
+    }
 }
 
 private fun lonToMx(lon: Double) = MapMath.lonToMx(lon)
@@ -210,6 +224,8 @@ fun OfflineMapScreen(
     onImportLocalMap: (uri: Uri, displayName: String?, onAdded: (FieldsteadRepository.HubMap) -> Unit) -> Unit,
     onDeleteLocalMap: (id: Long) -> Unit,
     isTileCached: (source: String, z: Int, x: Int, y: Int) -> Boolean,
+    /** A tile already on the phone, never downloaded: null when it is not saved. */
+    loadSavedTile: suspend (source: String, z: Int, x: Int, y: Int) -> ByteArray?,
     tileCacheSize: suspend () -> Long,
     onClearTileCache: suspend () -> Unit,
     isOnline: Boolean,
@@ -291,6 +307,8 @@ fun OfflineMapScreen(
     // Tiles decoded in memory; the phone's disk cache (repository) keeps them offline.
     val tiles = remember { mutableStateMapOf<String, ImageBitmap>() }
     val missing = remember { HashSet<String>() }
+    // Goes up when a tile turns out not to exist, so a coarser saved one is looked for in its place.
+    var missCount by remember { mutableIntStateOf(0) }
     // Downloads in flight, by tile key. They run in the screen's scope, so a pan or zoom never cancels them by
     // accident; only tiles that have left the view are cancelled on purpose.
     val jobs = remember { HashMap<String, Job>() }
@@ -392,7 +410,7 @@ fun OfflineMapScreen(
                     try { loadTile(src, z, x, y) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
                 }
                 val bmp = bytes?.let { b -> withContext(Dispatchers.Default) { runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() } }
-                if (bmp != null) tiles[key] = bmp else missing.add(key)
+                if (bmp != null) tiles[key] = bmp else { missing.add(key); missCount++ }
             } finally {
                 if (jobs[key] == coroutineContext[Job]) jobs.remove(key)
             }
@@ -416,9 +434,31 @@ fun OfflineMapScreen(
             launchLoad(key, src, z, x, y, download = true)
         }
         // Keep memory bounded: drop tiles far from the view (lower zooms stay longest, they fill gaps while loading).
+        // Coarser tiles covering the view are kept: they may be standing in for tiles that are not on the phone.
         if (tiles.size > 220) {
-            tiles.keys.filter { it !in wanted }.sortedByDescending { it.split('/').getOrNull(1)?.toIntOrNull() ?: 0 }
+            val standIns = visible.flatMapTo(HashSet()) { (z, x, y) ->
+                (1..z).map { d -> MapMath.ancestor(x, y, d).let { (px, py) -> "$src/${z - d}/$px/$py" } }
+            }
+            tiles.keys.filter { it !in wanted && it !in standIns }.sortedByDescending { it.split('/').getOrNull(1)?.toIntOrNull() ?: 0 }
                 .take(tiles.size - 150).forEach { tiles.remove(it) }
+        }
+    }
+    // Where a tile is not on the phone, load the closest coarser one that is, however far up, so the map can be
+    // enlarged past what was saved (blurry, but better than blank), and shows something while a tile downloads.
+    LaunchedEffect(source, visibleKeys, isOnline, missCount) {
+        val src = source
+        val gaps = visible.filterIndexed { i, _ -> visibleKeys[i] !in tiles }
+        for ((z, x, y) in gaps) {
+            val key = "$src/$z/$x/$y"
+            if (key !in missing && withContext(Dispatchers.IO) { isTileCached(src, z, x, y) }) continue // about to show
+            for (d in 1..(z - minZ)) {
+                val (px, py) = MapMath.ancestor(x, y, d)
+                val parentKey = "$src/${z - d}/$px/$py"
+                if (parentKey in tiles) break
+                val bytes = try { loadSavedTile(src, z - d, px, py) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+                val bmp = bytes?.let { b -> withContext(Dispatchers.Default) { runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() } }
+                if (bmp != null) { tiles[parentKey] = bmp; break }
+            }
         }
     }
     DisposableEffect(Unit) { onDispose { jobs.values.forEach { it.cancel() }; jobs.clear() } }
@@ -757,25 +797,19 @@ fun OfflineMapScreen(
                     if (img != null) {
                         drawImage(img, dstOffset = dst, dstSize = dstSize)
                     } else {
-                        // Show a lower-zoom tile, magnified, while this one loads (or when it is not cached).
-                        var drawn = false
-                        var pz = z - 1
-                        var d = 1
-                        while (!drawn && pz >= maxOf(0, z - 4)) {
-                            val f = 1 shl d
-                            val parent = tiles["$source/$pz/${wx / f}/${ty / f}"]
-                            if (parent != null) {
-                                val sub = 256 / f
-                                drawImage(
-                                    parent,
-                                    srcOffset = IntOffset((wx % f) * sub, (ty % f) * sub),
-                                    srcSize = IntSize(sub, sub),
-                                    dstOffset = dst,
-                                    dstSize = dstSize
-                                )
-                                drawn = true
-                            }
-                            pz--; d++
+                        // Show the closest coarser tile, magnified, while this one loads or when it is not on the phone.
+                        for (d in 1..(z - minZ)) {
+                            val (px, py) = MapMath.ancestor(wx, ty, d)
+                            val parent = tiles["$source/${z - d}/$px/$py"] ?: continue
+                            val (sx, sy, sw, sh) = MapMath.ancestorPart(wx, ty, d, parent.width, parent.height)
+                            drawImage(
+                                parent,
+                                srcOffset = IntOffset(sx, sy),
+                                srcSize = IntSize(sw, sh),
+                                dstOffset = dst,
+                                dstSize = dstSize
+                            )
+                            break
                         }
                     }
                 }
@@ -810,7 +844,7 @@ fun OfflineMapScreen(
                     color = MaterialTheme.colorScheme.tertiaryContainer,
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.align(Alignment.TopCenter).padding(8.dp)
-                ) { Text("Offline — showing saved tiles", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) }
+                ) { Text("Offline — saved tiles only, blurry where enlarged", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) }
             }
             progress?.let { (d, t) ->
                 if (d < t) Surface(
