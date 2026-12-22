@@ -133,6 +133,7 @@ import com.example.ui.components.ReadyCard
 import com.example.ui.components.ReadyIconTile
 import com.example.ui.components.ReadyTone
 import com.example.ui.components.readyAmbientBackground
+import com.example.ui.components.rememberTakePhoto
 import com.example.ui.theme.LocalFieldsteadStatusColors
 import com.example.ui.theme.ReadyAiGradientEnd
 import com.example.ui.theme.ReadyAiGradientStart
@@ -220,11 +221,11 @@ fun AssistantScreen(
             }
     }
 
-    // Zero-permission camera capture (TakePicturePreview returns thumbnail Bitmap directly)
-    val cameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicturePreview()
-    ) { bitmap: Bitmap? ->
-        if (bitmap != null && pendingAttachments.size < MAX_ATTACHMENTS) {
+    // Camera capture (returns a thumbnail Bitmap directly)
+    val takePhoto = rememberTakePhoto(
+        onMessage = { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+    ) { bitmap ->
+        if (pendingAttachments.size < MAX_ATTACHMENTS) {
             scope.launch {
                 val attachment = withContext(Dispatchers.Default) {
                     encodeBitmapToAttachment(bitmap, label = "Camera photo")
@@ -630,7 +631,7 @@ fun AssistantScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 IconButton(
-                                    onClick = { cameraLauncher.launch(null) },
+                                    onClick = takePhoto,
                                     enabled = pendingAttachments.size < MAX_ATTACHMENTS,
                                     modifier = Modifier.testTag("assistant_camera_button")
                                 ) {
