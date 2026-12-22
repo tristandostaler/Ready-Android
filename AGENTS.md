@@ -9,11 +9,17 @@ The project started in Google AI Studio, which is why the package is `com.exampl
 `Fieldstead*`. Those names are historical; the app is "Ready". Do not rename the `applicationId`
 (`com.aistudio.fieldstead.kpxmvr`) or the database file (`fieldstead_offline.db`): installed apps would lose their data.
 
+## Branches and pushing
+
+- **Never push a new branch to GitHub** unless the user says otherwise. Local branches are fine.
+- **Push finished work to `main`** unless the user says otherwise: `git push origin HEAD:main`. No need to ask first.
+  If the push is rejected, merge `origin/main` and push again; never force-push `main`.
+
 ## Shipping a change
 
 1. Bump **both** `versionCode` (+1) and `versionName` (`"<versionCode>.0"`) in `app/build.gradle.kts` for every change
    that reaches users. Documentation-only and test-only changes need no bump. Several changes in one session can share one.
-2. Run the tests (below), then commit. Pushing to `main` is the owner's call: ask unless they already said to.
+2. Run the tests (below), commit, then push to `main` (see above).
 3. The owner pulls `main` into Google AI Studio and publishes from there. AI Studio signs the app. Leave the
    `signingConfigs`, the build types' `signingConfig` lines and the secrets plugin in `app/build.gradle.kts` alone.
 
