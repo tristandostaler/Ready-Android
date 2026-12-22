@@ -33,6 +33,7 @@ class MainActivity : FragmentActivity() {
         val themePreferences = ThemePreferences(applicationContext)
         val repository = FieldsteadRepository(
             context = applicationContext,
+            database = db,
             guideDao = db.survivalGuideDao(),
             recordDao = db.readyRecordDao(),
             mutationDao = db.pendingMutationDao(),

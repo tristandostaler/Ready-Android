@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import androidx.room.withTransaction
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -122,6 +123,8 @@ private data class LocalUndoAction(
 
 class FieldsteadRepository(
     context: Context,
+    /** Used to apply a Hub refresh in one transaction, so screens never see the half-replaced data. */
+    private val database: androidx.room.RoomDatabase,
     private val guideDao: SurvivalGuideDao,
     private val recordDao: ReadyRecordDao,
     private val mutationDao: PendingMutationDao,
@@ -1772,52 +1775,57 @@ class FieldsteadRepository(
                         }
                     }
 
-                    // Hub is the source of truth: replace ALL non-queued local data (including starter seed data!)
-                    // while keeping queued offline mutations & open conflicts intact.
-                    recordDao.deleteAllClean()
-                    // Also remove any stale non-queued dirty records (e.g., local edits made before connecting that aren't in the queue)
-                    if (isInitialConnect) {
-                        ReadyCollections.ALL_SYNCED.forEach { col ->
-                            recordDao.getAllForCollection(col).forEach { rec ->
-                                if ((rec.collection to rec.recordId) !in protectedKeys) {
-                                    recordDao.deleteByKey(rec.collection, rec.recordId)
+                    // Delete and re-insert in ONE transaction: Room tells observers only once it commits, so the
+                    // dashboard goes straight from the old figures to the new ones instead of flashing the
+                    // emptied or half-filled database (wrong numbers for a moment on every launch sync).
+                    database.withTransaction {
+                        // Hub is the source of truth: replace ALL non-queued local data (including starter seed data!)
+                        // while keeping queued offline mutations & open conflicts intact.
+                        recordDao.deleteAllClean()
+                        // Also remove any stale non-queued dirty records (e.g., local edits made before connecting that aren't in the queue)
+                        if (isInitialConnect) {
+                            ReadyCollections.ALL_SYNCED.forEach { col ->
+                                recordDao.getAllForCollection(col).forEach { rec ->
+                                    if ((rec.collection to rec.recordId) !in protectedKeys) {
+                                        recordDao.deleteByKey(rec.collection, rec.recordId)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    val keys = dataObj.keys()
-                    while (keys.hasNext()) {
-                        val colName = keys.next()
-                        val arr: JSONArray = dataObj.optJSONArray(colName) ?: continue
-                        val toUpsert = mutableListOf<ReadyRecordEntity>()
-                        for (i in 0 until arr.length()) {
-                            val row = arr.optJSONObject(i) ?: continue
-                            val id = row.optLong("id", -1L)
-                            if (id <= 0L) continue
-                            if ((colName to id) in protectedKeys) continue
-                            localOnlyFields[colName to id]?.let { old ->
-                                val oldKeys = old.keys()
-                                while (oldKeys.hasNext()) {
-                                    val k = oldKeys.next()
-                                    if (!row.has(k)) row.put(k, old.get(k))
+                        val keys = dataObj.keys()
+                        while (keys.hasNext()) {
+                            val colName = keys.next()
+                            val arr: JSONArray = dataObj.optJSONArray(colName) ?: continue
+                            val toUpsert = mutableListOf<ReadyRecordEntity>()
+                            for (i in 0 until arr.length()) {
+                                val row = arr.optJSONObject(i) ?: continue
+                                val id = row.optLong("id", -1L)
+                                if (id <= 0L) continue
+                                if ((colName to id) in protectedKeys) continue
+                                localOnlyFields[colName to id]?.let { old ->
+                                    val oldKeys = old.keys()
+                                    while (oldKeys.hasNext()) {
+                                        val k = oldKeys.next()
+                                        if (!row.has(k)) row.put(k, old.get(k))
+                                    }
                                 }
-                            }
-                            val rowStr = row.toString()
-                            toUpsert.add(
-                                ReadyRecordEntity(
-                                    collection = colName,
-                                    recordId = id,
-                                    payloadJson = rowStr,
-                                    basePayloadJson = rowStr,
-                                    updatedAtMillis = now,
-                                    isDirty = false,
-                                    isDeleted = false
+                                val rowStr = row.toString()
+                                toUpsert.add(
+                                    ReadyRecordEntity(
+                                        collection = colName,
+                                        recordId = id,
+                                        payloadJson = rowStr,
+                                        basePayloadJson = rowStr,
+                                        updatedAtMillis = now,
+                                        isDirty = false,
+                                        isDeleted = false
+                                    )
                                 )
-                            )
-                        }
-                        if (toUpsert.isNotEmpty()) {
-                            recordDao.upsertAll(toUpsert)
+                            }
+                            if (toUpsert.isNotEmpty()) {
+                                recordDao.upsertAll(toUpsert)
+                            }
                         }
                     }
                 }
