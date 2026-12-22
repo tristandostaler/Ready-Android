@@ -1,0 +1,90 @@
+package com.example
+
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import com.example.data.model.ReadyPlanSettings
+import com.example.data.repository.FieldsteadRepository.HubMap
+import com.example.ui.screens.OfflineMapScreen
+import com.example.ui.theme.FieldsteadTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** The map keeps one slim bar on top; choosing, adding, removing maps and saved tiles are behind it. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w400dp-h850dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class OfflineMapPickerTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private fun map(id: Long, name: String, local: Boolean, format: String = "png", kind: String = "raster") =
+        HubMap(id, name, kind, format, 0, 16, null, 45.5, -73.5, 12, null, local)
+
+    @Test
+    fun everythingAboveTheMapIsInThePicker() {
+        var default: String? = null
+        var removed: Long? = null
+        var cleared = false
+        compose.setContent {
+            FieldsteadTheme {
+                OfflineMapScreen(
+                    planSettings = ReadyPlanSettings(homeLat = 45.5, homeLon = -73.5),
+                    defaultMapPref = "osm", onSetDefaultMap = { key, _ -> default = key },
+                    meetingPoints = emptyList(), waypoints = emptyList(),
+                    hubMaps = listOf(map(1, "Topo", false), map(2, "Trail guide", false, "pdf", "pdf"), map(3, "Roads", false, "pbf", "vector")),
+                    localMaps = listOf(map(4, "Cabin", true)),
+                    onImportLocalMap = { _, _, _ -> }, onDeleteLocalMap = { removed = it },
+                    isTileCached = { _, _, _, _ -> false }, loadSavedTile = { _, _, _, _ -> null }, loadTile = { _, _, _, _ -> null },
+                    tileCacheSize = { 5_000_000L }, onClearTileCache = { cleared = true },
+                    isOnline = false, onBack = {}, onRefreshHubMaps = {},
+                    onDownloadArea = { _, _, _ -> }, onOpenPdfMap = { Result.failure(Exception()) },
+                    onAddWaypoint = { _, _, _, _, _ -> }, onAddMeetingPoint = { _, _, _, _, _ -> },
+                    onSaveWaypoint = {}, onSaveMeetingPoint = { _, _, _, _, _, _, _ -> },
+                    onDeleteWaypoint = {}, onDeleteMeetingPoint = {},
+                    geocode = { Result.success(emptyList()) }, onSetHome = { _, _ -> }, onToast = {}
+                )
+            }
+        }
+        val bar = compose.onNodeWithTag("map_picker_button").getUnclippedBoundsInRoot()
+        assertTrue("the map starts right under the bar, not at ${bar.bottom}", bar.bottom <= 60.dp)
+        compose.mainClock.advanceTimeBy(2_000) // the saved size is measured after a pause
+
+        compose.onNodeWithTag("map_picker_button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("map_choice_osm").assertIsSelected()
+        compose.onNodeWithText("Trail guide").assertExists()
+        compose.onNodeWithText("Add map file").assertExists()
+        compose.onNodeWithText("1 vector map on the Hub (Roads)", substring = true).assertExists()
+
+        compose.onNodeWithContentDescription("Open Topo by default").performClick()
+        assertEquals("hub1", default)
+        compose.onNodeWithText("Use the same default as the Hub").performClick()
+        assertEquals("", default)
+
+        compose.onNodeWithText("Clear").performClick()
+        compose.onNodeWithText("Clear saved map tiles?").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(false, cleared)
+
+        compose.onNodeWithContentDescription("Remove Cabin").performClick()
+        compose.onNodeWithText("Remove").performClick()
+        assertEquals(4L, removed)
+
+        compose.onNodeWithTag("map_choice_hub1").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("map_picker_sheet").assertDoesNotExist()
+        compose.onNodeWithText("Topo").assertExists()
+    }
+}

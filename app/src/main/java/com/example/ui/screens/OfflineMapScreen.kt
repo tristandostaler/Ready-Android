@@ -20,7 +20,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.AssistChip
 import android.provider.OpenableColumns
 import android.net.Uri
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -372,6 +371,7 @@ fun OfflineMapScreen(
         }
     }
     var showPlaces by remember { mutableStateOf(false) }
+    var showMaps by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<MapPlace?>(null) }
     var confirmDelete by remember { mutableStateOf<MapPlace?>(null) }
     var selected by remember { mutableStateOf<MapMarker?>(null) }
@@ -608,105 +608,7 @@ fun OfflineMapScreen(
     }
 
     Column(modifier = modifier.fillMaxSize().statusBarsPadding()) {
-        SubPageTopBar("Map", onBack)
-        LazyRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            item { FilterChip(selected = source == "osm", onClick = { source = "osm"; sourcePicked = true }, label = { Text("Street map") }) }
-            items(tileMaps) { m -> FilterChip(selected = source == m.sourceKey, onClick = {
-                source = m.sourceKey
-                sourcePicked = true
-                // Jump to the map's area unless the view is already on it.
-                val c = MapMath.mxToLon(mx) to MapMath.myToLat(my)
-                val onIt = m.bounds?.let { b -> c.first in b[0]..b[2] && c.second in b[1]..b[3] } ?: (home != null)
-                if (m.centerLat != null && m.centerLon != null && !onIt) { mx = lonToMx(m.centerLon); my = latToMy(m.centerLat); zoom = (m.centerZoom ?: m.minZoom + 2).toFloat() }
-            }, label = { Text(if (m.local) "📱 ${m.name}" else m.name) }) }
-            items(pdfMaps) { m ->
-                FilterChip(selected = source == "pdf${m.id}", onClick = {
-                    if (m.georef != null) {
-                        source = "pdf${m.id}"
-                        sourcePicked = true
-                    } else scope.launch {
-                        // Not georeferenced: nothing can be placed on it, so it opens in the page viewer.
-                        onOpenPdfMap(m).onSuccess { pdfFile = m.name to it }.onFailure { onToast(it.message ?: "Could not open the map") }
-                    }
-                }, label = { Text("📄 ${m.name}") })
-            }
-            item {
-                AssistChip(
-                    onClick = { pickMapFile.launch(arrayOf("*/*")) },
-                    label = { Text("Add map file") },
-                    leadingIcon = { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)) }
-                )
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                if (source == defaultSource) "★ Opens by default" else "Opens on: ${sourceLabel(defaultSource)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-            if (source != defaultSource) {
-                TextButton(onClick = { onSetDefaultMap(source, sourceLabel(source)) }) { Text("Make default") }
-            }
-            if (defaultMapPref.isNotBlank()) {
-                TextButton(onClick = { onSetDefaultMap("", "") }) { Text("Same as the Hub") }
-            }
-        }
-        activeHub?.takeIf { it.local }?.let { m ->
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "On this phone · ${m.format.uppercase()} · zoom ${m.minZoom}–${m.maxZoom} · works offline",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = { confirmRemove = m }) { Text("Remove") }
-            }
-        }
-        if (source == "osm" || source.startsWith("hub")) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "Saved for offline: ${cacheBytes?.let { sizeLabel(it) } ?: "…"} · areas you view are kept, and refreshed monthly when online",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(enabled = (cacheBytes ?: 0L) > 0L, onClick = { confirmClear = true }) { Text("Clear") }
-            }
-        }
-        if (pdfMode) {
-            val g = gps
-            Text(
-                when {
-                    pdfError != null -> pdfError!!
-                    g != null && activePdf?.georef?.inside(g.latitude, g.longitude) == false -> "GeoPDF · you are outside this map"
-                    else -> "GeoPDF · long-press to add a place, tap a place for details"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (pdfError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp)
-            )
-        }
-        if (vectorMaps.isNotEmpty()) {
-            Text(
-                "${vectorMaps.size} vector map${if (vectorMaps.size == 1) "" else "s"} on the Hub (${vectorMaps.joinToString { it.name }}) can be viewed in the Hub's web app.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp)
-            )
-        }
+        MapTopBar(sourceLabel(source), onBack, onPickMap = { showMaps = true })
 
         // Keep the map filling the view top to bottom: no empty band past the poles.
         LaunchedEffect(my, zoom, size) {
@@ -841,19 +743,23 @@ fun OfflineMapScreen(
                     modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(4.dp).fillMaxWidth(if (full) 1f else 0.8f)
                         .background(Color.White.copy(alpha = 0.8f)).clickable { full = !full }.padding(horizontal = 4.dp))
             }
-            if (!isOnline && (source == "osm" || source.startsWith("hub"))) {
-                Surface(
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.align(Alignment.TopCenter).padding(8.dp)
-                ) { Text("Offline — saved tiles only, blurry where enlarged", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) }
-            }
-            progress?.let { (d, t) ->
-                if (d < t) Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 40.dp)
-                ) { Text("Saving tiles $d / $t", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) }
+            // Short notices float over the map, so they take room only while they matter.
+            Column(
+                modifier = Modifier.align(Alignment.TopCenter).padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val colors = MaterialTheme.colorScheme
+                if (!isOnline && (source == "osm" || source.startsWith("hub"))) {
+                    MapNotice("Offline — saved tiles only, blurry where enlarged", colors.tertiaryContainer)
+                }
+                if (pdfMode) {
+                    val g = gps
+                    val error = pdfError
+                    if (error != null) MapNotice(error, colors.errorContainer)
+                    else if (g != null && activePdf?.georef?.inside(g.latitude, g.longitude) == false) MapNotice("You are outside this map", colors.tertiaryContainer)
+                }
+                progress?.let { (d, t) -> if (d < t) MapNotice("Saving tiles $d / $t", colors.secondaryContainer) }
             }
 
             Column(
@@ -927,6 +833,63 @@ fun OfflineMapScreen(
                 }
             }
         }
+    }
+
+    if (showMaps) {
+        val choices = buildList {
+            add(MapChoice("osm", "Street map", "OpenStreetMap", onSelect = { source = "osm"; sourcePicked = true; showMaps = false }))
+            tileMaps.forEach { m ->
+                val zooms = "zoom ${m.minZoom}–${m.maxZoom}"
+                add(MapChoice(
+                    m.sourceKey, m.name,
+                    if (m.local) "On this phone · ${m.format.uppercase()} · $zooms · works offline" else "From the Hub · $zooms",
+                    onSelect = {
+                        source = m.sourceKey
+                        sourcePicked = true
+                        showMaps = false
+                        // Jump to the map's area unless the view is already on it.
+                        val c = MapMath.mxToLon(mx) to MapMath.myToLat(my)
+                        val onIt = m.bounds?.let { b -> c.first in b[0]..b[2] && c.second in b[1]..b[3] } ?: (home != null)
+                        if (m.centerLat != null && m.centerLon != null && !onIt) { mx = lonToMx(m.centerLon); my = latToMy(m.centerLat); zoom = (m.centerZoom ?: m.minZoom + 2).toFloat() }
+                    },
+                    onRemove = if (m.local) ({ confirmRemove = m }) else null
+                ))
+            }
+            pdfMaps.forEach { m ->
+                add(MapChoice(
+                    "pdf${m.id}", m.name,
+                    if (m.georef != null) "GeoPDF · shows your places and GPS position" else "PDF · opens in the page viewer",
+                    canBeDefault = m.georef != null,
+                    onSelect = {
+                        showMaps = false
+                        if (m.georef != null) {
+                            source = "pdf${m.id}"
+                            sourcePicked = true
+                        } else scope.launch {
+                            // Not georeferenced: nothing can be placed on it, so it opens in the page viewer.
+                            onOpenPdfMap(m).onSuccess { pdfFile = m.name to it }.onFailure { onToast(it.message ?: "Could not open the map") }
+                        }
+                    }
+                ))
+            }
+        }
+        MapPickerSheet(
+            maps = choices,
+            selectedKey = source,
+            defaultKey = defaultSource,
+            hasOwnDefault = defaultMapPref.isNotBlank(),
+            savedSize = cacheBytes?.let { sizeLabel(it) },
+            canClear = (cacheBytes ?: 0L) > 0L,
+            vectorMaps = vectorMaps.map { it.name },
+            onSetDefault = { key ->
+                sourcePicked = true // the new default is for next time: keep showing the current map
+                onSetDefaultMap(key, sourceLabel(key))
+            },
+            onUseHubDefault = { sourcePicked = true; onSetDefaultMap("", "") },
+            onAddFile = { showMaps = false; pickMapFile.launch(arrayOf("*/*")) },
+            onClearSaved = { confirmClear = true },
+            onDismiss = { showMaps = false }
+        )
     }
 
     adding?.let { what ->
@@ -1219,6 +1182,13 @@ private fun zoomDetail(lo: Int, hi: Int): String {
         else -> "house numbers"
     }
     return if (d(lo) == d(hi)) "Shows ${d(hi)}." else "From ${d(lo)} down to ${d(hi)}."
+}
+
+@Composable
+private fun MapNotice(text: String, color: Color) {
+    Surface(color = color, shape = RoundedCornerShape(8.dp)) {
+        Text(text, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+    }
 }
 
 private fun sizeLabel(bytes: Long): String = when {
