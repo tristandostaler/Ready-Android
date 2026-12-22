@@ -50,6 +50,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -63,6 +64,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
@@ -70,6 +72,7 @@ import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
@@ -100,12 +103,15 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -174,6 +180,8 @@ fun AssistantScreen(
     onOpenSettings: () -> Unit,
     onOpenConflicts: () -> Unit,
     onSendMessage: (String, List<AiImageAttachment>) -> Unit,
+    /** Sends a message in place of the user message with this id: that one and everything after it are dropped. */
+    onReplaceMessage: (Long, String, List<AiImageAttachment>) -> Unit,
     onStopStream: (Long?) -> Unit,
     onNewChat: () -> Unit,
     onSelectChat: (Long) -> Unit,
@@ -194,6 +202,45 @@ fun AssistantScreen(
 
     // Smart auto-scroll: pinned to bottom by default, unlocks immediately if user scrolls UP while streaming
     var autoScrollPinned by remember(activeChatId) { mutableStateOf(true) }
+
+    // While a message is replaced, it and what followed are hidden until the new one is saved
+    val visibleMessages = remember(messages, liveTurn?.replacesFromId) {
+        messages.takeWhile { it.id != liveTurn?.replacesFromId }
+    }
+
+    // Editing a sent message happens in the composer; what was being typed comes back afterwards
+    var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var draftBeforeEdit by remember { mutableStateOf("" to emptyList<AiImageAttachment>()) }
+    val editingMessage = visibleMessages.firstOrNull { it.id == editingId }
+    var confirmRetryId by remember { mutableStateOf<Long?>(null) }
+    val inputFocus = remember { FocusRequester() }
+
+    fun startEditing(msg: AiMessageEntity) {
+        if (editingMessage == null) draftBeforeEdit = inputText to pendingAttachments
+        editingId = msg.id
+        inputText = msg.content
+        pendingAttachments = msg.parsedAttachments()
+        runCatching { inputFocus.requestFocus() }
+    }
+
+    fun finishEditing() {
+        editingId = null
+        inputText = draftBeforeEdit.first
+        pendingAttachments = draftBeforeEdit.second
+        draftBeforeEdit = "" to emptyList()
+    }
+
+    fun resend(msg: AiMessageEntity) {
+        if (editingMessage != null) finishEditing()
+        autoScrollPinned = true
+        onReplaceMessage(msg.id, msg.content, msg.parsedAttachments())
+    }
+
+    /** Asks again for the answer to a user message; confirms first when that drops later messages or changed the plan. */
+    fun retry(msg: AiMessageEntity) {
+        val after = visibleMessages.dropWhile { it.id != msg.id }.drop(1)
+        if (after.size > 1 || after.any { it.parsedTools().isNotEmpty() }) confirmRetryId = msg.id else resend(msg)
+    }
 
     val isAtBottom by remember {
         derivedStateOf { !listState.canScrollForward }
@@ -339,11 +386,11 @@ fun AssistantScreen(
     }
 
     // Avoid showing duplicate user bubble once Room emits the persisted user message
-    val showLiveUserBubble = remember(messages, liveTurn) {
+    val showLiveUserBubble = remember(visibleMessages, liveTurn) {
         if (liveTurn == null) {
             false
         } else {
-            val last = messages.lastOrNull()
+            val last = visibleMessages.lastOrNull()
             !(last != null && last.role == "user" && last.content == liveTurn.userText)
         }
     }
@@ -363,10 +410,16 @@ fun AssistantScreen(
         val trimmed = inputText.trim()
         if ((trimmed.isNotEmpty() || pendingAttachments.isNotEmpty()) && liveTurn?.isStreaming != true) {
             val imgs = pendingAttachments
-            inputText = ""
-            pendingAttachments = emptyList()
+            val edited = editingMessage
             autoScrollPinned = true
-            onSendMessage(trimmed, imgs)
+            if (edited != null) {
+                finishEditing()
+                onReplaceMessage(edited.id, trimmed, imgs)
+            } else {
+                inputText = ""
+                pendingAttachments = emptyList()
+                onSendMessage(trimmed, imgs)
+            }
         }
     }
 
@@ -554,6 +607,25 @@ fun AssistantScreen(
                 ) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                    if (editingMessage != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Editing: sending replaces this message and everything after it. Changes already made to your plan stay.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = ::finishEditing, modifier = Modifier.testTag("assistant_cancel_edit")) {
+                                Text("Cancel")
+                            }
+                        }
+                    }
+
                     if (pendingAttachments.isNotEmpty()) {
                         LazyRow(
                             modifier = Modifier
@@ -619,6 +691,7 @@ fun AssistantScreen(
                                     keyboardActions = KeyboardActions(onSend = { submitCurrentMessage() }),
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .focusRequester(inputFocus)
                                         .onFocusChanged { isInputFocused = it.isFocused }
                                         .testTag("assistant_input")
                                 )
@@ -901,19 +974,24 @@ fun AssistantScreen(
                     }
                 }
 
-                items(messages, key = { it.id }) { msg ->
+                val idle = liveTurn?.isStreaming != true
+                items(visibleMessages, key = { it.id }) { msg ->
                     if (msg.role == "user") {
                         UserMessageBubble(
                             text = msg.content,
-                            attachments = msg.parsedAttachments()
+                            attachments = msg.parsedAttachments(),
+                            onEdit = if (idle) ({ startEditing(msg) }) else null,
+                            onRetry = if (idle && canSend) ({ retry(msg) }) else null
                         )
                     } else {
+                        val question = visibleMessages.takeWhile { it.id != msg.id }.lastOrNull { it.role == "user" }
                         AssistantMessageBlock(
                             text = msg.content,
                             reasoning = msg.reasoning,
                             tools = msg.parsedTools(),
                             batchId = msg.batchId,
                             isStreaming = false,
+                            onRetry = if (idle && canSend && question != null) ({ retry(question) }) else null,
                             onUndoBatch = onUndoBatch
                         )
                     }
@@ -941,11 +1019,24 @@ fun AssistantScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Icon(Icons.Filled.Warning, contentDescription = null, tint = statusColors.critical)
-                                    Text(
-                                        text = liveTurn.error,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
+                                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = liveTurn.error,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            autoScrollPinned = true
+                                            // The failed message may be saved already, or still waiting to replace an older one
+                                            val saved = if (showLiveUserBubble) null else visibleMessages.lastOrNull()?.id
+                                            val target = saved ?: liveTurn.replacesFromId?.takeIf { id -> messages.any { it.id == id } }
+                                            if (target != null) onReplaceMessage(target, liveTurn.userText, liveTurn.attachments)
+                                            else onSendMessage(liveTurn.userText, liveTurn.attachments)
+                                        },
+                                        modifier = Modifier.testTag("assistant_retry_failed")
+                                    ) { Text("Retry") }
                                 }
                             }
                         } else {
@@ -1011,6 +1102,29 @@ fun AssistantScreen(
                 }
             }
         }
+    }
+
+    confirmRetryId?.let { id ->
+        val msg = visibleMessages.firstOrNull { it.id == id }
+        AlertDialog(
+            onDismissRequest = { confirmRetryId = null },
+            title = { Text("Retry this message?") },
+            text = {
+                Text("Its answer and everything after it are replaced. Changes the assistant already made to your plan stay: use Undo changes first if you don't want them made twice.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRetryId = null
+                        msg?.let(::resend)
+                    },
+                    modifier = Modifier.testTag("assistant_confirm_retry")
+                ) { Text("Retry") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRetryId = null }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showHistoryDialog) {
@@ -1146,12 +1260,14 @@ private fun AttachmentPreviewChip(
 @Composable
 private fun UserMessageBubble(
     text: String,
-    attachments: List<AiImageAttachment> = emptyList()
+    attachments: List<AiImageAttachment> = emptyList(),
+    onEdit: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null
 ) {
     val sc = LocalFieldsteadStatusColors.current
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End
+        horizontalAlignment = Alignment.End
     ) {
         Surface(
             color = sc.accentSoft,
@@ -1181,15 +1297,36 @@ private fun UserMessageBubble(
                     }
                 }
                 if (text.isNotBlank()) {
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
         }
+        Row {
+            val clipboard = LocalClipboardManager.current
+            MessageAction(Icons.Filled.ContentCopy, "Copy message") { clipboard.setText(AnnotatedString(text)) }
+            if (onEdit != null) MessageAction(Icons.Filled.Edit, "Edit message", onEdit)
+            if (onRetry != null) MessageAction(Icons.Filled.Refresh, "Retry message", onRetry)
+        }
     }
+}
+
+@Composable
+private fun MessageAction(icon: ImageVector, description: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(icon, contentDescription = description, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+    }
+}
+
+/** Finished text can be selected; while it is still being written the selection would keep moving. */
+@Composable
+private fun SelectableWhen(enabled: Boolean, content: @Composable () -> Unit) {
+    if (enabled) SelectionContainer { content() } else content()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1201,6 +1338,7 @@ private fun AssistantMessageBlock(
     batchId: String?,
     isStreaming: Boolean,
     sourceLabel: String = "",
+    onRetry: (() -> Unit)? = null,
     onUndoBatch: (String) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
@@ -1267,12 +1405,14 @@ private fun AssistantMessageBlock(
                     AnimatedVisibility(visible = showReasoning) {
                         Column {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            Text(
-                                text = reasoning,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                            SelectableWhen(!isStreaming) {
+                                Text(
+                                    text = reasoning,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1302,12 +1442,14 @@ private fun AssistantMessageBlock(
 
         if (text.isNotBlank()) {
             ReadyCard(cornerRadius = 14.dp) {
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(14.dp)
-                )
+                SelectableWhen(!isStreaming) {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
             }
         } else if (isStreaming && reasoning.isBlank()) {
             Row(
@@ -1324,7 +1466,7 @@ private fun AssistantMessageBlock(
             }
         }
 
-        if (!isStreaming && (text.isNotBlank() || !batchId.isNullOrBlank())) {
+        if (!isStreaming && (text.isNotBlank() || !batchId.isNullOrBlank() || onRetry != null)) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1345,6 +1487,17 @@ private fun AssistantMessageBlock(
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(if (copied) "Copied" else "Copy", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (onRetry != null) {
+                    OutlinedButton(
+                        onClick = onRetry,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Retry", style = MaterialTheme.typography.labelMedium)
                     }
                 }
                 if (!batchId.isNullOrBlank()) {

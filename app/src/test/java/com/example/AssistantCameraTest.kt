@@ -70,7 +70,7 @@ class AssistantCameraTest {
                     chats = emptyList(), activeChatId = null, messages = emptyList(),
                     liveTurn = null, liveTurnsByChat = emptyMap(), initialPrompt = null,
                     onConsumeInitialPrompt = {}, onBack = {}, onOpenSettings = {}, onOpenConflicts = {},
-                    onSendMessage = { _, _ -> }, onStopStream = {}, onNewChat = {}, onSelectChat = {},
+                    onSendMessage = { _, _ -> }, onReplaceMessage = { _, _, _ -> }, onStopStream = {}, onNewChat = {}, onSelectChat = {},
                     onDeleteChat = {}, onUndoBatch = {}
                 )
             }

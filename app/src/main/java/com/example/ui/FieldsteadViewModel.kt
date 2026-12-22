@@ -70,6 +70,7 @@ import com.example.data.repository.ReadyReadinessCalculator
 import com.example.data.repository.SyncStatusSnapshot
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1670,7 +1671,8 @@ class FieldsteadViewModel(
     fun sendAiMessage(
         text: String,
         attachments: List<AiImageAttachment> = emptyList(),
-        pageContext: String = ""
+        pageContext: String = "",
+        replaceFromId: Long? = null
     ) {
         val clean = text.trim()
         if (clean.isEmpty() && attachments.isEmpty()) return
@@ -1692,14 +1694,14 @@ class FieldsteadViewModel(
             // Cancel only an existing stream on THIS specific chat; other chats keep running concurrently
             aiStreamJobs.remove(chatId)?.cancel()
 
-            _liveTurnsByChat.update { map ->
-                map + (chatId to LiveAssistantTurn(
-                    chatId = chatId,
-                    userText = displayUserText,
-                    attachments = attachments,
-                    isStreaming = true
-                ))
-            }
+            val turn = LiveAssistantTurn(
+                chatId = chatId,
+                userText = displayUserText,
+                attachments = attachments,
+                isStreaming = true,
+                replacesFromId = replaceFromId
+            )
+            _liveTurnsByChat.update { it + (chatId to turn) }
 
             val job = viewModelScope.launch {
                 val result = repository.sendAssistantMessage(
@@ -1709,21 +1711,15 @@ class FieldsteadViewModel(
                     pageContext = pageContext,
                     currentMetrics = readyMetrics.value ?: ReadyDashboardMetrics.EMPTY,
                     hubStatus = _hubAiStatus.value,
+                    replaceFromId = replaceFromId,
                     onStreamUpdate = { sourceLabel, liveText, liveReason, tools ->
-                        _liveTurnsByChat.update { map ->
-                            map + (chatId to LiveAssistantTurn(
-                                chatId = chatId,
-                                userText = displayUserText,
-                                attachments = attachments,
-                                text = liveText,
-                                reasoning = liveReason,
-                                tools = tools,
-                                sourceLabel = sourceLabel,
-                                isStreaming = true
-                            ))
+                        _liveTurnsByChat.update {
+                            it + (chatId to turn.copy(text = liveText, reasoning = liveReason, tools = tools, sourceLabel = sourceLabel))
                         }
                     }
                 )
+                // Stopped, or replaced by a retry: the chat's live turn is no longer this one's to change
+                ensureActive()
                 aiStreamJobs.remove(chatId)
                 result.onSuccess { (_, turnResult) ->
                     if (turnResult.hubChatId != null && !_hubAiStatus.value.active) {
@@ -1742,14 +1738,8 @@ class FieldsteadViewModel(
                     }
                     _liveTurnsByChat.update { it - chatId }
                 }.onFailure { err ->
-                    _liveTurnsByChat.update { map ->
-                        map + (chatId to LiveAssistantTurn(
-                            chatId = chatId,
-                            userText = displayUserText,
-                            attachments = attachments,
-                            isStreaming = false,
-                            error = err.message ?: "Assistant request failed"
-                        ))
+                    _liveTurnsByChat.update {
+                        it + (chatId to turn.copy(isStreaming = false, error = err.message ?: "Assistant request failed"))
                     }
                 }
             }

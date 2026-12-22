@@ -156,7 +156,9 @@ data class LiveAssistantTurn(
     val tools: List<AiToolChip> = emptyList(),
     val sourceLabel: String = "",
     val isStreaming: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    /** The user message being edited or retried: it and everything after it are replaced by this turn. */
+    val replacesFromId: Long? = null
 )
 
 data class AiConflictMergeProposal(
