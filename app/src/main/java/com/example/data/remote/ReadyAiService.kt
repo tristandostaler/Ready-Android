@@ -10,14 +10,21 @@ import com.example.data.model.HubAiStatus
 import com.example.data.model.LocalAiTestResult
 import com.example.data.model.ReadyCollections
 import com.example.data.model.SyncConflictEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -30,11 +37,28 @@ data class AiTurnResult(
     val hubChatId: Long? = null,
     val batchId: String? = null,
     val changesCount: Int = 0,
-    val updatedSessionCookie: String? = null
+    val updatedSessionCookie: String? = null,
+    /** Id of the saved answer in the phone's database. */
+    val savedMessageId: Long? = null
 )
 
 interface LocalAiToolExecutor {
     suspend fun executeTool(name: String, args: JSONObject): Pair<String, String> // (summary, jsonResult)
+}
+
+/**
+ * Runs the call, closing its connection as soon as the coroutine is cancelled (Stop, or a deleted chat): a blocking read
+ * would otherwise go on until the server's next line, and the server would keep writing the answer.
+ */
+private suspend fun <T> Call.executeUntilCancelled(block: suspend (Response) -> T): T = coroutineScope {
+    val closer = launch(start = CoroutineStart.UNDISPATCHED) {
+        try { awaitCancellation() } finally { this@executeUntilCancelled.cancel() }
+    }
+    try {
+        execute().use { block(it) }
+    } finally {
+        closer.cancel()
+    }
 }
 
 /** Photos as the Hub's chat endpoint takes them: a list of data URLs. It refuses anything else. */
@@ -286,7 +310,7 @@ class ReadyAiService {
         var batchId: String? = null
         var changes = 0
 
-        client.newCall(req).execute().use { resp ->
+        client.newCall(req).executeUntilCancelled { resp ->
             if (!resp.isSuccessful) {
                 val errBody = resp.body?.string().orEmpty()
                 val errMsg = runCatching { JSONObject(errBody).optString("error") }.getOrNull()
@@ -494,6 +518,7 @@ class ReadyAiService {
             messages.put(assistantMsg)
 
             for (tc in roundResult.toolCalls) {
+                currentCoroutineContext().ensureActive()
                 val runningChip = AiToolChip(id = tc.id, label = friendlyToolLabel(tc.name), status = "running")
                 allTools.add(runningChip)
                 onUpdate(textSb.toString(), reasonSb.toString(), allTools.toList())
@@ -505,6 +530,8 @@ class ReadyAiService {
                         totalChanges++
                     }
                     Triple(sum, res, false)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Triple(e.message ?: "Failed", JSONObject().put("error", e.message ?: "Error").toString(), true)
                 }
@@ -645,7 +672,7 @@ class ReadyAiService {
         val visionRejected: Boolean = false
     )
 
-    private fun executeLocalCompletionRound(
+    private suspend fun executeLocalCompletionRound(
         baseUrl: String,
         apiKey: String,
         model: String,
@@ -670,16 +697,16 @@ class ReadyAiService {
             reqBuilder.header("Authorization", "Bearer ${sanitizeHeader(apiKey)}")
         }
 
-        client.newCall(reqBuilder.build()).execute().use { resp ->
+        return client.newCall(reqBuilder.build()).executeUntilCancelled { resp ->
             if (!resp.isSuccessful) {
                 val errBody = resp.body?.string().orEmpty()
                 if ((resp.code == 400 || resp.code == 422) &&
                     (errBody.contains("image", ignoreCase = true) || errBody.contains("vision", ignoreCase = true) || errBody.contains("multimodal", ignoreCase = true))
                 ) {
-                    return LocalRoundResult(text = "", toolCalls = emptyList(), visionRejected = true)
+                    return@executeUntilCancelled LocalRoundResult(text = "", toolCalls = emptyList(), visionRejected = true)
                 }
                 if (includeTools && (resp.code == 400 || resp.code == 422) && errBody.contains("tool", ignoreCase = true)) {
-                    return LocalRoundResult(text = "", toolCalls = emptyList(), toolsRejected = true)
+                    return@executeUntilCancelled LocalRoundResult(text = "", toolCalls = emptyList(), toolsRejected = true)
                 }
                 val parsedErr = runCatching {
                     JSONObject(errBody).optJSONObject("error")?.optString("message")
@@ -711,7 +738,7 @@ class ReadyAiService {
                         )
                     }
                 }
-                return LocalRoundResult(text = content, toolCalls = toolCalls)
+                return@executeUntilCancelled LocalRoundResult(text = content, toolCalls = toolCalls)
             }
 
             val source = resp.body?.source() ?: throw IOException("Empty response from AI provider")
@@ -719,6 +746,7 @@ class ReadyAiService {
             val tcBuilders = linkedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>()
 
             while (!source.exhausted()) {
+                currentCoroutineContext().ensureActive()
                 val line = source.readUtf8Line() ?: break
                 if (!line.startsWith("data:")) continue
                 val payload = line.removePrefix("data:").trim()
@@ -762,7 +790,7 @@ class ReadyAiService {
                     argumentsJson = argsSb.toString().ifBlank { "{}" }
                 )
             }
-            return LocalRoundResult(text = textAcc.toString(), toolCalls = parsedCalls)
+            LocalRoundResult(text = textAcc.toString(), toolCalls = parsedCalls)
         }
     }
 

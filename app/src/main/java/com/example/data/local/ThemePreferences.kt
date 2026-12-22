@@ -93,6 +93,7 @@ data class AiConfig(
     val localModel: String = "",
     val localApiKey: String = "",
     val hubModel: String = "",
+    /** Custom instructions; the same text as the Hub's "ai_instructions" setting once synced. */
     val customSystemPrompt: String = ""
 ) {
     val normalizedLocalUrl: String
@@ -318,6 +319,7 @@ class ThemePreferences(private val context: Context) {
     private val keyAiLocalApiKey = stringPreferencesKey("ready_ai_local_api_key")
     private val keyAiHubModel = stringPreferencesKey("ready_ai_hub_model")
     private val keyAiCustomPrompt = stringPreferencesKey("ready_ai_custom_prompt")
+    private val keyAiCustomPromptHub = stringPreferencesKey("ready_ai_custom_prompt_hub")
 
     // Offline reminders & Biometric vault lock
     private val keyRemindersEnabled = booleanPreferencesKey("ready_reminders_enabled")
@@ -514,8 +516,7 @@ class ThemePreferences(private val context: Context) {
         localBaseUrl: String,
         localModel: String,
         localApiKey: String,
-        hubModel: String,
-        customSystemPrompt: String = ""
+        hubModel: String
     ) {
         context.dataStore.edit { prefs ->
             prefs[keyAiMode] = mode.name
@@ -524,9 +525,18 @@ class ThemePreferences(private val context: Context) {
             prefs[keyAiLocalModel] = localModel.trim()
             prefs[keyAiLocalApiKey] = localApiKey.trim()
             prefs[keyAiHubModel] = hubModel.trim()
-            prefs[keyAiCustomPrompt] = customSystemPrompt.trim()
         }
     }
+
+    /** [hub] is the address of the Hub this text was last agreed with; null leaves it as it is. */
+    suspend fun saveAiInstructions(text: String, hub: String? = null) {
+        context.dataStore.edit { prefs ->
+            prefs[keyAiCustomPrompt] = text.trim()
+            if (hub != null) prefs[keyAiCustomPromptHub] = hub
+        }
+    }
+
+    suspend fun aiInstructionsHub(): String = context.dataStore.data.first()[keyAiCustomPromptHub].orEmpty()
 
     suspend fun clearLocalAiCredentials() {
         context.dataStore.edit { prefs ->

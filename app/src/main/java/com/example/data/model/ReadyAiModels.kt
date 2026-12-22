@@ -158,7 +158,9 @@ data class LiveAssistantTurn(
     val isStreaming: Boolean = false,
     val error: String? = null,
     /** The user message being edited or retried: it and everything after it are replaced by this turn. */
-    val replacesFromId: Long? = null
+    val replacesFromId: Long? = null,
+    /** Set once the finished answer is saved: from then on the saved message is shown instead, as soon as it is loaded. */
+    val savedMessageId: Long? = null
 )
 
 data class AiConflictMergeProposal(

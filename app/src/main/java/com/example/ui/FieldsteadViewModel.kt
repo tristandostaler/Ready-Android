@@ -84,6 +84,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -381,6 +382,10 @@ class FieldsteadViewModel(
     val hubAiStatus: StateFlow<HubAiStatus> = _hubAiStatus.asStateFlow()
 
     private val aiStreamJobs = mutableMapOf<Long, Job>()
+
+    /** Chats whose answer finished while another one was open. */
+    private val _unreadAiChats = MutableStateFlow<Set<Long>>(emptySet())
+    val unreadAiChats: StateFlow<Set<Long>> = _unreadAiChats.asStateFlow()
 
     fun setInventoryCategoryPreselect(cat: String?) {
         _inventoryCategoryPreselect.value = cat
@@ -1603,12 +1608,21 @@ class FieldsteadViewModel(
         baseUrl: String,
         model: String,
         apiKey: String,
-        hubModel: String,
-        customSystemPrompt: String = ""
+        hubModel: String
     ) {
         viewModelScope.launch {
-            themePreferences.saveAiConfig(mode, preset, baseUrl, model, apiKey, hubModel, customSystemPrompt)
+            themePreferences.saveAiConfig(mode, preset, baseUrl, model, apiKey, hubModel)
             _syncToast.value = "AI settings saved"
+        }
+    }
+
+    val hubKnowsAiInstructions: StateFlow<Boolean> = repository.hubKnowsAiInstructions
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    fun saveAiInstructions(text: String) {
+        viewModelScope.launch {
+            repository.saveAiInstructions(text)
+            _syncToast.value = "Custom instructions saved"
         }
     }
 
@@ -1639,11 +1653,13 @@ class FieldsteadViewModel(
     fun selectAiChat(chatId: Long) {
         // Switching chats never cancels active background streams
         _activeAiChatId.value = chatId
+        _unreadAiChats.update { it - chatId }
     }
 
     fun deleteAiChat(chatId: Long) {
         aiStreamJobs.remove(chatId)?.cancel()
         _liveTurnsByChat.update { it - chatId }
+        _unreadAiChats.update { it - chatId }
         viewModelScope.launch {
             repository.deleteAiChat(chatId)
             if (_activeAiChatId.value == chatId) {
@@ -1711,6 +1727,7 @@ class FieldsteadViewModel(
             _liveTurnsByChat.update { it + (chatId to turn) }
 
             val job = viewModelScope.launch {
+                val thisTurn = coroutineContext.job
                 val result = repository.sendAssistantMessage(
                     chatId = chatId,
                     userText = displayUserText,
@@ -1720,8 +1737,10 @@ class FieldsteadViewModel(
                     hubStatus = _hubAiStatus.value,
                     replaceFromId = replaceFromId,
                     onStreamUpdate = { sourceLabel, liveText, liveReason, tools ->
+                        // A word that arrives after Stop must not bring the answer back
                         _liveTurnsByChat.update {
-                            it + (chatId to turn.copy(text = liveText, reasoning = liveReason, tools = tools, sourceLabel = sourceLabel))
+                            if (!thisTurn.isActive) it
+                            else it + (chatId to turn.copy(text = liveText, reasoning = liveReason, tools = tools, sourceLabel = sourceLabel))
                         }
                     }
                 )
@@ -1743,7 +1762,10 @@ class FieldsteadViewModel(
                             refreshHubAiStatus()
                         }
                     }
-                    _liveTurnsByChat.update { it - chatId }
+                    _liveTurnsByChat.update {
+                        it + (chatId to turn.copy(text = turnResult.text, reasoning = turnResult.reasoning, tools = turnResult.tools, isStreaming = false, savedMessageId = turnResult.savedMessageId))
+                    }
+                    if (_activeAiChatId.value != chatId) _unreadAiChats.update { it + chatId }
                 }.onFailure { err ->
                     _liveTurnsByChat.update {
                         it + (chatId to turn.copy(isStreaming = false, error = err.message ?: "Assistant request failed"))

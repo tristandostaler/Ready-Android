@@ -89,6 +89,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
@@ -122,6 +123,18 @@ private data class LocalUndoAction(
     val recordId: Long,
     val previousEntity: ReadyRecordEntity? // null means record was newly created
 )
+
+private const val AI_INSTRUCTIONS = "ai_instructions"
+
+/** Longest custom instructions for the assistant; the Hub uses the same limit. */
+const val AI_INSTRUCTIONS_MAX = 8000
+
+/** Joins the Hub's and the phone's custom instructions so that neither is lost, without repeating one in the other. */
+internal fun mergeAiInstructions(hub: String, phone: String): String = when {
+    hub.contains(phone) -> hub
+    phone.contains(hub) -> phone
+    else -> "$hub\n\n$phone"
+}
 
 class FieldsteadRepository(
     context: Context,
@@ -1833,6 +1846,7 @@ class FieldsteadRepository(
                             expiryWarnDays = settingsObj.optInt("expiry_warn_days", cur.expiryWarnDays).coerceIn(7, 365)
                         )
                     )
+                    adoptHubAiInstructions(settingsObj, activeConfig.effectiveBaseUrl)
                 }
 
                 if (dataObj != null) {
@@ -2515,7 +2529,7 @@ class FieldsteadRepository(
                 }
             }
 
-            aiDao.insertMessage(
+            val savedId = aiDao.insertMessage(
                 AiMessageEntity(
                     chatId = chatId,
                     role = "assistant",
@@ -2531,10 +2545,32 @@ class FieldsteadRepository(
                 title = existingChat?.title?.ifBlank { displayUserText.take(48) } ?: displayUserText.take(48),
                 updatedAt = System.currentTimeMillis()
             )
-            Result.success(chatId to turnResult)
+            Result.success(chatId to turnResult.copy(savedMessageId = savedId))
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    // ---------------- Custom instructions for the assistant ----------------
+    // The Hub's "ai_instructions" setting, with a copy on the phone for the local AI and for use without a Hub.
+
+    /** False with a Hub older than 1.47, which refuses settings it doesn't know. */
+    val hubKnowsAiInstructions: Flow<Boolean> = observePlanSettings().map { it.has(AI_INSTRUCTIONS) }
+
+    suspend fun saveAiInstructions(text: String) {
+        val clean = text.trim().take(AI_INSTRUCTIONS_MAX)
+        themePreferences.saveAiInstructions(clean)
+        if (hubKnowsAiInstructions.first()) savePlanSettings(JSONObject().put(AI_INSTRUCTIONS, clean))
+    }
+
+    /** After a sync: the Hub's text is the one in use, except that the first time the phone's own is added to it. */
+    private suspend fun adoptHubAiInstructions(hubSettings: JSONObject, hub: String) {
+        if (!hubSettings.has(AI_INSTRUCTIONS)) return
+        val theirs = hubSettings.optString(AI_INSTRUCTIONS).trim()
+        val joined = if (themePreferences.aiInstructionsHub() == hub) theirs
+        else mergeAiInstructions(theirs, themePreferences.getAiConfigSnapshot().customSystemPrompt)
+        themePreferences.saveAiInstructions(joined, hub)
+        if (joined != theirs) savePlanSettings(JSONObject().put(AI_INSTRUCTIONS, joined))
     }
 
     // ---------------- Hub plan settings (PACE, check-ins, emergency numbers, shut-offs…) ----------------

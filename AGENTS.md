@@ -102,6 +102,8 @@ Everything is under `app/src/main/java/com/example/`.
 - **Linked places:** a waypoint and the meeting points linked to it (`waypoint_id`) share coordinates.
   `moveLinkedPlaces` moves them together on the phone, as the Hub does in `server/crud.mjs`.
 - **Fields the Hub doesn't know** are kept on the phone by `withLocalOnlyFields`. Go through it when storing a Hub record.
+- **Custom instructions for the assistant** are the Hub's `ai_instructions` setting, with a copy in the phone's preferences
+  for the local AI. Save them with `saveAiInstructions`; the first sync with a Hub joins both texts (`adoptHubAiInstructions`).
 - **Replace Hub data in one transaction**, so screens never show half-loaded figures. Figures are null until every
   source has loaded; show nothing rather than zeros.
 

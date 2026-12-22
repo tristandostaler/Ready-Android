@@ -232,6 +232,8 @@ fun FieldsteadApp(
     val categoryPreselect by viewModel.inventoryCategoryPreselect.collectAsStateWithLifecycle()
     val aiChats by viewModel.aiChats.collectAsStateWithLifecycle()
     val activeAiChatId by viewModel.activeAiChatId.collectAsStateWithLifecycle()
+    val unreadAiChats by viewModel.unreadAiChats.collectAsStateWithLifecycle()
+    val hubKnowsAiInstructions by viewModel.hubKnowsAiInstructions.collectAsStateWithLifecycle()
     val activeAiMessages by viewModel.activeAiMessages.collectAsStateWithLifecycle()
     val liveAssistantTurn by viewModel.liveAssistantTurn.collectAsStateWithLifecycle()
     val liveTurnsByChat by viewModel.liveTurnsByChat.collectAsStateWithLifecycle()
@@ -629,6 +631,7 @@ fun FieldsteadApp(
                                 messages = activeAiMessages,
                                 liveTurn = liveAssistantTurn,
                                 liveTurnsByChat = liveTurnsByChat,
+                                unreadChats = unreadAiChats,
                                 initialPrompt = pendingAssistantPrompt,
                                 onConsumeInitialPrompt = { pendingAssistantPrompt = null },
                                 onBack = { navController.popBackStack() },
@@ -757,6 +760,8 @@ fun FieldsteadApp(
                                 onRefreshHubAiStatus = viewModel::refreshHubAiStatus,
                                 onSaveHubAiApiKey = viewModel::saveHubAiApiKey,
                                 onSaveAiConfig = viewModel::saveLocalAiConfig,
+                                hubKnowsAiInstructions = hubKnowsAiInstructions,
+                                onSaveAiInstructions = viewModel::saveAiInstructions,
                                 onTestLocalAi = viewModel::testLocalAiProvider,
                                 onTestAndSave = viewModel::testAndSaveServer,
                                 onSaveOffline = viewModel::saveServerOffline,

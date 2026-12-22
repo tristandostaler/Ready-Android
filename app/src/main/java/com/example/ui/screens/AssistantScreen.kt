@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -119,6 +120,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -172,6 +175,8 @@ fun AssistantScreen(
     messages: List<AiMessageEntity>,
     liveTurn: LiveAssistantTurn?,
     liveTurnsByChat: Map<Long, LiveAssistantTurn>,
+    /** Chats whose answer finished while another chat was open. */
+    unreadChats: Set<Long> = emptySet(),
     initialPrompt: String?,
     onConsumeInitialPrompt: () -> Unit,
     onBack: () -> Unit,
@@ -198,8 +203,9 @@ fun AssistantScreen(
     var showHistoryDialog by remember { mutableStateOf(false) }
     val isImeVisible = WindowInsets.isImeVisible
 
-    // Smart auto-scroll: pinned to bottom by default, unlocks immediately if user scrolls UP while streaming
-    var autoScrollPinned by remember(activeChatId) { mutableStateOf(true) }
+    // Follows the answer until the user scrolls up, and again once they are back at the bottom. One state for every
+    // chat: keyed to the chat, the scroll listener below would keep changing the state of the first one.
+    var autoScrollPinned by remember { mutableStateOf(true) }
 
     // While a message is replaced, it and what followed are hidden until the new one is saved
     val visibleMessages = remember(messages, liveTurn?.replacesFromId) {
@@ -246,24 +252,33 @@ fun AssistantScreen(
 
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                // Dragging finger DOWN (available.y > 0) scrolls the list UP toward older messages
-                if (source == NestedScrollSource.UserInput && available.y > 4f) {
-                    autoScrollPinned = false
-                }
+            // Only the user's own scrolling gets here, never scrollToItem
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (consumed.y > 0f) autoScrollPinned = false // moved toward older messages
+                else if (available.y < 0f) autoScrollPinned = true // pushed against the bottom
                 return Offset.Zero
             }
         }
     }
 
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress to isAtBottom }
-            .distinctUntilChanged()
-            .collect { (scrolling, atBottom) ->
-                if (!scrolling && atBottom) {
-                    autoScrollPinned = true
-                }
-            }
+    // Each chat keeps the text and photos being typed in it (0 = the new chat)
+    var draftChat by rememberSaveable { mutableStateOf(activeChatId ?: 0L) }
+    val draftTexts = rememberSaveable { HashMap<Long, String>() }
+    val draftAttachments = remember { HashMap<Long, List<AiImageAttachment>>() }
+    LaunchedEffect(activeChatId) {
+        autoScrollPinned = true
+        val opened = activeChatId ?: 0L
+        if (opened == draftChat) return@LaunchedEffect
+        if (editingId != null) finishEditing()
+        // The new chat just got its id because its first message was sent: what is typed since then stays
+        val justCreated = draftChat == 0L && opened !in draftTexts && liveTurnsByChat[opened]?.isStreaming == true && messages.size <= 1
+        if (!justCreated) {
+            draftTexts[draftChat] = inputText
+            draftAttachments[draftChat] = pendingAttachments
+            inputText = draftTexts[opened].orEmpty()
+            pendingAttachments = draftAttachments[opened].orEmpty()
+        }
+        draftChat = opened
     }
 
     // Camera capture (returns a thumbnail Bitmap directly)
@@ -353,7 +368,7 @@ fun AssistantScreen(
     }
 
     val engineSubtitle = when {
-        activeStreamingCount > 1 -> "$activeStreamingCount chats streaming concurrently"
+        activeStreamingCount > 1 -> "$activeStreamingCount chats answering at once"
         aiConfig.mode == AiMode.HUB && hubAvailable -> {
             if (hubAiStatus.active) "Ready Hub · ${aiConfig.hubModel.ifBlank { "DeepSeek" }}"
             else if (serverConfig.authMode == ServerAuthMode.HOME_ASSISTANT) "Ready Hub · Home Assistant"
@@ -385,19 +400,22 @@ fun AssistantScreen(
         }
     }
 
+    // A finished answer stays up until its saved copy is loaded, so the list never shrinks or shows it twice
+    val shownTurn = liveTurn?.takeUnless { t -> t.savedMessageId != null && messages.any { it.id == t.savedMessageId } }
+
     // Avoid showing duplicate user bubble once Room emits the persisted user message
-    val showLiveUserBubble = remember(visibleMessages, liveTurn) {
-        if (liveTurn == null) {
+    val showLiveUserBubble = remember(visibleMessages, shownTurn) {
+        if (shownTurn == null) {
             false
         } else {
             val last = visibleMessages.lastOrNull()
-            !(last != null && last.role == "user" && last.content == liveTurn.userText)
+            !(last != null && last.role == "user" && last.content == shownTurn.userText)
         }
     }
 
     // Scroll to bottom ONLY while pinned — never fights user scrolling up
     val streamScrollTrigger = (liveTurn?.text?.length ?: 0) + (liveTurn?.reasoning?.length ?: 0) + (liveTurn?.tools?.size ?: 0)
-    LaunchedEffect(activeChatId, messages.size, streamScrollTrigger, autoScrollPinned, isImeVisible) {
+    LaunchedEffect(activeChatId, messages.size, streamScrollTrigger, liveTurn?.isStreaming, autoScrollPinned, isImeVisible) {
         if (autoScrollPinned) {
             val totalItems = listState.layoutInfo.totalItemsCount
             if (totalItems > 0) {
@@ -500,8 +518,8 @@ fun AssistantScreen(
                         }
                     }
 
-                    // Concurrent multi-chat switcher strip (collapses while typing to maximize reading area)
-                    AnimatedVisibility(visible = !isImeVisible && (chats.isNotEmpty() || activeStreamingCount > 0)) {
+                    // Chat switcher (hidden while typing to leave room for reading, unless a chat is answering)
+                    AnimatedVisibility(visible = activeStreamingCount > 0 || (!isImeVisible && chats.isNotEmpty())) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             LazyRow(
@@ -579,6 +597,14 @@ fun AssistantScreen(
                                                 modifier = Modifier.size(11.dp),
                                                 strokeWidth = 1.8.dp,
                                                 color = MaterialTheme.colorScheme.primary
+                                            )
+                                        } else if (c.id in unreadChats) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                                    .semantics { contentDescription = "New answer" }
                                             )
                                         }
                                         Text(
@@ -819,7 +845,8 @@ fun AssistantScreen(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 800.dp),
+                    .widthIn(max = 800.dp)
+                    .testTag("assistant_messages"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -975,7 +1002,8 @@ fun AssistantScreen(
                 }
 
                 val idle = liveTurn?.isStreaming != true
-                items(visibleMessages, key = { it.id }) { msg ->
+                // Keyed by position: a live answer and its saved copy are the same item, so the list stays where it is
+                itemsIndexed(visibleMessages, key = { i, _ -> "chat${activeChatId}_$i" }) { _, msg ->
                     if (msg.role == "user") {
                         UserMessageBubble(
                             text = msg.content,
@@ -997,17 +1025,17 @@ fun AssistantScreen(
                     }
                 }
 
-                if (liveTurn != null) {
+                if (shownTurn != null) {
                     if (showLiveUserBubble) {
-                        item(key = "live_user_${liveTurn.chatId}") {
+                        item(key = "chat${activeChatId}_${visibleMessages.size}") {
                             UserMessageBubble(
-                                text = liveTurn.userText,
-                                attachments = liveTurn.attachments
+                                text = shownTurn.userText,
+                                attachments = shownTurn.attachments
                             )
                         }
                     }
-                    item(key = "live_assistant_${liveTurn.chatId}") {
-                        if (liveTurn.error != null) {
+                    item(key = "chat${activeChatId}_${visibleMessages.size + if (showLiveUserBubble) 1 else 0}") {
+                        if (shownTurn.error != null) {
                             ReadyCard(
                                 borderColor = statusColors.critical,
                                 containerColor = statusColors.criticalContainer,
@@ -1021,7 +1049,7 @@ fun AssistantScreen(
                                     Icon(Icons.Filled.Warning, contentDescription = null, tint = statusColors.critical)
                                     SelectionContainer(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = liveTurn.error,
+                                            text = shownTurn.error,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
@@ -1031,9 +1059,9 @@ fun AssistantScreen(
                                             autoScrollPinned = true
                                             // The failed message may be saved already, or still waiting to replace an older one
                                             val saved = if (showLiveUserBubble) null else visibleMessages.lastOrNull()?.id
-                                            val target = saved ?: liveTurn.replacesFromId?.takeIf { id -> messages.any { it.id == id } }
-                                            if (target != null) onReplaceMessage(target, liveTurn.userText, liveTurn.attachments)
-                                            else onSendMessage(liveTurn.userText, liveTurn.attachments)
+                                            val target = saved ?: shownTurn.replacesFromId?.takeIf { id -> messages.any { it.id == id } }
+                                            if (target != null) onReplaceMessage(target, shownTurn.userText, shownTurn.attachments)
+                                            else onSendMessage(shownTurn.userText, shownTurn.attachments)
                                         },
                                         modifier = Modifier.testTag("assistant_retry_failed")
                                     ) { Text("Retry") }
@@ -1041,12 +1069,12 @@ fun AssistantScreen(
                             }
                         } else {
                             AssistantMessageBlock(
-                                text = liveTurn.text,
-                                reasoning = liveTurn.reasoning,
-                                tools = liveTurn.tools,
+                                text = shownTurn.text,
+                                reasoning = shownTurn.reasoning,
+                                tools = shownTurn.tools,
                                 batchId = null,
-                                isStreaming = liveTurn.isStreaming,
-                                sourceLabel = liveTurn.sourceLabel,
+                                isStreaming = shownTurn.isStreaming,
+                                sourceLabel = shownTurn.sourceLabel,
                                 onUndoBatch = onUndoBatch
                             )
                         }
@@ -1174,10 +1202,10 @@ fun AssistantScreen(
                                         Text(
                                             text = buildString {
                                                 append(if (c.source == "hub") "Ready Hub" else "Local AI")
-                                                if (isRunning) append(" · Streaming…")
+                                                if (isRunning) append(" · Answering…") else if (c.id in unreadChats) append(" · New answer")
                                             },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (isRunning || c.id in unreadChats) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     IconButton(onClick = { onDeleteChat(c.id) }) {
@@ -1343,8 +1371,8 @@ private fun AssistantMessageBlock(
 ) {
     val clipboard = LocalClipboardManager.current
     var showReasoning by remember { mutableStateOf(isStreaming && reasoning.isNotBlank()) }
-    var undone by remember { mutableStateOf(false) }
-    var copied by remember { mutableStateOf(false) }
+    var undone by remember(batchId) { mutableStateOf(false) }
+    var copied by remember(text) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),

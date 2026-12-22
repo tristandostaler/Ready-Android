@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.AiConfig
 import com.example.data.local.AiMode
+import com.example.data.repository.AI_INSTRUCTIONS_MAX
 import com.example.data.local.CustomizeSettings
 import com.example.data.local.HouseholdSettings
 import com.example.data.local.LocalAiPreset
@@ -163,7 +164,9 @@ fun ServerSettingsScreen(
     onLockVaultNow: () -> Unit = {},
     onRefreshHubAiStatus: () -> Unit,
     onSaveHubAiApiKey: (String) -> Unit,
-    onSaveAiConfig: (AiMode, LocalAiPreset, String, String, String, String, String) -> Unit,
+    onSaveAiConfig: (AiMode, LocalAiPreset, String, String, String, String) -> Unit,
+    hubKnowsAiInstructions: Boolean,
+    onSaveAiInstructions: (String) -> Unit,
     onTestLocalAi: (LocalAiPreset, String, String, String, (LocalAiTestResult) -> Unit) -> Unit,
     onTestAndSave: (String, String, String, String, Boolean, (ConnectionTestResult) -> Unit) -> Unit,
     onSaveOffline: (String, String, String, String, Boolean) -> Unit,
@@ -353,14 +356,16 @@ fun ServerSettingsScreen(
         units = householdSettings.units
     }
 
-    LaunchedEffect(aiConfig) {
+    // Apart from the rest: these also change when the Hub's copy arrives, which must not reset the other fields
+    LaunchedEffect(aiConfig.customSystemPrompt) { customSystemPrompt = aiConfig.customSystemPrompt }
+
+    LaunchedEffect(aiConfig.copy(customSystemPrompt = "")) {
         aiMode = aiConfig.mode
         localPreset = aiConfig.localPreset
         if (aiConfig.localBaseUrl.isNotBlank()) localBaseUrl = aiConfig.localBaseUrl
         if (aiConfig.localModel.isNotBlank()) localModel = aiConfig.localModel
         localApiKey = aiConfig.localApiKey
         hubModel = aiConfig.hubModel
-        customSystemPrompt = aiConfig.customSystemPrompt
     }
 
     LaunchedEffect(serverConfig.serverUrl, serverConfig.haUrl, serverConfig.authMode, serverConfig.haAccessToken, serverConfig.haRefreshToken) {
@@ -805,6 +810,36 @@ fun ServerSettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
 
+                            // ---- Custom instructions (Hub and local AI) ----
+                            OutlinedTextField(
+                                value = customSystemPrompt,
+                                onValueChange = { customSystemPrompt = it.take(AI_INSTRUCTIONS_MAX) },
+                                label = { Text("Custom instructions (optional)") },
+                                placeholder = { Text("e.g., We live off-grid with a wood stove and a well pump. Answer in French. Keep it short.") },
+                                supportingText = {
+                                    Text(
+                                        when {
+                                            !serverConfig.isConfigured -> "Added to every chat. Leave out passwords and account numbers."
+                                            hubKnowsAiInstructions -> "Added to every chat, and shared with your Ready Hub. Leave out passwords and account numbers."
+                                            else -> "Used by the local AI only: chats through your Hub need Ready Hub 1.47 or later."
+                                        }
+                                    )
+                                },
+                                minLines = 3,
+                                maxLines = 8,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_custom_prompt_input")
+                            )
+                            OutlinedButton(
+                                onClick = { onSaveAiInstructions(customSystemPrompt) },
+                                enabled = customSystemPrompt.trim() != aiConfig.customSystemPrompt,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .testTag("ai_save_instructions_button")
+                            ) { Text("Save instructions") }
+
                             // ---- Hub AI Section ----
                             ReadyCard(elevatedSurface = true, cornerRadius = 12.dp, modifier = Modifier.fillMaxWidth()) {
                                 Column(
@@ -968,18 +1003,6 @@ fun ServerSettingsScreen(
                                             .testTag("ai_local_key_input")
                                     )
 
-                                    OutlinedTextField(
-                                        value = customSystemPrompt,
-                                        onValueChange = { customSystemPrompt = it },
-                                        label = { Text("Custom AI Instructions (optional)") },
-                                        placeholder = { Text("e.g., We live in a rural off-grid cabin with wood stove heat and a well pump…") },
-                                        minLines = 2,
-                                        maxLines = 4,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("ai_custom_prompt_input")
-                                    )
-
                                     localAiResult?.let { res ->
                                         ReadyBadge(
                                             text = res.message,
@@ -1029,7 +1052,7 @@ fun ServerSettingsScreen(
                                         }
                                         Button(
                                             onClick = {
-                                                onSaveAiConfig(aiMode, localPreset, localBaseUrl, localModel, localApiKey, hubModel, customSystemPrompt)
+                                                onSaveAiConfig(aiMode, localPreset, localBaseUrl, localModel, localApiKey, hubModel)
                                             },
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = MaterialTheme.colorScheme.primary,
