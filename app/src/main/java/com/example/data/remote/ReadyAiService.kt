@@ -37,6 +37,10 @@ interface LocalAiToolExecutor {
     suspend fun executeTool(name: String, args: JSONObject): Pair<String, String> // (summary, jsonResult)
 }
 
+/** Photos as the Hub's chat endpoint takes them: a list of data URLs. It refuses anything else. */
+internal fun hubImages(attachments: List<AiImageAttachment>): JSONArray =
+    JSONArray().apply { attachments.forEach { put(it.dataUrl) } }
+
 /**
  * Dual-mode AI service supporting:
  * 1) Ready Hub Server AI (/api/ai endpoints and SSE /api/chats/:id/messages with image attachments)
@@ -213,23 +217,9 @@ class ReadyAiService {
             }
         }
 
-        val imagesArr = JSONArray().apply {
-            attachments.forEach { img ->
-                put(
-                    JSONObject().apply {
-                        put("dataUrl", img.dataUrl)
-                        put("mime", img.mimeType)
-                        put("mimeType", img.mimeType)
-                        put("name", img.name)
-                        put("data", img.base64Data)
-                    }
-                )
-            }
-        }
-
         val payload = JSONObject().apply {
             put("text", userText)
-            put("images", imagesArr)
+            put("images", hubImages(attachments))
             put("documents", JSONArray())
             put("context", pageContext)
             if (hubModel.isNotBlank()) put("model", hubModel)

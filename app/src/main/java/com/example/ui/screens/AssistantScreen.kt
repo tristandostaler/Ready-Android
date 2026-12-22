@@ -119,6 +119,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AiConfig
 import com.example.data.local.AiMode
+import com.example.data.local.ReadyPhotos
 import com.example.data.local.ServerAuthMode
 import com.example.data.local.ServerConfig
 import com.example.data.model.AiChatEntity
@@ -141,10 +142,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.util.UUID
-import kotlin.math.max
-import kotlin.math.roundToInt
 
 private val StarterPrompts = listOf(
     "Review my preparedness plan and tell me the 5 most important things to do next. Be specific to my household.",
@@ -247,6 +245,8 @@ fun AssistantScreen(
                 }
                 if (attachment != null) {
                     pendingAttachments = (pendingAttachments + attachment).take(MAX_ATTACHMENTS)
+                } else {
+                    Toast.makeText(context, "This phone can't open that picture. Try a JPG or PNG.", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -1369,40 +1369,21 @@ private fun AssistantMessageBlock(
     }
 }
 
+private const val ATTACHMENT_MAX_DIM = 1024
+
 private fun encodeBitmapToAttachment(bitmap: Bitmap, label: String): AiImageAttachment? {
     return runCatching {
-        val maxDim = 1024
-        val scale = max(bitmap.width, bitmap.height).toFloat() / maxDim.toFloat()
-        val resized = if (scale > 1f) {
-            Bitmap.createScaledBitmap(
-                bitmap,
-                (bitmap.width / scale).roundToInt().coerceAtLeast(1),
-                (bitmap.height / scale).roundToInt().coerceAtLeast(1),
-                true
-            )
-        } else {
-            bitmap
-        }
-        val out = ByteArrayOutputStream()
-        resized.compress(Bitmap.CompressFormat.JPEG, 80, out)
-        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         AiImageAttachment(
             id = UUID.randomUUID().toString(),
             name = label,
             mimeType = "image/jpeg",
-            base64Data = b64
+            base64Data = Base64.encodeToString(ReadyPhotos.toJpeg(bitmap, ATTACHMENT_MAX_DIM), Base64.NO_WRAP)
         )
     }.getOrNull()
 }
 
-private fun encodeUriToAttachment(context: Context, uri: Uri): AiImageAttachment? {
-    return runCatching {
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            val bmp = BitmapFactory.decodeStream(stream) ?: return null
-            encodeBitmapToAttachment(bmp, label = "Photo")
-        }
-    }.getOrNull()
-}
+private fun encodeUriToAttachment(context: Context, uri: Uri): AiImageAttachment? =
+    ReadyPhotos.load(context.contentResolver, uri, ATTACHMENT_MAX_DIM)?.let { encodeBitmapToAttachment(it, label = "Photo") }
 
 private fun decodeAttachmentBitmap(attachment: AiImageAttachment): Bitmap? {
     return runCatching {
