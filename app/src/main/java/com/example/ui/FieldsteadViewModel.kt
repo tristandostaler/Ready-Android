@@ -1186,6 +1186,9 @@ class FieldsteadViewModel(
 
     // ---------------- Sync & Server Connection ----------------
 
+    /** Keeps up with the Hub while the app is on screen. */
+    suspend fun followHub() = repository.followHub()
+
     fun syncNow() {
         viewModelScope.launch {
             val res = repository.syncNow()

@@ -578,6 +578,7 @@ class FieldsteadRepository(
             val k = keys.next()
             merged.put(k, changes.get(k))
         }
+        if (collection == ReadyCollections.MEETING_POINTS) takeWaypointPlace(changes, merged)
         val now = System.currentTimeMillis()
         recordDao.upsert(
             existing.copy(
@@ -600,6 +601,7 @@ class FieldsteadRepository(
                 )
             )
         }
+        if (changes.has("lat") || changes.has("lon")) moveLinkedPlaces(collection, recordId, merged)
 
         val cfg = themePreferences.getServerConfigSnapshot()
         if (cfg.isConfigured) {
@@ -646,6 +648,43 @@ class FieldsteadRepository(
                 }
             }
             triggerAutoSyncIfOnline()
+        }
+    }
+
+    // A waypoint and the meeting points linked to it (waypoint_id) share coordinates. The Hub moves them together
+    // (server/crud.mjs: linkPlace, followPlace); these do the same here, so the map is right at once and without a Hub.
+
+    /** A meeting point newly linked to a waypoint, or left without coordinates, is where its waypoint is. */
+    private suspend fun takeWaypointPlace(changes: JSONObject, merged: JSONObject) {
+        val waypointId = merged.optLong("waypoint_id", 0L)
+        if (waypointId == 0L || !(changes.has("waypoint_id") || merged.isNull("lat") || merged.isNull("lon"))) return
+        val waypoint = recordDao.getByKey(ReadyCollections.WAYPOINTS, waypointId)?.takeIf { !it.isDeleted } ?: return
+        val place = runCatching { JSONObject(waypoint.payloadJson) }.getOrNull() ?: return
+        if (place.isNull("lat") || place.isNull("lon")) return
+        merged.put("lat", place.get("lat")).put("lon", place.get("lon"))
+    }
+
+    /** After a waypoint or a linked meeting point moved: the others at that place move too. */
+    private suspend fun moveLinkedPlaces(collection: String, recordId: Long, moved: JSONObject) {
+        val waypointId = when (collection) {
+            ReadyCollections.WAYPOINTS -> recordId
+            ReadyCollections.MEETING_POINTS -> moved.optLong("waypoint_id", 0L)
+            else -> 0L
+        }
+        if (waypointId == 0L || moved.isNull("lat") || moved.isNull("lon")) return
+        val linked = listOfNotNull(recordDao.getByKey(ReadyCollections.WAYPOINTS, waypointId)) +
+            recordDao.getAllForCollection(ReadyCollections.MEETING_POINTS)
+                .filter { runCatching { JSONObject(it.payloadJson).optLong("waypoint_id", 0L) }.getOrDefault(0L) == waypointId }
+        fun place(json: String): String? = runCatching {
+            JSONObject(json).put("lat", moved.get("lat")).put("lon", moved.get("lon")).toString()
+        }.getOrNull()
+        linked.filter { !(it.collection == collection && it.recordId == recordId) && !it.isDeleted }.forEach { rec ->
+            // Not queued: the Hub does the same when it gets the move. A move already queued for this record would
+            // undo the new one there, so it takes the new place.
+            recordDao.upsert(rec.copy(payloadJson = place(rec.payloadJson) ?: return@forEach))
+            mutationDao.getForRecord(rec.collection, rec.recordId)
+                .filter { m -> runCatching { JSONObject(m.payloadJson).has("lat") }.getOrDefault(false) }
+                .forEach { m -> place(m.payloadJson)?.let { mutationDao.update(m.copy(payloadJson = it)) } }
         }
     }
 
@@ -988,6 +1027,40 @@ class FieldsteadRepository(
             if (cfg.isConfigured && cfg.autoSyncOnReconnect) {
                 syncNow()
             }
+        }
+    }
+
+    /** The Hub's plan revision (GET /api/changes) this phone's copy is at; empty when unknown or the Hub is too old to say. */
+    @Volatile private var hubRev = ""
+
+    /**
+     * While the app is on screen: syncs when the Hub's plan has changed, so edits made elsewhere show up by themselves.
+     * Runs until cancelled. A Hub without /api/changes is synced with once, each time the app comes back on screen.
+     */
+    suspend fun followHub(checkEveryMillis: Long = 10_000L, retryAfterMillis: Long = 60_000L) {
+        var first = true
+        while (true) {
+            val cfg = themePreferences.getServerConfigSnapshot()
+            var ok = true
+            if (cfg.isConfigured && cfg.autoSyncOnReconnect && _isNetworkOnline.value && !syncMutex.isLocked) {
+                val rev = try {
+                    val fresh = ensureFreshServerConfig()
+                    JSONObject(apiClient.getText(fresh, { themePreferences.saveSessionCookie(it) }, "/api/changes")).optString("rev")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Not reachable (away from home): try again later. Any other answer is left to the sync to sort out.
+                    if ((e as? ReadyApiException)?.isNetworkError == true) null else ""
+                }
+                ok = when {
+                    rev == null -> false
+                    rev.isEmpty() -> !first || syncNow().isSuccess
+                    rev != hubRev -> syncNow().isSuccess
+                    else -> true
+                }
+                if (rev != null) first = false
+            }
+            kotlinx.coroutines.delay(if (ok) checkEveryMillis else retryAfterMillis)
         }
     }
 
@@ -1828,6 +1901,7 @@ class FieldsteadRepository(
                             }
                         }
                     }
+                    hubRev = finalBootstrap.optString("rev")
                 }
 
                 // Phase 4: Refresh cached /api/dashboard & /api/meta

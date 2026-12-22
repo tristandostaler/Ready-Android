@@ -375,6 +375,8 @@ fun OfflineMapScreen(
     var editing by remember { mutableStateOf<MapPlace?>(null) }
     var confirmDelete by remember { mutableStateOf<MapPlace?>(null) }
     var selected by remember { mutableStateOf<MapMarker?>(null) }
+    // The selected place's card follows the place when it is moved or renamed, and closes when it is deleted.
+    LaunchedEffect(markers) { selected = selected?.let { s -> markers.firstOrNull { it.key == s.key } } }
     var pressed by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     // What a dropped pin is, when it came from a search ("1 Main St, Town") rather than a long-press.
     var pressedLabel by remember { mutableStateOf<String?>(null) }

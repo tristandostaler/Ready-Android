@@ -89,6 +89,10 @@ Everything is under `app/src/main/java/com/example/`.
 - **Sync (`syncNow`)** pulls the Hub's data first, pushes the queue, then stores the Hub's copy. A change is pushed only
   if the Hub's record still matches `basePayloadJson` (the last version both agreed on); otherwise it becomes a conflict
   the user resolves. Never overwrite either side silently.
+- **Following the Hub (`followHub`)**: while the app is on screen it asks `/api/changes` for the plan revision every 10
+  seconds and syncs when it differs from the one of the last bootstrap.
+- **Linked places:** a waypoint and the meeting points linked to it (`waypoint_id`) share coordinates.
+  `moveLinkedPlaces` moves them together on the phone, as the Hub does in `server/crud.mjs`.
 - **Fields the Hub doesn't know** are kept on the phone by `withLocalOnlyFields`. Go through it when storing a Hub record.
 - **Replace Hub data in one transaction**, so screens never show half-loaded figures. Figures are null until every
   source has loaded; show nothing rather than zeros.
