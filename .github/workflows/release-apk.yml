@@ -1,0 +1,122 @@
+name: Build and release APK
+
+# When a new versionName reaches main, builds the release APK and publishes it
+# as the asset of a new GitHub release v<versionName>. A push that does not
+# change the version does nothing, because that release already exists.
+#
+# Run by hand (Actions tab > Run workflow), it rebuilds the current version from
+# its tag and replaces the APK on the release, e.g. after adding the signing key.
+#
+# Signing uses the repository secrets KEYSTORE_BASE64 (the .jks file in base64,
+# key alias "upload"), STORE_PASSWORD and KEY_PASSWORD. Without them the APK is
+# signed with a throwaway key and the release says so: Android cannot update an
+# installed app to an APK signed with another key.
+
+on:
+  push:
+    branches: [main]
+    paths: [app/build.gradle.kts, .github/workflows/release-apk.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: release-apk
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags and history, for the release notes
+
+      - name: Read the version
+        id: version
+        run: |
+          name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
+          if ! [[ "$name" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+            echo "::error file=app/build.gradle.kts::Cannot read versionName: '$name'"
+            exit 1
+          fi
+          tag="v$name"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" >/dev/null 2>&1; then exists=true; else exists=false; fi
+          echo "exists=$exists" >> "$GITHUB_OUTPUT"
+          if [ "$exists" = true ] && [ "$GITHUB_EVENT_NAME" = push ]; then
+            echo "Release $tag already exists; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+          # An existing version is rebuilt from its own tag, not from newer code.
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            git checkout -q "$tag"
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        if: steps.version.outputs.build == 'true'
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Build the APK
+        id: apk
+        if: steps.version.outputs.build == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          export KEYSTORE_PATH="$RUNNER_TEMP/upload.jks"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            echo "throwaway=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No KEYSTORE_BASE64 secret: signing with a throwaway key"
+            export STORE_PASSWORD=throwaway KEY_PASSWORD=throwaway
+            keytool -genkeypair -keystore "$KEYSTORE_PATH" -alias upload -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass throwaway -keypass throwaway -dname "CN=Ready throwaway key"
+            echo "throwaway=true" >> "$GITHUB_OUTPUT"
+          fi
+          # No configuration cache: it would write the passwords to disk.
+          bash gradlew :app:assembleRelease --no-configuration-cache
+          apk="$RUNNER_TEMP/Ready-$TAG.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          "$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n1)apksigner" verify --print-certs "$apk"
+          echo "path=$apk" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the release
+        if: steps.version.outputs.build == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          SHA: ${{ steps.version.outputs.sha }}
+          EXISTS: ${{ steps.version.outputs.exists }}
+          APK: ${{ steps.apk.outputs.path }}
+          THROWAWAY: ${{ steps.apk.outputs.throwaway }}
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$SHA^" 2>/dev/null || true)
+          if [ -n "$previous" ]; then
+            git log --no-merges --format='- %s' "$previous..$SHA" > "$notes"
+          else
+            git log -1 --format='- %s' "$SHA" > "$notes"
+          fi
+          if [ "$THROWAWAY" = true ]; then
+            printf '\n> **Test build:** signed with a throwaway key. It cannot update an installed Ready app, and later APKs cannot update it. Uninstalling the app deletes the plan saved on the phone, so back it up first.\n' >> "$notes"
+          fi
+          if [ "$EXISTS" = true ]; then
+            gh release upload "$TAG" "$APK" --clobber
+            gh release edit "$TAG" --notes-file "$notes"
+          else
+            gh release create "$TAG" "$APK" --target "$SHA" --title "Ready $TAG" --notes-file "$notes"
+          fi
+          echo "Published $(basename "$APK") on $TAG" >> "$GITHUB_STEP_SUMMARY"
