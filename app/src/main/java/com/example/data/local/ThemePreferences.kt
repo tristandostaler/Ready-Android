@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "fieldstead_prefs")
 
@@ -329,6 +331,37 @@ class ThemePreferences(private val context: Context) {
     private val keyRemindIntervalHours = intPreferencesKey("ready_remind_interval_hours")
     private val keyVaultLockEnabled = booleanPreferencesKey("ready_vault_lock_enabled")
     private val keyVaultLockFullApp = booleanPreferencesKey("ready_vault_lock_full_app")
+
+    // What "Export phone data" carries over: settings the Hub does not have. Logins, passcodes and API keys stay out.
+    private val phoneStrings = listOf(keyThemeMode, keyAccent, keyDefaultMap, keyAiMode, keyAiLocalPreset, keyAiLocalUrl, keyAiLocalModel, keyAiHubModel)
+    private val phoneFlags = listOf(
+        keyDarkMode, keyCompactMode, keyShowAssistant, keyShowDashKpis, keyShowDashAreas, keyShowDashScenarios, keyShowDashAlerts,
+        keyLargeReaderText, keyRemindersEnabled, keyRemindExpiring, keyRemindTasks, keyRemindGenerators
+    )
+    private val phoneLocks = listOf(keyVaultLockEnabled, keyVaultLockFullApp)
+    private val phoneInts = listOf(keyKcalPerPerson, keyExpiryWarnDays, keyRemindIntervalHours)
+
+    suspend fun exportPhoneSettings(): JSONObject {
+        val prefs = context.dataStore.data.first()
+        return JSONObject().apply {
+            (phoneStrings + phoneFlags + phoneLocks + phoneInts + keyWaterPerPersonL).forEach { k -> prefs[k]?.let { put(k.name, it) } }
+            prefs[keyHiddenModules]?.let { put(keyHiddenModules.name, JSONArray(it.toList())) }
+            // Once agreed with a Hub, the assistant's instructions come back from there.
+            if (prefs[keyAiCustomPromptHub].isNullOrBlank()) prefs[keyAiCustomPrompt]?.let { put(keyAiCustomPrompt.name, it) }
+        }
+    }
+
+    /** [canLock]: false on a phone without a screen lock, where turning on the app lock would shut the user out. */
+    suspend fun importPhoneSettings(from: JSONObject, canLock: Boolean) {
+        context.dataStore.edit { prefs ->
+            phoneStrings.forEach { if (from.has(it.name)) prefs[it] = from.getString(it.name) }
+            (if (canLock) phoneFlags + phoneLocks else phoneFlags).forEach { if (from.has(it.name)) prefs[it] = from.getBoolean(it.name) }
+            phoneInts.forEach { if (from.has(it.name)) prefs[it] = from.getInt(it.name) }
+            if (from.has(keyWaterPerPersonL.name)) prefs[keyWaterPerPersonL] = from.getDouble(keyWaterPerPersonL.name)
+            from.optJSONArray(keyHiddenModules.name)?.let { a -> prefs[keyHiddenModules] = (0 until a.length()).map { a.getString(it) }.toSet() }
+            if (prefs[keyAiCustomPrompt].isNullOrBlank() && from.has(keyAiCustomPrompt.name)) prefs[keyAiCustomPrompt] = from.getString(keyAiCustomPrompt.name)
+        }
+    }
 
     val isDarkMode: Flow<Boolean> = context.dataStore.data.map { prefs ->
         val mode = prefs[keyThemeMode]?.let { raw -> ThemeMode.entries.find { it.name == raw } }

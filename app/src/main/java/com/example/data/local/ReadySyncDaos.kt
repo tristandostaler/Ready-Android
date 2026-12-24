@@ -132,6 +132,9 @@ interface RecordHistoryDao {
     @Query("SELECT * FROM record_history ORDER BY createdAtMillis DESC, id DESC LIMIT 200")
     fun observeRecent(): Flow<List<RecordHistoryEntity>>
 
+    @Query("SELECT * FROM record_history ORDER BY createdAtMillis DESC, id DESC LIMIT 200")
+    suspend fun getRecent(): List<RecordHistoryEntity>
+
     @Query("SELECT * FROM record_history WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): RecordHistoryEntity?
 
@@ -149,6 +152,12 @@ interface RecordHistoryDao {
 interface DocumentAttachmentDao {
     @Query("SELECT * FROM document_attachments ORDER BY createdAtMillis DESC, id DESC")
     fun observeAll(): Flow<List<DocumentAttachmentEntity>>
+
+    @Query("SELECT * FROM document_attachments ORDER BY id ASC")
+    suspend fun getAll(): List<DocumentAttachmentEntity>
+
+    @Query("UPDATE document_attachments SET documentId = :newId WHERE documentId = :oldId")
+    suspend fun moveToDocument(oldId: Long, newId: Long)
 
     @Query("SELECT * FROM document_attachments WHERE documentId = :documentId ORDER BY createdAtMillis DESC")
     suspend fun getForDocument(documentId: Long): List<DocumentAttachmentEntity>

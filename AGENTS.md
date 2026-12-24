@@ -75,6 +75,7 @@ Everything is under `app/src/main/java/com/example/`.
 | `ui/components/`, `ui/theme/` | Shared pieces (cards, badges, gauges), colours and fonts |
 | `data/repository/FieldsteadRepository.kt` | All data access: offline-first writes, sync, conflicts, undo, AI chats and tools, manuals, maps, backup |
 | `data/repository/ReadyNeeds.kt`, `ReadyReadinessCalculator.kt` | Supply needs, readiness scores and alerts, ported from the Hub's `server/calc.mjs` |
+| `data/repository/PhoneTransfer.kt`, `data/local/PhoneDataFile.kt` | "Phone data" export and import (Settings → Data & Offline Backup): what the Hub does not have, for moving to another install. Encrypted and streamed; `ui/screens/PhoneTransferUi.kt` is its screen |
 | `data/repository/ReadySyncConflictHelper.kt` | Comparing records and finding the fields that differ |
 | `data/remote/ReadyApiClient.kt` | The Hub's REST API, public map tiles and geocoding |
 | `data/remote/HomeAssistantAuthClient.kt` | Signing in to a Hub that runs behind Home Assistant ingress |
@@ -105,6 +106,9 @@ Everything is under `app/src/main/java/com/example/`.
 - **Linked places:** a waypoint and the meeting points linked to it (`waypoint_id`) share coordinates.
   `moveLinkedPlaces` moves them together on the phone, as the Hub does in `server/crud.mjs`.
 - **Fields the Hub doesn't know** are kept on the phone by `withLocalOnlyFields`. Go through it when storing a Hub record.
+- **Anything kept only on the phone must be in `PhoneTransfer`**: a new kind of local file, table or preference that the Hub
+  does not have is lost on reinstall unless it is exported there. Records are not exported (the Hub has them), except the
+  fields the Hub drops, which each sync notes in the `phone_fields` snapshot.
 - **Custom instructions for the assistant** are the Hub's `ai_instructions` setting, with a copy in the phone's preferences
   for the local AI. Save them with `saveAiInstructions`; the first sync with a Hub joins both texts (`adoptHubAiInstructions`).
 - **Replace Hub data in one transaction**, so screens never show half-loaded figures. Figures are null until every

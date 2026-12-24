@@ -13,6 +13,9 @@ interface ReadyAiDao {
     @Query("SELECT * FROM ai_chats ORDER BY updatedAtMillis DESC LIMIT 50")
     fun observeChats(): Flow<List<AiChatEntity>>
 
+    @Query("SELECT * FROM ai_chats ORDER BY updatedAtMillis ASC")
+    suspend fun getAllChats(): List<AiChatEntity>
+
     @Query("SELECT * FROM ai_chats WHERE id = :chatId LIMIT 1")
     suspend fun getChat(chatId: Long): AiChatEntity?
 

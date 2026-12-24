@@ -107,6 +107,7 @@ import com.example.data.local.ServerConfig
 import com.example.data.local.ThemeMode
 import com.example.data.local.VaultLockSettings
 import com.example.notifications.ReadyReminderScheduler
+import com.example.data.local.PhoneDataFile
 import com.example.security.ReadyBackupCrypto
 import com.example.security.ReadyBiometricLock
 import com.example.data.model.HubAiStatus
@@ -180,6 +181,8 @@ fun ServerSettingsScreen(
     onImportBackup: (String) -> Unit,
     onRestoreStarterData: () -> Unit,
     onClearAllLocalData: () -> Unit,
+    onExportPhoneData: () -> Unit = {},
+    onImportPhoneData: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -331,6 +334,15 @@ fun ServerSettingsScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
+                val isPhoneData = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input -> PhoneDataFile.isPhoneDataFile(ByteArray(8).also { input.read(it) }) }
+                    }.getOrNull() == true
+                }
+                if (isPhoneData) {
+                    Toast.makeText(context, "This is a phone data file: use Import under Phone data", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
                 val raw = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
@@ -1915,6 +1927,9 @@ fun ServerSettingsScreen(
                                     Text("Paste Backup")
                                 }
                             }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            PhoneTransferSection(onExport = onExportPhoneData, onImport = onImportPhoneData)
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 

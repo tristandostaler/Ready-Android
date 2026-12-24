@@ -139,7 +139,7 @@ internal fun mergeAiInstructions(hub: String, phone: String): String = when {
 class FieldsteadRepository(
     context: Context,
     /** Used to apply a Hub refresh in one transaction, so screens never see the half-replaced data. */
-    private val database: androidx.room.RoomDatabase,
+    private val database: com.example.data.local.FieldsteadDatabase,
     private val guideDao: SurvivalGuideDao,
     private val recordDao: ReadyRecordDao,
     private val mutationDao: PendingMutationDao,
@@ -1650,6 +1650,7 @@ class FieldsteadRepository(
                                         )
                                     )
                                     remapChildRecordsInRoom(mutation.collection, mutation.recordId, realId)
+                                    if (mutation.collection == ReadyCollections.DOCUMENTS) docAttachmentDao.moveToDocument(mutation.recordId, realId)
                                 }
                                 mutationDao.deleteById(mutation.id)
                                 pushedCount++
@@ -1868,6 +1869,21 @@ class FieldsteadRepository(
                         }
                     }
 
+                    // Fields brought over from another phone win: what is here is starter data, or the Hub's copy without them.
+                    phoneFields(PhoneTransfer.FIELDS_IMPORTED).forEach { (key, fields) ->
+                        val target = localOnlyFields.getOrPut(key) { JSONObject() }
+                        fields.keys().forEach { target.put(it, fields.get(it)) }
+                    }
+                    // What the Hub turns out not to keep, for "Export phone data". Queued records are not compared this time.
+                    val phoneFields = JSONObject()
+                    fun keepPhoneField(col: String, id: Long, field: String, value: Any) {
+                        val rows = phoneFields.optJSONObject(col) ?: JSONObject().also { phoneFields.put(col, it) }
+                        (rows.optJSONObject("$id") ?: JSONObject().also { rows.put("$id", it) }).put(field, value)
+                    }
+                    phoneFields(PhoneTransfer.FIELDS).filterKeys { it in protectedKeys }.forEach { (key, fields) ->
+                        fields.keys().forEach { keepPhoneField(key.first, key.second, it, fields.get(it)) }
+                    }
+
                     // Delete and re-insert in ONE transaction: Room tells observers only once it commits, so the
                     // dashboard goes straight from the old figures to the new ones instead of flashing the
                     // emptied or half-filled database (wrong numbers for a moment on every launch sync).
@@ -1900,7 +1916,10 @@ class FieldsteadRepository(
                                     val oldKeys = old.keys()
                                     while (oldKeys.hasNext()) {
                                         val k = oldKeys.next()
-                                        if (!row.has(k)) row.put(k, old.get(k))
+                                        if (!row.has(k)) {
+                                            row.put(k, old.get(k))
+                                            keepPhoneField(colName, id, k, old.get(k))
+                                        }
                                     }
                                 }
                                 val rowStr = row.toString()
@@ -1921,6 +1940,8 @@ class FieldsteadRepository(
                             }
                         }
                     }
+                    snapshotDao.upsert(CachedSnapshotEntity(PhoneTransfer.FIELDS, phoneFields.toString(), now))
+                    snapshotDao.upsert(CachedSnapshotEntity(PhoneTransfer.FIELDS_IMPORTED, "{}", now))
                     hubRev = finalBootstrap.optString("rev")
                 }
 
@@ -1956,6 +1977,17 @@ class FieldsteadRepository(
             } finally {
                 _isSyncing.value = false
                 _syncMessage.value = ""
+            }
+        }
+    }
+
+    /** A [PhoneTransfer] snapshot of fields the Hub does not keep, by record. */
+    private suspend fun phoneFields(key: String): Map<Pair<String, Long>, JSONObject> {
+        val all = runCatching { JSONObject(snapshotDao.getSnapshot(key)?.payloadJson ?: "{}") }.getOrDefault(JSONObject())
+        return buildMap {
+            all.keys().forEach { col ->
+                val rows = all.optJSONObject(col) ?: return@forEach
+                rows.keys().forEach { id -> put(col to (id.toLongOrNull() ?: return@forEach), rows.getJSONObject(id)) }
             }
         }
     }
@@ -3062,6 +3094,17 @@ class FieldsteadRepository(
     }.getOrDefault(emptyList())
 
     private val localMapStore by lazy { com.example.data.local.LocalMapStore(appContext) }
+    val phoneTransfer by lazy { PhoneTransfer(appContext, database, themePreferences, localMapStore) }
+
+    /** Reads a file made by [PhoneTransfer], then gets the plan from the Hub if one is connected. */
+    suspend fun importPhoneData(from: android.net.Uri, password: String, onProgress: (String, Float) -> Unit): PhoneTransferResult {
+        ensureSeeded()
+        val result = phoneTransfer.import(from, password, onProgress)
+        refreshLocalMaps()
+        triggerAutoSyncIfOnline()
+        return result
+    }
+
     private val _localMaps = MutableStateFlow<List<HubMap>>(emptyList())
 
     /** MBTiles files added on this phone; they need no Hub and no internet. */

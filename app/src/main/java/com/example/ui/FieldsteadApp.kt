@@ -1,5 +1,7 @@
 package com.example.ui
 
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -127,7 +129,9 @@ import com.example.ui.screens.SkillsScreen
 import com.example.ui.screens.SyncConflictsScreen
 import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.VehiclesRoutesScreen
+import com.example.security.ReadyBiometricLock
 import com.example.security.VaultLockGateScreen
+import com.example.ui.screens.PhoneTransferDialogs
 import com.example.ui.theme.LocalFieldsteadStatusColors
 import com.example.ui.theme.ReadyAiGradientEnd
 import com.example.ui.theme.ReadyAiGradientStart
@@ -306,6 +310,12 @@ fun FieldsteadApp(
         }
     }
 
+    // Registered before the lock screen below: the app locks while Android's file picker is open.
+    val phoneExportPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { viewModel.exportPhoneData(it) }
+    val phoneImportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { viewModel.askPhoneImport(it) }
+
     if (vaultLockSettings.enabled && vaultLockSettings.lockEntireApp && !isVaultUnlocked) {
         VaultLockGateScreen(
             title = "Ready is Locked",
@@ -314,6 +324,19 @@ fun FieldsteadApp(
         )
         return
     }
+
+    val phoneTransfer by viewModel.phoneTransfer.collectAsStateWithLifecycle()
+    PhoneTransferDialogs(
+        state = phoneTransfer,
+        onExport = { password ->
+            viewModel.setPhoneExportPassword(password)
+            phoneExportPicker.launch("ready_phone_${com.example.data.model.ReadyDateUtil.todayIso()}.ready-phone")
+        },
+        onImport = viewModel::importPhoneData,
+        onSync = viewModel::syncNow,
+        onCancel = viewModel::cancelPhoneTransfer,
+        onDismiss = viewModel::closePhoneTransfer
+    )
 
     fun navigateTopLevel(route: String) {
         navController.navigate(route) {
@@ -774,7 +797,18 @@ fun FieldsteadApp(
                                 onExportBackup = viewModel::exportBackupJson,
                                 onImportBackup = viewModel::importBackupJson,
                                 onRestoreStarterData = viewModel::restoreStarterData,
-                                onClearAllLocalData = viewModel::clearAllLocalData
+                                onClearAllLocalData = viewModel::clearAllLocalData,
+                                onExportPhoneData = {
+                                    // The file holds the attachments that the vault lock protects.
+                                    val activity = ReadyBiometricLock.findFragmentActivity(context)
+                                    if (vaultLockSettings.enabled && !isVaultUnlocked && activity != null) {
+                                        ReadyBiometricLock.promptUnlock(
+                                            activity, "Unlock to export", "The file includes your document attachments",
+                                            onSuccess = { viewModel.askPhoneExport() }, onError = { viewModel.postToast(it) }
+                                        )
+                                    } else viewModel.askPhoneExport()
+                                },
+                                onImportPhoneData = { phoneImportPicker.launch(arrayOf("*/*")) }
                             )
                         }
 

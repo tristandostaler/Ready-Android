@@ -68,6 +68,7 @@ import com.example.data.remote.HaTokenResult
 import com.example.data.repository.FieldsteadRepository
 import com.example.data.repository.ReadyReadinessCalculator
 import com.example.data.repository.SyncStatusSnapshot
+import com.example.ui.screens.PhoneTransferState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -1435,6 +1436,88 @@ class FieldsteadViewModel(
                 onSuccess = { count -> "Imported $count record(s) offline" },
                 onFailure = { it.message ?: "Import failed" }
             )
+        }
+    }
+
+    // ---------------- Phone data: export and import what the Hub does not have ----------------
+
+    private val _phoneTransfer = MutableStateFlow<PhoneTransferState>(PhoneTransferState.Idle)
+    val phoneTransfer: StateFlow<PhoneTransferState> = _phoneTransfer.asStateFlow()
+    private var phoneTransferJob: Job? = null
+    // Kept here while Android's file picker is open: the screen may be rebuilt, or locked, behind it.
+    private var exportPassword: String? = null
+    private var importFrom: android.net.Uri? = null
+
+    fun askPhoneExport() {
+        viewModelScope.launch {
+            runCatching { repository.phoneTransfer.summary() }
+                .onSuccess { _phoneTransfer.value = PhoneTransferState.AskExport(it) }
+                .onFailure { _phoneTransfer.value = PhoneTransferState.Failed(true, it.message ?: "Could not read the phone's data.") }
+        }
+    }
+
+    fun setPhoneExportPassword(password: String) {
+        exportPassword = password
+        _phoneTransfer.value = PhoneTransferState.Idle
+    }
+
+    /** [to] is null when no place was chosen. */
+    fun exportPhoneData(to: android.net.Uri?) {
+        val password = exportPassword
+        exportPassword = null
+        if (to == null) return
+        if (password == null) {
+            _phoneTransfer.value = PhoneTransferState.Failed(true, "Ready was restarted while you chose a place. Delete the empty file and export again.")
+            return
+        }
+        runPhoneTransfer(export = true) { progress -> repository.phoneTransfer.export(to, password, progress) }
+    }
+
+    fun askPhoneImport(from: android.net.Uri?) {
+        if (from == null) return
+        importFrom = from
+        _phoneTransfer.value = PhoneTransferState.AskImport
+    }
+
+    fun importPhoneData(password: String) {
+        val from = importFrom ?: return
+        runPhoneTransfer(export = false) { progress -> repository.importPhoneData(from, password, progress) }
+    }
+
+    fun cancelPhoneTransfer() {
+        phoneTransferJob?.cancel()
+    }
+
+    fun closePhoneTransfer() {
+        _phoneTransfer.value = PhoneTransferState.Idle
+    }
+
+    private fun runPhoneTransfer(
+        export: Boolean,
+        run: suspend ((String, Float) -> Unit) -> com.example.data.repository.PhoneTransferResult
+    ) {
+        if (phoneTransferJob?.isActive == true) return
+        _phoneTransfer.value = PhoneTransferState.Running(export, if (export) "Saving" else "Importing", 0f)
+        phoneTransferJob = viewModelScope.launch {
+            _phoneTransfer.value = try {
+                val result = run { step, progress ->
+                    // Whole percents only: there can be tens of thousands of tiles.
+                    val shown = (progress * 100).toInt() / 100f
+                    val now = _phoneTransfer.value as? PhoneTransferState.Running
+                    if (now == null || now.step != step || now.progress != shown) {
+                        _phoneTransfer.value = PhoneTransferState.Running(export, step, shown)
+                    }
+                }
+                PhoneTransferState.Done(
+                    export, result, themePreferences.getServerConfigSnapshot().isConfigured,
+                    themePreferences.getReminderSettingsSnapshot().enabled
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _phoneTransfer.value = PhoneTransferState.Idle
+                throw e
+            } catch (e: Exception) {
+                PhoneTransferState.Failed(export, (e.message ?: "Something went wrong.").trimEnd('.') + ".")
+            }
         }
     }
 

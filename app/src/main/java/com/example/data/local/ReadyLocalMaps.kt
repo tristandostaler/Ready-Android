@@ -140,6 +140,14 @@ class LocalMapStore(context: Context) {
         if (!tmp.renameTo(index)) { tmp.copyTo(index, overwrite = true); tmp.delete() }
     }
 
+    /** Lists maps whose files are already in this folder (imported from another phone), under the ids they had there. */
+    @Synchronized
+    fun adopt(maps: List<LocalMap>) {
+        val have = list()
+        val new = maps.filter { m -> have.none { it.id == m.id } && File(dir, m.file).isFile }
+        if (new.isNotEmpty()) save(have + new)
+    }
+
     /** Copies an .mbtiles file into the app and adds it. Throws with a readable message when it can't be used. */
     fun import(uri: Uri, displayName: String?): LocalMap {
         val id = System.currentTimeMillis()
