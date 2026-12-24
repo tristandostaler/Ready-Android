@@ -127,7 +127,7 @@ object ReadyReadinessCalculator {
         val powerScore: Double? = powerArea.score
 
         // Cash
-        val cashHave = cashStashes.sumOf { it.amount }
+        val cashHave = ReadyNeeds.cashOnHand(cashStashes, settings.currency)
         val cashTarget = settings.cashTarget
         val cashScore: Double? = if (cashTarget <= 0.0) null else min(1.0, cashHave / cashTarget)
 
@@ -331,7 +331,24 @@ object ReadyReadinessCalculator {
             areas = areas,
             alerts = alerts,
             powerScore = areas.firstOrNull { it.key == "power" }?.score ?: powerScore,
-            batteryShortText = batteryShortText
+            batteryShortText = batteryShortText,
+            shortfalls = ReadyNeeds.shortfalls(
+                days = targetDays,
+                imperial = settings.isImperial,
+                inventory = inventory,
+                members = members,
+                medications = medications,
+                waterPerDayL = memberNeeds.sumOf { it.waterL },
+                kcalPerDay = memberNeeds.sumOf { it.kcal.toDouble() },
+                batteries = batteryNeeds,
+                fuel = ReadyNeeds.fuel(
+                    ReadyNeeds.storedPower(powerStations, powerLoads, targetDays, powerSettings),
+                    generators, inventory, targetDays, powerSettings
+                ),
+                cashTarget = cashTarget,
+                cashHave = cashHave,
+                currency = settings.currency
+            )
         )
     }
 

@@ -17,6 +17,7 @@ import com.example.data.local.ServerConfig
 import com.example.data.local.ThemePreferences
 import com.example.data.local.VaultLockSettings
 import com.example.notifications.ReadyReminderScheduler
+import com.example.data.model.HubAlerts
 import com.example.data.model.AiChatEntity
 import com.example.data.model.AiConflictMergeProposal
 import com.example.data.model.AiImageAttachment
@@ -82,6 +83,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -282,6 +285,36 @@ class FieldsteadViewModel(
         val powerLoads: List<ReadyPowerLoad>
     )
 
+    /** The time, each minute: alerts from the Hub end or grow old while the screen stays open. */
+    private val everyMinute: Flow<Long> = kotlinx.coroutines.flow.flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            kotlinx.coroutines.delay(60_000L)
+        }
+    }
+
+    val hubAlerts: StateFlow<HubAlerts?> = repository.hubAlerts.combine(everyMinute) { alerts, now -> alerts.current(now) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _checkingAlerts = MutableStateFlow(false)
+    val checkingAlerts: StateFlow<Boolean> = _checkingAlerts.asStateFlow()
+
+    fun refreshHubAlerts() = askForAlerts { repository.refreshHubAlerts(askService = true) }
+
+    fun setOfficialAlerts(source: String) = askForAlerts { repository.setOfficialAlerts(source) }
+
+    private fun askForAlerts(ask: suspend () -> Result<Unit>) {
+        if (_checkingAlerts.value) return
+        _checkingAlerts.value = true
+        viewModelScope.launch {
+            try {
+                ask().onFailure { _syncToast.value = it.message ?: "Could not reach your Hub" }
+            } finally {
+                _checkingAlerts.value = false
+            }
+        }
+    }
+
     /**
      * The dashboard's figures, or null until the phone's own copy of the plan has loaded.
      * Built from the repository's flows rather than the StateFlows above: those start with placeholders
@@ -349,6 +382,9 @@ class FieldsteadViewModel(
             powerLoads = c.powerLoads,
             powerSettings = a.plan.power
         )
+    }.combine(repository.hubAlerts.combine(everyMinute) { alerts, now -> alerts.dashboardAlerts(now) }.distinctUntilChanged()) { metrics, hub ->
+        val (notes, urgent) = hub.partition { it.severity == "info" }
+        metrics.copy(alerts = urgent + metrics.alerts + notes)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -471,9 +507,12 @@ class FieldsteadViewModel(
         }
     }
 
-    fun saveInventoryItem(item: ReadyInventoryItem) {
+    val photos: com.example.data.repository.HubPhotos get() = repository.photos
+
+    fun saveInventoryItem(item: ReadyInventoryItem, photo: com.example.data.repository.PhotoChange? = null) {
         viewModelScope.launch {
             val obj = item.toJsonObject()
+            if (photo != null) obj.put("photo_id", photo.id ?: JSONObject.NULL)
             if (item.id == 0L) {
                 repository.createRecordOfflineFirst(ReadyCollections.INVENTORY, obj)
             } else {
@@ -1540,13 +1579,16 @@ class FieldsteadViewModel(
         }
     }
 
-    fun addShortfallsToShopping(onComplete: (Int) -> Unit = {}) {
+    /** Adds what is missing for the goal to the shopping list: everything, or only [only]. */
+    fun addShortfallsToShopping(only: com.example.data.repository.ReadyNeeds.Shortfall? = null, onComplete: (Int) -> Unit = {}) {
         viewModelScope.launch {
-            val added = repository.addShortfallsToShoppingOfflineFirst()
-            _syncToast.value = if (added > 0) {
-                "Added $added shortfall item(s) to Shopping list"
-            } else {
-                "Shopping list already covers all current shortfalls"
+            val missing = only?.let(::listOf) ?: readyMetrics.filterNotNull().first().shortfalls
+            val added = repository.addShortfallsToShoppingOfflineFirst(missing)
+            _syncToast.value = when {
+                only != null && added > 0 -> "${only.name} added to the shopping list"
+                added > 0 -> "Added $added item${if (added == 1) "" else "s"} to the shopping list"
+                missing.isEmpty() -> "Nothing is missing for your goal"
+                else -> "Everything missing is already on the shopping list"
             }
             onComplete(added)
         }

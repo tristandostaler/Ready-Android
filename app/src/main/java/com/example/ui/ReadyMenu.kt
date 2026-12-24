@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
@@ -42,7 +43,9 @@ data class ReadyMenuCounts(
     val openTasks: Int = 0,
     val overdueTasks: Int = 0,
     val skills: Int = 0,
-    val history: Int = 0
+    val history: Int = 0,
+    /** Official and sensor alerts going on now. */
+    val alerts: Int = 0
 )
 
 data class ReadyMenuItem(
@@ -67,7 +70,8 @@ fun readyMenuGroups(
     return listOf(
         "Overview" to listOf(
             ReadyMenuItem(ROUTE_DASHBOARD, "Dashboard", null, Icons.Filled.Dashboard, ReadyTone.ACCENT),
-            ReadyMenuItem(ROUTE_GLOBAL_SEARCH, "Global search", "Search supplies, plans, meds, radio & guides", Icons.Filled.Search, ReadyTone.BLUE)
+            ReadyMenuItem(ROUTE_GLOBAL_SEARCH, "Global search", "Search supplies, plans, meds, radio & guides", Icons.Filled.Search, ReadyTone.BLUE),
+            ReadyMenuItem(ROUTE_ALERTS, "Alerts", "Official weather alerts & home sensors", Icons.Filled.NotificationsActive, ReadyTone.RED, counts.alerts)
         ),
         "Plan" to buildList {
             if (shown("scenarios")) add(ReadyMenuItem(ROUTE_SCENARIOS, "Scenarios", "${counts.scenarios} plans", Icons.Filled.Warning, ReadyTone.RED))

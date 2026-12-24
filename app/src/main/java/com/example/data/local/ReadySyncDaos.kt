@@ -50,6 +50,9 @@ interface ReadyRecordDao {
 
     @Query("DELETE FROM ready_records")
     suspend fun deleteAll()
+
+    @Query("UPDATE ready_records SET payloadJson = REPLACE(payloadJson, :old, :new), basePayloadJson = REPLACE(basePayloadJson, :old, :new) WHERE instr(payloadJson || basePayloadJson, :old) > 0")
+    suspend fun replaceText(old: String, new: String)
 }
 
 @Dao
@@ -80,6 +83,9 @@ interface PendingMutationDao {
 
     @Query("DELETE FROM pending_mutations")
     suspend fun clearAll()
+
+    @Query("UPDATE pending_mutations SET payloadJson = REPLACE(payloadJson, :old, :new) WHERE instr(payloadJson, :old) > 0")
+    suspend fun replaceText(old: String, new: String)
 }
 
 @Dao
@@ -110,6 +116,9 @@ interface SyncConflictDao {
 
     @Query("DELETE FROM sync_conflicts")
     suspend fun clearAll()
+
+    @Query("UPDATE sync_conflicts SET baseJson = REPLACE(baseJson, :old, :new), localJson = REPLACE(localJson, :old, :new), hubJson = REPLACE(hubJson, :old, :new) WHERE instr(baseJson || localJson || hubJson, :old) > 0")
+    suspend fun replaceText(old: String, new: String)
 }
 
 @Dao
@@ -146,6 +155,9 @@ interface RecordHistoryDao {
 
     @Query("DELETE FROM record_history")
     suspend fun clearAll()
+
+    @Query("UPDATE record_history SET previousJson = REPLACE(previousJson, :old, :new), afterJson = REPLACE(afterJson, :old, :new) WHERE instr(previousJson || afterJson, :old) > 0")
+    suspend fun replaceText(old: String, new: String)
 }
 
 @Dao

@@ -85,6 +85,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -842,11 +843,78 @@ fun SkillsScreen(
 
 // ---------------- 3. Shopping Screen ----------------
 
+/** What is still missing for the household's goal; the same list as the Hub's Shopping page. */
+@Composable
+private fun ShortfallCard(
+    shortfalls: List<com.example.data.repository.ReadyNeeds.Shortfall>,
+    waiting: Set<String>,
+    onAdd: (com.example.data.repository.ReadyNeeds.Shortfall?) -> Unit,
+    onOpen: (com.example.data.repository.ReadyNeeds.Shortfall) -> Unit
+) {
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    fun listed(s: com.example.data.repository.ReadyNeeds.Shortfall) = s.name.lowercase().trim() in waiting
+    val shown = if (showAll || shortfalls.size <= 8) shortfalls else shortfalls.take(6)
+    ReadyCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReadyIconTile(Icons.Filled.ShoppingCart, ReadyTone.ACCENT)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Missing for your goal", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (shortfalls.isEmpty()) "Nothing: supplies, medications, batteries, fuel and cash are covered."
+                        else "Tap one to see where it comes from. Works offline.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (shortfalls.isNotEmpty()) {
+                    Button(
+                        onClick = { onAdd(null) },
+                        enabled = shortfalls.any { !listed(it) },
+                        shape = RoundedCornerShape(10.dp)
+                    ) { Text("Add all") }
+                }
+            }
+            shown.forEach { s ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpen(s) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(s.name, style = MaterialTheme.typography.bodyMedium)
+                        Text("${s.amount} · ${s.reason}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (listed(s)) {
+                        Icon(
+                            Icons.Filled.CheckCircle,
+                            contentDescription = "${s.name} is on the list",
+                            tint = LocalFieldsteadStatusColors.current.ready,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    } else {
+                        IconButton(onClick = { onAdd(s) }) { Icon(Icons.Filled.Add, contentDescription = "Add ${s.name} to the list") }
+                    }
+                }
+            }
+            if (shown.size < shortfalls.size) {
+                TextButton(onClick = { showAll = true }) { Text("Show all ${shortfalls.size}") }
+            }
+        }
+    }
+}
+
 @Composable
 fun ShoppingScreen(
     shoppingLists: List<ReadyListWithItems>,
     onBack: () -> Unit,
-    onAddShortfalls: () -> Unit,
+    shortfalls: List<com.example.data.repository.ReadyNeeds.Shortfall>,
+    /** Adds one shortfall to the list, or all of them when null. */
+    onAddShortfall: (com.example.data.repository.ReadyNeeds.Shortfall?) -> Unit,
+    onOpenRoute: (String) -> Unit,
     onToggleItem: (ReadyListItem) -> Unit,
     onUpdateItem: (Long, String, Double, String, String, String) -> Unit,
     onDeleteItem: (Long) -> Unit,
@@ -894,36 +962,13 @@ fun ShoppingScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item {
-                    ReadyCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            ReadyIconTile(Icons.Filled.ShoppingCart, ReadyTone.ACCENT)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Fill from supply shortfalls", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Adds any inventory items below target quantity (works offline).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Button(
-                                onClick = onAddShortfalls,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                ),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Add")
-                            }
-                        }
-                    }
+                item(key = "shortfalls") {
+                    ShortfallCard(
+                        shortfalls = shortfalls,
+                        waiting = primaryList?.items.orEmpty().filter { !it.checked }.map { it.name.lowercase().trim() }.toSet(),
+                        onAdd = onAddShortfall,
+                        onOpen = { onOpenRoute(it.route) }
+                    )
                 }
 
                 if (primaryList == null) {
@@ -931,7 +976,7 @@ fun ShoppingScreen(
                         FieldEmptyState(
                             icon = Icons.Filled.ShoppingCart,
                             title = "No shopping list yet",
-                            subtitle = "Create a preparedness shopping list or pull shortfalls directly from Supplies.",
+                            subtitle = "Create one, or add what is missing for your goal.",
                             actionLabel = "Create Shopping List",
                             onAction = onCreateShoppingList
                         )

@@ -55,7 +55,8 @@ bash gradlew :app:compileDebugKotlin                           # compile only
 ```
 
 - Unit tests run on the JVM; those needing Android or Compose use Robolectric (`@Config(sdk = [36])`).
-  `OfflineMapZoomTest` shows how to test a whole screen. It draws the view into a bitmap, because `captureToImage()`
+  Set `READY_SHOTS=<folder>` to have tests that call `saveScreen` write pictures of their screens there (needs
+  `@GraphicsMode(NATIVE)`). `OfflineMapZoomTest` shows how to test a whole screen. It draws the view into a bitmap, because `captureToImage()`
   times out under Robolectric.
 - `assembleDebug` needs a `debug.keystore` at the repo root and a release build needs the upload key. Neither is in git.
 - In a cloud session the network must allow `dl.google.com` (SDK and Android Gradle plugin). If Maven Central answers
@@ -77,6 +78,8 @@ Everything is under `app/src/main/java/com/example/`.
 | `ui/components/`, `ui/theme/` | Shared pieces (cards, badges, gauges), colours and fonts |
 | `data/repository/FieldsteadRepository.kt` | All data access: offline-first writes, sync, conflicts, undo, AI chats and tools, manuals, maps, backup |
 | `data/repository/ReadyNeeds.kt`, `ReadyReadinessCalculator.kt` | Supply needs, readiness scores and alerts, ported from the Hub's `server/calc.mjs` |
+| `data/model/HubAlerts.kt`, `ui/screens/AlertsScreen.kt` | Official alerts and Home Assistant sensors, which only the Hub knows: what is kept of its answers, when they stop being shown, what notifies (`HubAlertWorker`) |
+| `data/repository/HubPhotos.kt`, `ui/components/RecordPhoto.kt` | Photos of supplies and household members: files on the phone, upload and download with the sync, and how screens show and choose them |
 | `data/repository/PhoneTransfer.kt`, `data/local/PhoneDataFile.kt` | "Phone data" export and import (Settings → Data & Offline Backup): what the Hub does not have, for moving to another install. Encrypted and streamed; `ui/screens/PhoneTransferUi.kt` is its screen |
 | `data/repository/HubVault.kt`, `data/local/VaultFiles.kt` | The Hub's document vault: opened with the vault password, online or from the encrypted copies kept on the phone; `ui/screens/VaultScreen.kt` is its page |
 | `data/repository/ReadySyncConflictHelper.kt` | Comparing records and finding the fields that differ |
@@ -106,6 +109,10 @@ Everything is under `app/src/main/java/com/example/`.
   the user resolves. Never overwrite either side silently.
 - **Following the Hub (`followHub`)**: while the app is on screen it asks `/api/changes` for the plan revision every 10
   seconds and syncs when it differs from the one of the last bootstrap.
+- **Hub alerts are not part of the plan revision**: `followHub` asks for them every minute, each sync and `HubAlertWorker` (15 min) too.
+  They are a cached snapshot, never records. Do not store Home Assistant addresses or entity ids.
+- **Photos:** `photo_id` is negative until a sync has uploaded the picture; `HubPhotos` then rewrites it everywhere. Never send a
+  negative one to the Hub. A photo in the vault (`photo_vault_id`) is not shown outside the vault page.
 - **Linked places:** a waypoint and the meeting points linked to it (`waypoint_id`) share coordinates.
   `moveLinkedPlaces` moves them together on the phone, as the Hub does in `server/crud.mjs`.
 - **Fields the Hub doesn't know** are kept on the phone by `withLocalOnlyFields`. Go through it when storing a Hub record.

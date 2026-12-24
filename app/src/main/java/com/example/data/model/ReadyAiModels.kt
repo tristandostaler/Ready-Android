@@ -378,7 +378,7 @@ data class ReadyAreaMetric(
 
 data class ReadyAlertItem(
     val type: String, // "expired", "expiring", "low", "overdue", "med"
-    val severity: String, // "red", "yellow"
+    val severity: String, // "red", "yellow", or "info" for the Hub's notes
     val title: String,
     val subtitle: String,
     val route: String
@@ -405,7 +405,9 @@ data class ReadyDashboardMetrics(
     /** The Batteries area score (battery types and power stations), as on the Hub. */
     val powerScore: Double? = null,
     /** Battery shortfalls for the target days, e.g. "4×AA, 2×CR123A short"; "All covered" when none. */
-    val batteryShortText: String = ""
+    val batteryShortText: String = "",
+    /** Everything still missing for the household's goal, as on the Hub. */
+    val shortfalls: List<com.example.data.repository.ReadyNeeds.Shortfall> = emptyList()
 ) {
     val overallPercent: Int get() = (overallScore * 100.0).toInt().coerceIn(0, 100)
 

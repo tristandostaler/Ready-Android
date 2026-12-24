@@ -110,6 +110,8 @@ class PhoneTransferTest {
         file("map_tiles/osm-v2/12/1/3.tile.part", tile)
         file("hub_files/map_4.pdf", tile)
         file("hub_files/manual_9.pdf", tile) // downloads again from the Hub
+        file("hub_files/photo_9.jpg", tile) // so does this
+        file("hub_files/photo_-1700000000000.jpg", tile) // not on a Hub yet
         repo.addDocumentAttachment(7, "Passport", "image/jpeg", tile).getOrThrow()
         val chat = db.readyAiDao().insertChat(AiChatEntity(title = "Water", updatedAtMillis = 5))
         db.readyAiDao().insertMessage(AiMessageEntity(chatId = chat, role = "user", content = "How much?"))
@@ -128,6 +130,7 @@ class PhoneTransferTest {
         val names = mutableListOf<String>()
         var json = ""
         PhoneDataFile.read(saved.inputStream(), "correct horse") { e -> names += e.name; if (e.name == "data.json") json = String(e.bytes()) }
+        assertEquals(listOf("hub_files/photo_-1700000000000.jpg"), names.filter { "photo" in it })
         assertTrue(names.none { it.contains("manual") || it.contains("osm/") || it.endsWith(".part") })
         listOf("SECRET-GATE", "HUB-PASSCODE", "HEADER-SECRET", "hub.invalid").forEach { assertFalse(it, json.contains(it)) }
 
@@ -142,6 +145,7 @@ class PhoneTransferTest {
         assertEquals(1_700_000_000_000, File(context.filesDir, "map_tiles/osm-v2/12/1/2.tile").lastModified())
         assertEquals(0, bytes("map_tiles/hub3/9/4/5.tile").size)
         assertArrayEquals(tile, bytes("hub_files/map_4.pdf"))
+        assertArrayEquals(tile, bytes("hub_files/photo_-1700000000000.jpg"))
         val attachment = repo.documentAttachments.first().single()
         assertEquals(7L to "Passport", attachment.documentId to attachment.displayName)
         assertArrayEquals(tile, repo.getDocumentAttachmentFile(attachment).readBytes())

@@ -11,8 +11,9 @@ planner (called the **Hub** in the app), to share one plan between devices.
 | Area | Highlights |
 |---|---|
 | **Dashboard** | Readiness scores, supply needs, shortfalls and alerts, plus a home-screen widget |
+| **Alerts** | With a Hub: official weather and emergency alerts (US and Canada) and Home Assistant sensors such as a warm freezer or a power cut. The last ones received stay readable offline, with their age |
 | **Plan** | Scenarios, household members and medications, contacts and radio channels, vehicles and routes |
-| **Stock** | Supplies with expiry dates, go-bags and checklists, documents and cash, manuals and warranties, power and batteries (how long stored power, solar and generator fuel last), shopping list |
+| **Stock** | Supplies with photos and expiry dates, go-bags and checklists, documents and cash, manuals and warranties, power and batteries (how long stored power, solar and generator fuel last), shopping list with everything missing for your goal |
 | **Offline maps** | Every OpenStreetMap tile you view is saved. Also opens MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline |
 | **Field tools** | Calculators, reference cards and guides that work offline |
 | **Tasks & skills** | Recurring maintenance, drills and skills, with reminders on the phone |

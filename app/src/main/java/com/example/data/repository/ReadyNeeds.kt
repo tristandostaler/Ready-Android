@@ -1,8 +1,12 @@
 package com.example.data.repository
 
+import com.example.data.model.ReadyCashStash
 import com.example.data.model.ReadyChoices
+import com.example.data.model.ReadyDateUtil
 import com.example.data.model.ReadyGenerator
 import com.example.data.model.ReadyInventoryItem
+import com.example.data.model.ReadyMedication
+import com.example.data.model.ReadyMember
 import com.example.data.model.ReadyPowerDevice
 import com.example.data.model.ReadyPowerLoad
 import com.example.data.model.ReadyPowerStation
@@ -362,5 +366,78 @@ object ReadyNeeds {
             return PowerArea(null, if (st.stations > 0) "Add what you would run from your power station" else "Add your battery devices")
         }
         return PowerArea(parts.sumOf { it.first } / parts.size, parts.joinToString(" · ") { it.second })
+    }
+
+    /** Money in the household's currency; other currencies are not converted, so they do not count (as on the Hub). */
+    fun cashOnHand(stashes: List<ReadyCashStash>, currency: String): Double =
+        stashes.filter { it.currency.isBlank() || it.currency == currency }.sumOf { it.amount }
+
+    /** One thing to buy or refill. [route] is where it is fixed in the app. */
+    data class Shortfall(
+        val name: String,
+        val qty: Double,
+        val unit: String,
+        val category: String,
+        val reason: String,
+        val route: String
+    ) {
+        val amount: String get() = (plain(qty) + " " + unit).trim()
+    }
+
+    /**
+     * Everything missing for the household's goal, ported from shortfalls() in the Hub's server/calc.mjs:
+     * supplies below target or expired, medications, water, food, batteries, generator fuel and cash, in that order.
+     * [waterPerDayL] and [kcalPerDay] are 0 until someone is in the household.
+     */
+    fun shortfalls(
+        days: Int,
+        imperial: Boolean,
+        inventory: List<ReadyInventoryItem>,
+        members: List<ReadyMember>,
+        medications: List<ReadyMedication>,
+        waterPerDayL: Double,
+        kcalPerDay: Double,
+        batteries: List<BatteryNeed>,
+        fuel: FuelNeed,
+        cashTarget: Double,
+        cashHave: Double,
+        currency: String
+    ): List<Shortfall> = buildList {
+        fun volume(liters: Double) = ceil(if (imperial) liters / L_PER_GAL else liters)
+        val volumeUnit = if (imperial) "gal" else "L"
+        inventory.forEach { i ->
+            val target = i.targetQty
+            if (target != null && target > i.qty) {
+                add(Shortfall(i.name, round(target - i.qty, 2), i.unit, i.category, "Below target", "supplies_low"))
+            }
+            if (i.qty > 0 && isExpired(i)) {
+                add(Shortfall("${i.name} (replace expired)", i.qty, i.unit, i.category, "Expired ${i.expiryDate}", "supplies_expiring"))
+            }
+        }
+        members.forEach { m ->
+            medications.filter { it.memberId == m.id && it.perDay > 0 }.forEach { x ->
+                val left = max(0.0, round(x.qty - x.perDay * (x.countedOn?.let { ReadyDateUtil.daysSinceIsoDate(it) } ?: 0L), 2))
+                val short = ceil(x.perDay * days - left)
+                if (short > 0) add(Shortfall("${x.name} (${m.name})", short, x.unit, "Medical", "$days-day supply", "household"))
+            }
+        }
+        val water = round(waterPerDayL * days) - round(waterOnHandL(inventory))
+        if (water > 0.5) add(Shortfall("Drinking water", volume(water), volumeUnit, "Water", "$days-day goal", "supplies_water"))
+        val kcalHave = inventory.filter { !isExpired(it) && ReadyChoices.current.countsAs(it.category) == "food" }
+            .sumOf { it.qty * (it.caloriesPerUnit ?: 0.0) }
+        val food = round(kcalPerDay * days, 0) - round(kcalHave, 0)
+        if (food > 500) {
+            val householdDays = ceil(food / kcalPerDay).toInt()
+            add(Shortfall("Shelf-stable food", ceil(food / 1000) * 1000, "kcal", "Food", "$days-day goal (~$householdDays household-days)", "supplies_food"))
+        }
+        batteries.filter { it.short > 0 }.forEach {
+            add(Shortfall("${it.type} batteries", it.short.toDouble(), "pcs", "Batteries", "$days-day device runtime", "power"))
+        }
+        val fuelShort = fuel.needL - fuel.haveL
+        if (fuel.planned && fuelShort > 0.5) {
+            add(Shortfall("Generator fuel (stabilized)", volume(fuelShort), volumeUnit, "Fuel", "$days-day generator use", "power"))
+        }
+        val cash = max(0.0, cashTarget) - cashHave
+        if (cash > 0) add(Shortfall("Emergency cash (small bills)", cash, currency, "Documents & Money", "Cash goal", "cash"))
     }
 }

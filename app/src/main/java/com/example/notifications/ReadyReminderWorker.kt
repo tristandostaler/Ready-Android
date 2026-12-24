@@ -11,8 +11,10 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -27,9 +29,12 @@ import com.example.data.model.ReadyGenerator
 import com.example.data.model.ReadyInventoryItem
 import com.example.data.model.ReadyScenario
 import com.example.data.model.ReadyTask
+import com.example.data.repository.FieldsteadRepository
+import com.example.ui.ROUTE_ALERTS
 import com.example.ui.ROUTE_DASHBOARD
 import com.example.ui.ROUTE_INVENTORY
 import com.example.ui.ROUTE_TASKS
+import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
 object ReadyReminderScheduler {
@@ -63,7 +68,62 @@ object ReadyReminderScheduler {
         }
     }
 
+    private const val HUB_WORK_NAME = "ready_hub_alerts"
+    private const val HUB_CHANNEL_ID = "ready_hub_alerts"
+    private const val HUB_NOTIFICATION_ID = 4103
+
+    /** Looks for new official and sensor alerts on the Hub every 15 minutes, the shortest Android allows. */
+    fun scheduleHubAlerts(context: Context, settings: ReminderSettings) {
+        val wm = WorkManager.getInstance(context.applicationContext)
+        if (!settings.enabled || !settings.notifyHubAlerts) {
+            wm.cancelUniqueWork(HUB_WORK_NAME)
+            return
+        }
+        val request = PeriodicWorkRequestBuilder<HubAlertWorker>(15, TimeUnit.MINUTES)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        wm.enqueueUniquePeriodicWork(HUB_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+    }
+
+    /** Notifies about the alerts in [current] (key to text) that were not there last time. Returns how many were new. */
+    fun notifyHubAlerts(context: Context, current: Map<String, String>): Int {
+        // Not marked as seen until it can be shown.
+        if (!hasNotificationPermission(context)) return 0
+        val seen = context.getSharedPreferences("ready_hub_alerts_seen", Context.MODE_PRIVATE)
+        val fresh = current - seen.getStringSet("keys", emptySet()).orEmpty()
+        // Only what is still going on is remembered, so the same trouble next week is news again.
+        seen.edit().putStringSet("keys", current.keys.toSet()).apply()
+        if (current.isEmpty()) runCatching { NotificationManagerCompat.from(context).cancel(HUB_NOTIFICATION_ID) }
+        if (fresh.isEmpty()) return 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.createNotificationChannel(
+                NotificationChannel(HUB_CHANNEL_ID, "Weather and home sensor alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Official weather alerts and Home Assistant sensors, from your Ready Hub."
+                }
+            )
+        }
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_START_ROUTE, ROUTE_ALERTS)
+        }
+        val lines = fresh.values.toList()
+        val notification = NotificationCompat.Builder(context, HUB_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(if (lines.size == 1) "Ready alert" else "Ready: ${lines.size} new alerts")
+            .setContentText(lines.first())
+            .setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(
+                PendingIntent.getActivity(context, HUB_NOTIFICATION_ID, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            )
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(HUB_NOTIFICATION_ID, notification) }
+        return fresh.size
+    }
+
     fun syncSchedule(context: Context, settings: ReminderSettings) {
+        scheduleHubAlerts(context, settings)
         val wm = WorkManager.getInstance(context.applicationContext)
         if (!settings.enabled) {
             wm.cancelUniqueWork(WORK_NAME)
@@ -220,6 +280,22 @@ class ReadyReminderWorker(
         val settings = prefs.getReminderSettingsSnapshot()
         if (!settings.enabled) return Result.success()
         ReadyReminderScheduler.runCheckAndNotifyNow(applicationContext, forceSummaryWhenClear = false)
+        return Result.success()
+    }
+}
+
+class HubAlertWorker(
+    appContext: Context,
+    workerParams: WorkerParameters
+) : CoroutineWorker(appContext, workerParams) {
+    override suspend fun doWork(): Result {
+        val settings = ThemePreferences(applicationContext).getReminderSettingsSnapshot()
+        if (!settings.enabled || !settings.notifyHubAlerts) return Result.success()
+        val repository = FieldsteadRepository.get(applicationContext)
+        // No Hub, or out of reach: nothing new to tell, and the next run asks again.
+        if (repository.refreshHubAlerts().isSuccess) {
+            ReadyReminderScheduler.notifyHubAlerts(applicationContext, repository.hubAlerts.first().notifiable())
+        }
         return Result.success()
     }
 }

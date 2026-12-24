@@ -11,14 +11,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.data.local.FieldsteadDatabase
 import com.example.data.local.ThemePreferences
 import com.example.data.repository.FieldsteadRepository
 import com.example.notifications.ReadyReminderScheduler
 import com.example.ui.FieldsteadApp
 import com.example.ui.FieldsteadViewModel
 import com.example.ui.theme.FieldsteadTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     private val pendingRouteState = mutableStateOf<String?>(null)
@@ -29,21 +30,12 @@ class MainActivity : FragmentActivity() {
         ReadyReminderScheduler.ensureChannel(applicationContext)
         extractRoute(intent)
 
-        val db = FieldsteadDatabase.getInstance(applicationContext)
         val themePreferences = ThemePreferences(applicationContext)
-        val repository = FieldsteadRepository(
-            context = applicationContext,
-            database = db,
-            guideDao = db.survivalGuideDao(),
-            recordDao = db.readyRecordDao(),
-            mutationDao = db.pendingMutationDao(),
-            conflictDao = db.syncConflictDao(),
-            snapshotDao = db.cachedSnapshotDao(),
-            aiDao = db.readyAiDao(),
-            historyDao = db.recordHistoryDao(),
-            docAttachmentDao = db.documentAttachmentDao(),
-            themePreferences = themePreferences
-        )
+        val repository = FieldsteadRepository.get(applicationContext)
+        lifecycleScope.launch {
+            // Reminders turned on before this check existed.
+            runCatching { ReadyReminderScheduler.scheduleHubAlerts(applicationContext, themePreferences.getReminderSettingsSnapshot()) }
+        }
         val factory = FieldsteadViewModel.Factory(repository, themePreferences)
 
         setContent {

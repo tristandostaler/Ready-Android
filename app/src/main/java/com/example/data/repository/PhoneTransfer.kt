@@ -329,7 +329,7 @@ class PhoneTransfer(
         while (true) { val n = from.read(b, 0, b.size); if (n < 0) break; onBytes(n) }
     }
 
-    private fun isMap(name: String) = name.startsWith("local_maps/") || name.startsWith("hub_files/")
+    private fun isMap(name: String) = name.startsWith("local_maps/") || name.startsWith("hub_files/map_")
 
     private fun result(names: List<String>, chats: Int, bytes: Long, skipped: List<String>) = PhoneTransferResult(
         maps = names.count(::isMap), tiles = names.count { it.startsWith("map_tiles/") },
@@ -345,7 +345,9 @@ class PhoneTransfer(
         // receipts download again.
         private val PLACES = listOf(
             Regex("map_tiles/[A-Za-z0-9-]+/\\d+/\\d+/\\d+\\.tile"), Regex("local_maps/\\d+\\.mbtiles"),
-            Regex("doc_vault/[A-Za-z0-9_-]+\\.[A-Za-z0-9]+"), Regex("hub_files/map_\\d+\\.pdf")
+            Regex("doc_vault/[A-Za-z0-9_-]+\\.[A-Za-z0-9]+"), Regex("hub_files/map_\\d+\\.pdf"),
+            // Photos no Hub has yet; the others download again.
+            Regex("hub_files/photo_-\\d+\\.jpg")
         )
 
         internal fun allowed(name: String) = PLACES.any { it.matches(name) }

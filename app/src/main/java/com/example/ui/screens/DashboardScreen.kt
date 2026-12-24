@@ -251,49 +251,6 @@ fun DashboardScreen(
                 }
             }
 
-            // 1b. Sync Conflicts Banner (Git-like merge resolver)
-            if (syncStatus.conflictCount > 0) {
-                item(key = "sync_conflicts_strip") {
-                    ReadyCard(
-                        borderColor = statusColors.critical,
-                        containerColor = statusColors.criticalContainer.copy(alpha = 0.45f),
-                        cornerRadius = 14.dp,
-                        onClick = onOpenSyncConflicts,
-                        modifier = Modifier.testTag("dashboard_conflicts_banner")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.NotificationsActive,
-                                contentDescription = null,
-                                tint = statusColors.critical,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${syncStatus.conflictCount} sync conflict(s) to resolve",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Hub & local edits diverged — merge manually or ask Ready AI.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            TextButton(onClick = onOpenSyncConflicts) {
-                                Text("Resolve", color = statusColors.critical)
-                            }
-                        }
-                    }
-                }
-            }
-
             // 2. Offline / Queued Mutations Strip (only shown when queued changes or sync error)
             if (syncStatus.pendingCount > 0 || syncStatus.state == SyncStatusState.ERROR) {
                 item(key = "offline_queue_strip") {
@@ -744,7 +701,11 @@ fun DashboardScreen(
                                 )
                             } else {
                                 metrics.alerts.take(8).forEachIndexed { idx, alert ->
-                                    val dotColor = if (alert.severity == "red") statusColors.critical else statusColors.warning
+                                    val dotColor = when (alert.severity) {
+                                        "red" -> statusColors.critical
+                                        "info" -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        else -> statusColors.warning
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()

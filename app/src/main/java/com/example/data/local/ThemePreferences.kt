@@ -146,6 +146,8 @@ data class ReminderSettings(
     val notifyExpiringSupplies: Boolean = true,
     val notifyOverdueTasks: Boolean = true,
     val notifyGeneratorExercise: Boolean = true,
+    /** Official weather alerts and home sensors, asked from the Hub every 15 minutes or so. */
+    val notifyHubAlerts: Boolean = true,
     val intervalHours: Int = 24
 )
 
@@ -328,6 +330,7 @@ class ThemePreferences(private val context: Context) {
     private val keyRemindExpiring = booleanPreferencesKey("ready_remind_expiring")
     private val keyRemindTasks = booleanPreferencesKey("ready_remind_tasks")
     private val keyRemindGenerators = booleanPreferencesKey("ready_remind_generators")
+    private val keyRemindHubAlerts = booleanPreferencesKey("ready_remind_hub_alerts")
     private val keyRemindIntervalHours = intPreferencesKey("ready_remind_interval_hours")
     private val keyVaultLockEnabled = booleanPreferencesKey("ready_vault_lock_enabled")
     private val keyVaultLockFullApp = booleanPreferencesKey("ready_vault_lock_full_app")
@@ -336,7 +339,7 @@ class ThemePreferences(private val context: Context) {
     private val phoneStrings = listOf(keyThemeMode, keyAccent, keyDefaultMap, keyAiMode, keyAiLocalPreset, keyAiLocalUrl, keyAiLocalModel, keyAiHubModel)
     private val phoneFlags = listOf(
         keyDarkMode, keyCompactMode, keyShowAssistant, keyShowDashKpis, keyShowDashAreas, keyShowDashScenarios, keyShowDashAlerts,
-        keyLargeReaderText, keyRemindersEnabled, keyRemindExpiring, keyRemindTasks, keyRemindGenerators
+        keyLargeReaderText, keyRemindersEnabled, keyRemindExpiring, keyRemindTasks, keyRemindGenerators, keyRemindHubAlerts
     )
     private val phoneLocks = listOf(keyVaultLockEnabled, keyVaultLockFullApp)
     private val phoneInts = listOf(keyKcalPerPerson, keyExpiryWarnDays, keyRemindIntervalHours)
@@ -459,6 +462,7 @@ class ThemePreferences(private val context: Context) {
             notifyExpiringSupplies = prefs[keyRemindExpiring] ?: true,
             notifyOverdueTasks = prefs[keyRemindTasks] ?: true,
             notifyGeneratorExercise = prefs[keyRemindGenerators] ?: true,
+            notifyHubAlerts = prefs[keyRemindHubAlerts] ?: true,
             intervalHours = (prefs[keyRemindIntervalHours] ?: 24).coerceIn(6, 168)
         )
     }
@@ -483,6 +487,7 @@ class ThemePreferences(private val context: Context) {
             prefs[keyRemindExpiring] = settings.notifyExpiringSupplies
             prefs[keyRemindTasks] = settings.notifyOverdueTasks
             prefs[keyRemindGenerators] = settings.notifyGeneratorExercise
+            prefs[keyRemindHubAlerts] = settings.notifyHubAlerts
             prefs[keyRemindIntervalHours] = settings.intervalHours.coerceIn(6, 168)
         }
     }

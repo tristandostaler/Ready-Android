@@ -81,7 +81,7 @@ fun InventoryScreen(
     quickFilter: InventoryQuickFilter,
     onQuickFilterChange: (InventoryQuickFilter) -> Unit,
     onAdjustQuantity: (ReadyInventoryItem, Double) -> Unit,
-    onSaveItem: (ReadyInventoryItem) -> Unit,
+    onSaveItem: (ReadyInventoryItem, com.example.data.repository.PhotoChange?) -> Unit,
     onDeleteItem: (Long) -> Unit,
     preselectedCategory: String? = null,
     onConsumePreselect: () -> Unit = {},
@@ -348,8 +348,8 @@ fun InventoryScreen(
                 showEditorSheet = false
                 prefilledBarcode = ""
             },
-            onSave = { updated ->
-                onSaveItem(updated)
+            onSave = { updated, photo ->
+                onSaveItem(updated, photo)
                 showEditorSheet = false
                 prefilledBarcode = ""
             },
@@ -484,12 +484,14 @@ private fun InventoryItemCard(
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = readyInventoryCategoryIcon(item.category),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    com.example.ui.components.RecordPhoto(item.photoId, "Photo of ${item.name}", Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = readyInventoryCategoryIcon(item.category),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
 
                 Column(modifier = Modifier.weight(1f)) {

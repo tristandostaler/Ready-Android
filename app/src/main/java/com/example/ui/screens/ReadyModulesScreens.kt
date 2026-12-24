@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Radio
@@ -1102,6 +1104,7 @@ fun HouseholdScreen(
     onUpdateMedQty: (ReadyMedication, Double) -> Unit,
     onDeleteMedication: (Long) -> Unit,
     climate: String = "temperate",
+    onOpenVault: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val statusColors = LocalFieldsteadStatusColors.current
@@ -1175,6 +1178,14 @@ fun HouseholdScreen(
                                             .padding(14.dp),
                                         verticalAlignment = Alignment.Top
                                     ) {
+                                        if (m.photoId != null) {
+                                            com.example.ui.components.RecordPhoto(
+                                                m.photoId, "Photo of ${m.name}",
+                                                Modifier.padding(end = 12.dp).size(56.dp).clip(CircleShape)
+                                            ) {
+                                                Icon(Icons.Filled.Person, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
                                         Column(
                                             modifier = Modifier.weight(1f),
                                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1312,6 +1323,7 @@ fun HouseholdScreen(
         var activity by remember(target?.id) { mutableStateOf(target?.activity ?: "moderate") }
         var kcalOverride by remember(target?.id) { mutableStateOf(target?.caloriesPerDay?.toString() ?: "") }
         var waterOverride by remember(target?.id) { mutableStateOf(target?.waterLPerDay?.toString() ?: "") }
+        var photo by remember(target?.id) { mutableStateOf<com.example.data.repository.PhotoChange?>(null) }
         val isPet = kind in ReadyNutrition.PET_KINDS
         AlertDialog(
             onDismissRequest = { showAdd = false; editingMember = null },
@@ -1322,6 +1334,16 @@ fun HouseholdScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    com.example.ui.components.PhotoEditor(photoId = target?.photoId, change = photo, onChange = { photo = it })
+                    if (target?.hasVaultPhoto == true && target.photoId == null) {
+                        Text(
+                            if (photo?.id == null) "This person's photo is in the document vault, behind the vault password."
+                            else "This replaces the photo in the vault. Anyone who can open Ready will see it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (photo?.id == null) TextButton(onClick = { editingMember = null; onOpenVault() }) { Text("Open the vault") }
+                    }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(listOf("adult", "senior", "teen", "child", "infant", "dog", "cat", "other_pet")) { k ->
                             FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k.replace('_', ' ')) })
@@ -1394,7 +1416,8 @@ fun HouseholdScreen(
                             weightKg = weight.toDoubleOrNull(),
                             activity = activity,
                             caloriesPerDay = kcalOverride.toIntOrNull(),
-                            waterLPerDay = waterOverride.toDoubleOrNull()
+                            waterLPerDay = waterOverride.toDoubleOrNull(),
+                            photo = photo
                         )
                         if (target == null) {
                             onCreateMember(name, kind, blood, allergies, medical, extras)
@@ -1506,6 +1529,7 @@ fun DocumentsCashScreen(
     cashStashes: List<ReadyCashStash>,
     attachments: List<DocumentAttachmentEntity>,
     binderPayload: EmergencyBinderPayload,
+    householdCurrency: String,
     resolveAttachmentFile: (DocumentAttachmentEntity) -> File,
     onAttachDocumentBytes: (Long, String, String, ByteArray) -> Unit,
     onDeleteAttachment: (DocumentAttachmentEntity) -> Unit,
@@ -1978,7 +2002,7 @@ fun DocumentsCashScreen(
         val target = editingCash
         var location by remember(target?.id) { mutableStateOf(target?.location ?: "") }
         var amount by remember(target?.id) { mutableStateOf(target?.amount?.toString() ?: "200") }
-        var currency by remember(target?.id) { mutableStateOf(target?.currency ?: "USD") }
+        var currency by remember(target?.id) { mutableStateOf(target?.currency?.ifBlank { householdCurrency } ?: householdCurrency) }
         var denominations by remember(target?.id) { mutableStateOf(target?.denominations ?: "") }
         var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
         AlertDialog(
@@ -2005,6 +2029,13 @@ fun DocumentsCashScreen(
                             label = { Text("Currency") },
                             singleLine = true,
                             modifier = Modifier.weight(0.7f)
+                        )
+                    }
+                    if (currency.isNotBlank() && currency != householdCurrency) {
+                        Text(
+                            "Only cash in $householdCurrency, your household's currency, counts toward the goal.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     OutlinedTextField(value = denominations, onValueChange = { denominations = it }, label = { Text("Denominations (small bills)") }, singleLine = true, modifier = Modifier.fillMaxWidth())

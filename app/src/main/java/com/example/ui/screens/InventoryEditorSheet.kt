@@ -62,7 +62,7 @@ fun InventoryEditorSheet(
     categories: List<String>,
     prefilledBarcode: String = "",
     onDismiss: () -> Unit,
-    onSave: (ReadyInventoryItem) -> Unit,
+    onSave: (ReadyInventoryItem, com.example.data.repository.PhotoChange?) -> Unit,
     onDelete: (Long) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -82,6 +82,7 @@ fun InventoryEditorSheet(
     var purchasedDate by remember { mutableStateOf(initialItem?.purchasedDate) }
     var costText by remember { mutableStateOf(initialItem?.costPerUnit?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
     var showPurchasedPicker by remember { mutableStateOf(false) }
+    var photo by remember { mutableStateOf<com.example.data.repository.PhotoChange?>(null) }
     var nameError by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showInlineScanner by remember { mutableStateOf(false) }
@@ -119,6 +120,12 @@ fun InventoryEditorSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("editor_supply_name_input")
+            )
+
+            com.example.ui.components.PhotoEditor(
+                photoId = initialItem?.photoId,
+                change = photo,
+                onChange = { photo = it }
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -439,7 +446,8 @@ fun InventoryEditorSheet(
                                 batteryType = if (com.example.data.model.ReadyChoices.current.countsAs(category) == "batteries" || category.equals("Batteries", true)) batteryType else null,
                                 purchasedDate = purchasedDate,
                                 costPerUnit = costText.toDoubleOrNull()?.takeIf { it >= 0.0 }
-                            )
+                            ),
+                            photo
                         )
                     },
                     modifier = Modifier

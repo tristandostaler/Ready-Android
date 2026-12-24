@@ -26,6 +26,7 @@ import com.example.data.local.SurvivalGuideDao
 import com.example.data.local.SyncConflictDao
 import com.example.data.local.ThemePreferences
 import com.example.data.model.AiChatEntity
+import com.example.data.model.HubAlerts
 import com.example.data.model.AiConflictMergeProposal
 import com.example.data.model.AiImageAttachment
 import com.example.data.model.AiMessageEntity
@@ -158,6 +159,31 @@ class FieldsteadRepository(
     private val aiService: ReadyAiService = ReadyAiService(),
     private val haAuthClient: HomeAssistantAuthClient = HomeAssistantAuthClient()
 ) {
+    companion object {
+        private const val HUB_ALERTS = "hub_alerts"
+
+        @Volatile private var shared: FieldsteadRepository? = null
+
+        /** The app's one repository, shared by the screens and the background checks. */
+        fun get(context: Context): FieldsteadRepository = shared ?: synchronized(this) {
+            shared ?: com.example.data.local.FieldsteadDatabase.getInstance(context.applicationContext).let { db ->
+                FieldsteadRepository(
+                    context = context.applicationContext,
+                    database = db,
+                    guideDao = db.survivalGuideDao(),
+                    recordDao = db.readyRecordDao(),
+                    mutationDao = db.pendingMutationDao(),
+                    conflictDao = db.syncConflictDao(),
+                    snapshotDao = db.cachedSnapshotDao(),
+                    aiDao = db.readyAiDao(),
+                    historyDao = db.recordHistoryDao(),
+                    docAttachmentDao = db.documentAttachmentDao(),
+                    themePreferences = ThemePreferences(context.applicationContext)
+                )
+            }.also { shared = it }
+        }
+    }
+
     private val appContext = context.applicationContext
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val seedMutex = Mutex()
@@ -400,6 +426,10 @@ class FieldsteadRepository(
         snapshotDao.observeSnapshot("dashboard").map { snap ->
             ServerDashboardCache.parse(snap?.payloadJson)
         }
+
+    /** Official weather alerts and Home Assistant sensors, as last heard from the Hub. */
+    val hubAlerts: Flow<HubAlerts> = snapshotDao.observeSnapshot(HUB_ALERTS)
+        .map { HubAlerts.parse(it?.payloadJson, it?.updatedAtMillis ?: 0L) }
 
     val inventoryCategories: Flow<List<String>> =
         combine(snapshotDao.observeSnapshot("meta"), snapshotDao.observeSnapshot("settings")) { meta, settings ->
@@ -1083,6 +1113,8 @@ class FieldsteadRepository(
                     else -> true
                 }
                 if (rev != null) first = false
+                // The plan revision does not change with alerts and sensors, so they need a look of their own.
+                if (rev != null && System.currentTimeMillis() - hubAlertsAskedAt >= 60_000L) refreshHubAlerts()
             }
             kotlinx.coroutines.delay(if (ok) checkEveryMillis else retryAfterMillis)
         }
@@ -1608,6 +1640,20 @@ class FieldsteadRepository(
                     }
                 }
 
+                // The first sync with a Hub: the same photo ids are other pictures there.
+                if (isInitialConnect) photos.forgetHubCopies()
+                // Photos added on the phone go up before the records that show them, which then get the Hub's id for them.
+                val hubKeepsPhotos = photos.upload(photoHub(activeConfig, onNewCookie)) { col, id, photoId ->
+                    // An older Hub never had this photo, so it is not part of what both sides last agreed on: no conflict.
+                    recordDao.getByKey(col, id)?.let { rec ->
+                        val base = runCatching { JSONObject(rec.basePayloadJson) }.getOrNull()
+                        if (base?.optLong("photo_id") == photoId) {
+                            recordDao.upsert(rec.copy(basePayloadJson = base.apply { remove("photo_id") }.toString()))
+                        }
+                    }
+                    patchRecordOfflineFirst(col, id, JSONObject().put("photo_id", photoId), recordHistory = false)
+                }
+
                 // Phase 2: Evaluate & push pending offline mutations (Git-like 3-way conflict check)
                 _syncMessage.value = "Syncing offline queue…"
                 val idRemap = mutableMapOf<Pair<String, Long>, Long>()
@@ -1618,11 +1664,20 @@ class FieldsteadRepository(
 
                 for (mutation in queue) {
                     val resolvedRecordId = idRemap[mutation.collection to mutation.recordId] ?: mutation.recordId
-                    val resolvedPayload = rewriteForeignKeys(mutation.collection, mutation.payloadJson, idRemap)
+                    var resolvedPayload = rewriteForeignKeys(mutation.collection, mutation.payloadJson, idRemap)
 
                     // Skip mutations already waiting for user conflict resolution
                     if ((mutation.collection to resolvedRecordId) in existingConflictKeys) {
                         continue
+                    }
+
+                    if (HubPhotos.hasUnsent(resolvedPayload)) {
+                        if (hubKeepsPhotos) {
+                            mutationDao.update(mutation.copy(retryCount = mutation.retryCount + 1, lastError = "Its photo could not be sent yet"))
+                            continue
+                        }
+                        // An older Hub: the photo stays on the phone, the rest goes.
+                        resolvedPayload = JSONObject(resolvedPayload).apply { remove("photo_id") }.toString()
                     }
 
                     try {
@@ -1954,11 +2009,15 @@ class FieldsteadRepository(
                 runCatching {
                     val dashRaw = apiClient.fetchDashboard(activeConfig, onNewCookie)
                     snapshotDao.upsert(CachedSnapshotEntity("dashboard", dashRaw, now))
+                    fetchHubAlerts(activeConfig, dashboard = dashRaw)
                 }
                 runCatching {
                     val metaRaw = apiClient.fetchMeta(activeConfig, onNewCookie)
                     snapshotDao.upsert(CachedSnapshotEntity("meta", metaRaw, now))
                 }
+
+                val hubNow = activeConfig
+                repoScope.launch { runCatching { photos.refresh(photoHub(hubNow, saveCookie)) } }
 
                 val remaining = mutationDao.getAllOrdered().size
                 val totalConflicts = conflictDao.getAll().size
@@ -2047,51 +2106,43 @@ class FieldsteadRepository(
 
     // ---------------- Shortfalls -> Shopping (Offline-First) ----------------
 
-    suspend fun addShortfallsToShoppingOfflineFirst(): Int = withContext(Dispatchers.IO) {
-        val inv = recordDao.getAllForCollection(ReadyCollections.INVENTORY)
-            .map(ReadyInventoryItem::fromRecord)
-        val shortfalls = inv.filter { (it.targetQty ?: 0.0) > it.qty }
+    /** Puts [shortfalls] on the shopping list, leaving out those already waiting there. Returns how many were added. */
+    suspend fun addShortfallsToShoppingOfflineFirst(shortfalls: List<ReadyNeeds.Shortfall>): Int = withContext(Dispatchers.IO) {
         if (shortfalls.isEmpty()) return@withContext 0
-
-        val allLists = recordDao.getAllForCollection(ReadyCollections.LISTS).map(ReadyList::fromRecord)
+        val allLists = recordDao.getAllForCollection(ReadyCollections.LISTS).filter { !it.isDeleted }.map(ReadyList::fromRecord)
         val shoppingListId = allLists.firstOrNull { it.kind.equals("shopping", ignoreCase = true) }?.id
             ?: createRecordOfflineFirst(
                 ReadyCollections.LISTS,
                 JSONObject().apply {
-                    put("name", "Preparedness Shopping")
+                    put("name", "Shopping list")
                     put("kind", "shopping")
                     put("icon", "🛒")
-                    put("description", "Auto-generated supply shortfalls")
                 }
             )
-
-        val existingNames = recordDao.getAllForCollection(ReadyCollections.LIST_ITEMS)
+        val waiting = recordDao.getAllForCollection(ReadyCollections.LIST_ITEMS)
+            .filter { !it.isDeleted }
             .map(ReadyListItem::fromRecord)
             .filter { it.listId == shoppingListId && !it.checked }
-            .map { it.name.lowercase().trim() }
-            .toSet()
-
-        var added = 0
-        shortfalls.forEach { item ->
-            val missing = ((item.targetQty ?: 0.0) - item.qty).coerceAtLeast(1.0)
-            val missingLabel = if (missing % 1.0 == 0.0) missing.toInt().toString() else "%.1f".format(missing)
-            if (item.name.lowercase().trim() !in existingNames) {
+            .mapTo(HashSet()) { it.name.lowercase().trim() }
+        shortfalls.count { short ->
+            val isNew = waiting.add(short.name.lowercase().trim())
+            if (isNew) {
                 createRecordOfflineFirst(
                     ReadyCollections.LIST_ITEMS,
                     JSONObject().apply {
                         put("list_id", shoppingListId)
-                        put("name", item.name)
-                        put("qty", missing)
-                        put("unit", item.unit)
+                        put("name", short.name)
+                        put("qty", short.qty)
+                        put("unit", short.unit)
+                        put("category", short.category)
                         put("checked", false)
-                        put("priority", item.priority)
-                        put("notes", "Need $missingLabel ${item.unit} (${item.category})")
+                        put("priority", if (short.category == "Water" || short.category == "Food") "high" else "normal")
+                        put("notes", short.reason)
                     }
                 )
-                added++
             }
+            isNew
         }
-        added
     }
 
     // ---------------- Dual-Mode AI Assistant (Hub + Local) ----------------
@@ -2352,6 +2403,7 @@ class FieldsteadRepository(
                                 if (col !in allowedCollections) throw IllegalArgumentException("Unknown collection '$col'")
                                 if (col == ReadyCollections.ROUTES) throw IllegalArgumentException("Routes are drawn by the user on the Offline map")
                                 val fields = args.optJSONObject("fields") ?: JSONObject()
+                                HubPhotos.stripFrom(fields)
                                 val id = createRecordOfflineFirst(col, fields)
                                 localUndoLog.add(LocalUndoAction(col, id, null))
                                 val label = ReadySyncConflictHelper.extractTitle(col, fields)
@@ -2365,6 +2417,7 @@ class FieldsteadRepository(
                                 val prev = recordDao.getByKey(col, id)
                                     ?: throw IllegalArgumentException("Record #$id not found in $col")
                                 val fields = args.optJSONObject("fields") ?: JSONObject()
+                                HubPhotos.stripFrom(fields)
                                 if (col == ReadyCollections.ROUTES) listOf("shape", "distance_km", "mode").forEach(fields::remove)
                                 localUndoLog.add(LocalUndoAction(col, id, prev))
                                 patchRecordOfflineFirst(col, id, fields)
@@ -2642,6 +2695,44 @@ class FieldsteadRepository(
         }
     }
 
+    @Volatile private var hubAlertsAskedAt = 0L
+
+    /** Asks the Hub for its alerts. [askService]: have the Hub ask the weather service again first. */
+    suspend fun refreshHubAlerts(askService: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val cfg = requireHub()
+            Result.success(withHubSession(cfg) { fetchHubAlerts(it, askService) })
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun fetchHubAlerts(cfg: ServerConfig, askService: Boolean = false, dashboard: String? = null) {
+        hubAlertsAskedAt = System.currentTimeMillis()
+        // A Hub older than these alerts answers 404: it has none.
+        suspend fun ifKnown(request: suspend () -> JSONObject): JSONObject? = try {
+            request()
+        } catch (e: ReadyApiException) {
+            if (e.statusCode == 404) null else throw e
+        }
+        val official = ifKnown {
+            if (askService) JSONObject(apiClient.postJson(cfg, saveCookie, "/api/official-alerts/refresh", JSONObject()))
+            else JSONObject(apiClient.getText(cfg, saveCookie, "/api/official-alerts"))
+        }
+        val ha = ifKnown { JSONObject(apiClient.getText(cfg, saveCookie, "/api/ha")) }
+        val dash = JSONObject(dashboard ?: apiClient.fetchDashboard(cfg, saveCookie))
+        snapshotDao.upsert(CachedSnapshotEntity(HUB_ALERTS, HubAlerts.pack(official ?: JSONObject(), dash, ha).toString(), System.currentTimeMillis()))
+    }
+
+    /** Chooses whose official alerts the Hub follows ("off", "us" or "ca"), and gets them if the Hub is within reach. */
+    suspend fun setOfficialAlerts(source: String): Result<Unit> = withContext(Dispatchers.IO) {
+        savePlanSettings(JSONObject().put("official_alerts", source))
+        runCatching { withHubSession(requireHub()) { pushPendingPlanSettings(it, saveCookie) } }
+            .fold({ refreshHubAlerts(askService = source != "off") }, { Result.failure(it) })
+    }
+
     private suspend fun pushPendingPlanSettings(cfg: ServerConfig, onNewCookie: suspend (String) -> Unit) {
         val pending = pendingPlanSettings()
         if (pending.length() == 0) return
@@ -2791,12 +2882,24 @@ class FieldsteadRepository(
         mutationDao.clearAll()
         conflictDao.clearAll()
         snapshotDao.clearAll()
+        photos.deleteAll()
     }
 
     // ---------------- Hub files: manuals, receipts & warranties ----------------
 
     private fun hubFilesDir(): java.io.File =
         java.io.File(appContext.filesDir, "hub_files").apply { if (!exists()) mkdirs() }
+
+    /** Photos of supplies and household members. */
+    val photos: HubPhotos by lazy { HubPhotos(hubFilesDir(), database) }
+
+    private fun photoHub(cfg: ServerConfig, onNewCookie: suspend (String) -> Unit) = object : HubPhotos.Hub {
+        override suspend fun upload(jpeg: ByteArray): Long =
+            withHubSession(cfg) { apiClient.uploadFile(it, onNewCookie, "/api/photos", jpeg, "image/jpeg", "photo.jpg") }.optLong("id")
+        override suspend fun download(id: Long, dest: java.io.File) {
+            withHubSession(cfg) { apiClient.downloadFile(it, onNewCookie, "/api/photos/$id", dest) }
+        }
+    }
 
     /** Where a Hub file is kept for offline use (one copy per Hub file id). */
     fun hubFileCache(kind: String, fileId: Long, ext: String): java.io.File =

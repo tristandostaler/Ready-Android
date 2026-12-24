@@ -152,14 +152,17 @@ object ReadyDateUtil {
     fun daysUntilIsoDate(iso: String?, nowMillis: Long = System.currentTimeMillis()): Long? {
         val target = isoDateToMillis(iso) ?: return null
         val todayStart = isoDateToMillis(todayIso()) ?: nowMillis
-        return TimeUnit.MILLISECONDS.toDays(target - todayStart)
+        return wholeDays(target - todayStart)
     }
 
     fun daysSinceIsoDate(iso: String?, nowMillis: Long = System.currentTimeMillis()): Long {
         val start = isoDateToMillis(iso) ?: return 0L
         val todayStart = isoDateToMillis(todayIso()) ?: nowMillis
-        return TimeUnit.MILLISECONDS.toDays(todayStart - start).coerceAtLeast(0L)
+        return wholeDays(todayStart - start).coerceAtLeast(0L)
     }
+
+    /** Days between two local midnights, which are an hour more or less than 24 h apart when the clocks changed in between. */
+    private fun wholeDays(millis: Long): Long = Math.floorDiv(millis + TimeUnit.HOURS.toMillis(12), TimeUnit.DAYS.toMillis(1))
 }
 
 private fun JSONObject.str(key: String, default: String = ""): String =
@@ -207,7 +210,9 @@ data class ReadyInventoryItem(
     val barcode: String = "",
     val batteryType: String? = null,
     val purchasedDate: String? = null,
-    val costPerUnit: Double? = null
+    val costPerUnit: Double? = null,
+    /** Set through the editor's photo only; see HubPhotos. */
+    val photoId: Long? = null
 ) {
     /** Value of what is on hand (qty × cost per unit), when a cost is known. */
     val totalValue: Double? get() = costPerUnit?.let { it * qty }
@@ -277,7 +282,8 @@ data class ReadyInventoryItem(
                 barcode = j.str("barcode", ""),
                 batteryType = j.strOrNull("battery_type"),
                 purchasedDate = j.strOrNull("purchased_date"),
-                costPerUnit = j.dblOrNull("cost_per_unit")
+                costPerUnit = j.dblOrNull("cost_per_unit"),
+                photoId = j.lngOrNull("photo_id")
             )
         }
     }
@@ -703,7 +709,10 @@ data class ReadyMember(
     val caloriesPerDay: Int? = null,
     val waterLPerDay: Double? = null,
     /** Contact ids printed on this person's wallet card. */
-    val cardContacts: List<Long> = emptyList()
+    val cardContacts: List<Long> = emptyList(),
+    val photoId: Long? = null,
+    /** The photo is in the Hub's vault instead and needs the vault password. */
+    val hasVaultPhoto: Boolean = false
 ) {
     companion object {
         fun fromRecord(rec: ReadyRecordEntity): ReadyMember {
@@ -732,7 +741,9 @@ data class ReadyMember(
                         else -> JSONArray()
                     }
                     (0 until arr.length()).map { arr.getLong(it) }
-                }.getOrDefault(emptyList())
+                }.getOrDefault(emptyList()),
+                photoId = j.lngOrNull("photo_id"),
+                hasVaultPhoto = j.lngOrNull("photo_vault_id") != null
             )
         }
     }
@@ -891,7 +902,7 @@ data class ReadyCashStash(
                 id = rec.recordId,
                 location = j.str("location", "Cash Stash"),
                 amount = j.dbl("amount", 0.0),
-                currency = j.str("currency", "USD"),
+                currency = j.str("currency", ""),
                 denominations = j.str("denominations", ""),
                 notes = j.str("notes", ""),
                 isDirty = rec.isDirty

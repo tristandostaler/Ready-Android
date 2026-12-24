@@ -145,7 +145,8 @@ data class MemberExtras(
     val weightKg: Double? = null,
     val activity: String = "moderate",
     val caloriesPerDay: Int? = null,
-    val waterLPerDay: Double? = null
+    val waterLPerDay: Double? = null,
+    val photo: com.example.data.repository.PhotoChange? = null
 ) {
     fun toJson(): org.json.JSONObject = org.json.JSONObject().apply {
         put("birth_date", birthDate?.trim()?.ifBlank { null } ?: org.json.JSONObject.NULL)
@@ -154,6 +155,11 @@ data class MemberExtras(
         put("activity", activity.ifBlank { "moderate" })
         put("calories_per_day", caloriesPerDay?.takeIf { it > 0 } ?: org.json.JSONObject.NULL)
         put("water_l_per_day", waterLPerDay?.takeIf { it > 0.0 } ?: org.json.JSONObject.NULL)
+        photo?.let {
+            put("photo_id", it.id ?: org.json.JSONObject.NULL)
+            // One photo at a time: this one replaces the one in the vault.
+            if (it.id != null) put("photo_vault_id", org.json.JSONObject.NULL)
+        }
     }
 
     companion object {

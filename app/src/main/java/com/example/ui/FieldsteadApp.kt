@@ -149,6 +149,7 @@ const val ROUTE_SHOPPING = "shopping"
 const val ROUTE_FIELD_TOOLS = "field_tools"
 const val ROUTE_MANUALS = "manuals"
 const val ROUTE_VAULT = "vault"
+const val ROUTE_ALERTS = "alerts"
 const val ROUTE_MAPS = "maps"
 const val ROUTE_CUSTOMIZE_DATA = "customize_data"
 
@@ -193,6 +194,7 @@ fun FieldsteadApp(
     // Null until the plan has loaded from the phone's database, so the dashboard never shows placeholder zeros.
     val loadedMetrics by viewModel.readyMetrics.collectAsStateWithLifecycle()
     val metrics = loadedMetrics ?: ReadyDashboardMetrics.EMPTY
+    val hubAlerts by viewModel.hubAlerts.collectAsStateWithLifecycle()
     val customTemplates by viewModel.customTemplates.collectAsStateWithLifecycle()
     val guides by viewModel.guides.collectAsStateWithLifecycle()
     val referenceCards by viewModel.referenceCards.collectAsStateWithLifecycle()
@@ -260,10 +262,15 @@ fun FieldsteadApp(
 
     // Auto-relock sensitive vault whenever app moves to background
     DisposableEffect(lifecycleOwner, vaultLockSettings.enabled) {
+        var awayForPhoto = false
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) viewModel.vaultAway()
             if (event == Lifecycle.Event.ON_START) viewModel.vaultBack()
-            if (event == Lifecycle.Event.ON_STOP && vaultLockSettings.enabled) {
+            val left = event == Lifecycle.Event.ON_STOP && !com.example.ui.components.PhotoTrip.isOn()
+            // Back from the camera, but after too long.
+            val backLate = event == Lifecycle.Event.ON_START && awayForPhoto && !com.example.ui.components.PhotoTrip.isOn()
+            awayForPhoto = event == Lifecycle.Event.ON_STOP && !left
+            if ((left || backLate) && vaultLockSettings.enabled) {
                 isVaultUnlocked = false
                 hubVaultChecked = false
             }
@@ -383,6 +390,19 @@ fun FieldsteadApp(
         when (routeKey) {
             "dashboard" -> navigateTopLevel(ROUTE_DASHBOARD)
             "supplies" -> navigateTopLevel(ROUTE_INVENTORY)
+            "supplies_water", "supplies_food", "supplies_low", "supplies_expiring" -> {
+                viewModel.setInventoryQuickFilter(
+                    when (routeKey) {
+                        "supplies_low" -> InventoryQuickFilter.LOW_STOCK
+                        "supplies_expiring" -> InventoryQuickFilter.EXPIRING
+                        else -> InventoryQuickFilter.ALL
+                    }
+                )
+                viewModel.setInventoryCategoryPreselect(
+                    when (routeKey) { "supplies_water" -> "Water"; "supplies_food" -> "Food"; else -> null }
+                )
+                navigateTopLevel(ROUTE_INVENTORY)
+            }
             "checklists" -> navigateTopLevel(ROUTE_CHECKLISTS)
             "scenarios" -> navController.navigate(ROUTE_SCENARIOS) { launchSingleTop = true }
             "documents", "cash" -> navController.navigate(ROUTE_DOCS_CASH) { launchSingleTop = true }
@@ -397,6 +417,7 @@ fun FieldsteadApp(
             "manuals" -> navController.navigate(ROUTE_MANUALS) { launchSingleTop = true }
             "vault" -> navController.navigate(ROUTE_VAULT) { launchSingleTop = true }
             "maps" -> navController.navigate(ROUTE_MAPS) { launchSingleTop = true }
+            "alerts" -> navController.navigate(ROUTE_ALERTS) { launchSingleTop = true }
             "settings" -> navController.navigate(ROUTE_SERVER_SETTINGS) { launchSingleTop = true }
             else -> navigateTopLevel(ROUTE_DASHBOARD)
         }
@@ -423,6 +444,7 @@ fun FieldsteadApp(
         expiredSupplies = inventoryItems.count { it.status() == InventoryStatus.EXPIRED },
         documents = documents.size,
         cashStashes = cashStashes.size,
+        alerts = hubAlerts?.let { a -> a.official.count { it.level != "info" } + a.sensors.count { it.level != "info" } } ?: 0,
         power = powerStations.size + generators.size + powerLoads.size + powerDevices.size,
         openTasks = tasks.count { !it.done },
         overdueTasks = tasks.count { it.isOverdue },
@@ -488,7 +510,8 @@ fun FieldsteadApp(
                         com.example.ui.screens.LocalOpenInAppMap provides { focus ->
                             mapFocus = focus
                             navController.navigate(ROUTE_MAPS) { launchSingleTop = true }
-                        }
+                        },
+                        com.example.ui.components.LocalHubPhotos provides viewModel.photos
                     ) {
                     NavHost(
                         navController = navController,
@@ -870,7 +893,8 @@ fun FieldsteadApp(
                                     onUpdateMedication = viewModel::updateMedication,
                                     onUpdateMedQty = viewModel::updateMedicationQty,
                                     onDeleteMedication = viewModel::deleteMedication,
-                                    climate = householdSettings.climate
+                                    climate = householdSettings.climate,
+                                    onOpenVault = { navController.navigate(ROUTE_VAULT) { launchSingleTop = true } }
                                 )
                             }
                         }
@@ -889,6 +913,7 @@ fun FieldsteadApp(
                                     cashStashes = cashStashes,
                                     attachments = documentAttachments,
                                     binderPayload = binderPayload,
+                                    householdCurrency = householdSettings.currency,
                                     resolveAttachmentFile = viewModel::getDocumentAttachmentFile,
                                     onAttachDocumentBytes = viewModel::attachDocumentBytes,
                                     onDeleteAttachment = viewModel::deleteDocumentAttachment,
@@ -1031,11 +1056,28 @@ fun FieldsteadApp(
                             )
                         }
 
+                        composable(ROUTE_ALERTS) {
+                            val checking by viewModel.checkingAlerts.collectAsStateWithLifecycle()
+                            com.example.ui.screens.AlertsScreen(
+                                alerts = hubAlerts,
+                                source = planSettings.officialAlerts,
+                                hasHome = planSettings.homeLat != null && planSettings.homeLon != null,
+                                hasHub = serverConfig.isConfigured,
+                                checking = checking,
+                                onBack = { navController.popBackStack() },
+                                onRefresh = viewModel::refreshHubAlerts,
+                                onChooseSource = viewModel::setOfficialAlerts,
+                                onOpenRoute = ::navigateByAreaRoute
+                            )
+                        }
+
                         composable(ROUTE_SHOPPING) {
                             ShoppingScreen(
                                 shoppingLists = lists.filter { it.list.kind.equals("shopping", ignoreCase = true) },
                                 onBack = { navController.popBackStack() },
-                                onAddShortfalls = { viewModel.addShortfallsToShopping() },
+                                shortfalls = metrics.shortfalls,
+                                onAddShortfall = { viewModel.addShortfallsToShopping(it) },
+                                onOpenRoute = ::navigateByAreaRoute,
                                 onToggleItem = viewModel::toggleListItem,
                                 onUpdateItem = viewModel::updateListItem,
                                 onDeleteItem = viewModel::deleteListItem,

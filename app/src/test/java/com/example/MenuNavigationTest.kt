@@ -13,9 +13,11 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FieldsteadDatabase
 import com.example.data.local.ThemePreferences
+import com.example.data.model.SyncConflictEntity
 import com.example.data.repository.FieldsteadRepository
 import com.example.ui.FieldsteadApp
 import com.example.ui.FieldsteadViewModel
+import com.example.ui.ROUTE_ALERTS
 import com.example.ui.ROUTE_CHECKLISTS
 import com.example.ui.ROUTE_DASHBOARD
 import com.example.ui.ROUTE_INVENTORY
@@ -23,6 +25,7 @@ import com.example.ui.ROUTE_SCENARIOS
 import com.example.ui.ROUTE_SKILLS
 import com.example.ui.ROUTE_TASKS
 import com.example.ui.theme.FieldsteadTheme
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -85,6 +88,15 @@ class MenuNavigationTest {
         sidebar(ROUTE_CHECKLISTS)
         sidebar(ROUTE_INVENTORY)
         sidebar(ROUTE_DASHBOARD)
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h1000dp")
+    fun theDashboardOpensWithASyncConflict() {
+        sidebar(ROUTE_ALERTS)
+        runBlocking { db.syncConflictDao().upsert(SyncConflictEntity(collection = "tasks", recordId = 1, recordTitle = "Rotate water", mutationId = 1, localOp = "UPDATE")) }
+        sidebar(ROUTE_DASHBOARD)
+        compose.onNodeWithTag("dashboard_conflicts_banner").assertIsDisplayed()
     }
 
     @Test

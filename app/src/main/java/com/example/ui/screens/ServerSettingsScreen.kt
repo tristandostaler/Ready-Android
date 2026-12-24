@@ -1649,7 +1649,7 @@ fun ServerSettingsScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Offline Preparedness Reminders", style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        "Local notifications for expiring supplies, overdue tasks, and monthly generator runs — zero server needed.",
+                                        "Notifications for expiring supplies, overdue tasks and monthly generator runs, without a server. With a Hub, also weather and home sensor alerts.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1702,6 +1702,24 @@ fun ServerSettingsScreen(
                                     Switch(
                                         checked = reminderSettings.notifyGeneratorExercise,
                                         onCheckedChange = { onSaveReminderSettings(reminderSettings.copy(notifyGeneratorExercise = it)) }
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Weather & home sensor alerts", style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            "Asked from your Hub about every 15 minutes, while the phone can reach it.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = reminderSettings.notifyHubAlerts,
+                                        onCheckedChange = { onSaveReminderSettings(reminderSettings.copy(notifyHubAlerts = it)) }
                                     )
                                 }
 

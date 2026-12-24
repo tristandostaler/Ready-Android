@@ -15,11 +15,13 @@ import androidx.core.content.ContextCompat
  *
  * The camera app needs no permission in general, but because the manifest declares CAMERA (for the barcode scanner),
  * Android throws a SecurityException when it is opened before the user has granted it. So ask first.
+ * [onDone] is called when the camera is closed, with or without a photo, or could not be opened.
  */
 @Composable
-fun rememberTakePhoto(onMessage: (String) -> Unit, onPhoto: (Bitmap) -> Unit): () -> Unit {
+fun rememberTakePhoto(onMessage: (String) -> Unit, onDone: () -> Unit = {}, onPhoto: (Bitmap) -> Unit): () -> Unit {
     val context = LocalContext.current
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        onDone()
         if (bitmap != null) onPhoto(bitmap)
     }
 
@@ -27,15 +29,21 @@ fun rememberTakePhoto(onMessage: (String) -> Unit, onPhoto: (Bitmap) -> Unit): (
         try {
             camera.launch(null)
         } catch (_: ActivityNotFoundException) {
+            onDone()
             onMessage("No camera app found on this device.")
         } catch (_: SecurityException) {
+            onDone()
             onMessage("Android blocked the camera. Check Ready's camera permission in the phone's settings.")
         }
     }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) openCamera()
-        else onMessage("To take photos, allow the camera for Ready in the phone's settings.")
+        if (granted) {
+            openCamera()
+        } else {
+            onDone()
+            onMessage("To take photos, allow the camera for Ready in the phone's settings.")
+        }
     }
 
     return {

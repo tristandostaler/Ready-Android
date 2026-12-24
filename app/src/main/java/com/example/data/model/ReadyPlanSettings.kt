@@ -70,6 +70,8 @@ data class ReadyPlanSettings(
     val checkins: List<ReadyCheckin> = emptyList(),
     /** Contact ids printed first on every member's wallet card. */
     val cardContactsAll: List<Long> = emptyList(),
+    /** Whose official alerts the Hub follows: "off", "us" or "ca". */
+    val officialAlerts: String = "off",
     /** The Hub's default map: "" = automatic, "online", or a Hub map id (as text). */
     val defaultMap: String = "",
     /** Sun hours and generator fuel use, for the figures on Power & batteries. */
@@ -116,6 +118,7 @@ data class ReadyPlanSettings(
                     val arr = j.optJSONArray("card_contacts_all") ?: org.json.JSONArray()
                     (0 until arr.length()).mapNotNull { arr.optLong(it).takeIf { v -> v > 0 } }
                 }.getOrDefault(emptyList()),
+                officialAlerts = s("official_alerts", "off"),
                 defaultMap = s("default_map", ""),
                 power = d.power.copy(
                     sunHours = dOrNull("solar_sun_hours") ?: d.power.sunHours,
