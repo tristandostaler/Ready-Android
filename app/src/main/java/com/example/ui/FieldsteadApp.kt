@@ -24,30 +24,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.Calculate
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Payments
-import androidx.compose.material.icons.filled.Radio
-import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.ShoppingCart
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Inventory2
@@ -338,11 +323,20 @@ fun FieldsteadApp(
         onDismiss = viewModel::closePhoneTransfer
     )
 
+    /**
+     * Opens one of the main pages above the dashboard. A main page left directly keeps its state for the next visit.
+     * Pages opened on top of it are not kept: restoring them would show the last of them instead of the page asked for.
+     */
     fun navigateTopLevel(route: String) {
+        val start = navController.graph.findStartDestination()
+        if (route == ROUTE_DASHBOARD) {
+            navController.popBackStack(start.id, inclusive = false)
+            return
+        }
+        val keepState = currentRoute in PrimaryTabRoutes &&
+            navController.previousBackStackEntry?.destination?.id == start.id
         navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
-            }
+            popUpTo(start.id) { saveState = keepState }
             launchSingleTop = true
             restoreState = true
         }
@@ -357,6 +351,20 @@ fun FieldsteadApp(
                 launchSingleTop = true
             }
         }
+    }
+
+    /** Opens a page picked in the menu: the More page on a phone, the sidebar on a tablet. */
+    fun openFromMenu(route: String) {
+        when (route) {
+            ROUTE_ASSISTANT -> openAssistant()
+            ROUTE_DASHBOARD, ROUTE_INVENTORY, ROUTE_CHECKLISTS -> navigateTopLevel(route)
+            else -> navController.navigate(route) { launchSingleTop = true }
+        }
+    }
+
+    fun openSyncStatus() {
+        val route = if (syncStatus.conflictCount > 0) ROUTE_SYNC_CONFLICTS else ROUTE_SERVER_SETTINGS
+        navController.navigate(route) { launchSingleTop = true }
     }
 
     fun navigateByAreaRoute(routeKey: String) {
@@ -391,8 +399,23 @@ fun FieldsteadApp(
         else -> "Ready"
     }
 
-    val overdueTaskCount = tasks.count { it.isOverdue }
-    val expiredSupplyCount = inventoryItems.count { it.status() == InventoryStatus.EXPIRED }
+    val menuCounts = ReadyMenuCounts(
+        scenarios = scenarios.size,
+        members = members.size,
+        medications = medications.size,
+        contacts = contacts.size,
+        radioChannels = radioChannels.size,
+        vehicles = vehicles.size,
+        waypoints = waypoints.size,
+        expiredSupplies = inventoryItems.count { it.status() == InventoryStatus.EXPIRED },
+        documents = documents.size,
+        cashStashes = cashStashes.size,
+        power = powerStations.size + generators.size + powerLoads.size + powerDevices.size,
+        openTasks = tasks.count { !it.done },
+        overdueTasks = tasks.count { it.isOverdue },
+        skills = skills.size,
+        history = recordHistory.size
+    )
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val useSidebar = maxWidth >= 700.dp
@@ -411,13 +434,7 @@ fun FieldsteadApp(
                         onOpenSearch = {
                             navController.navigate(ROUTE_GLOBAL_SEARCH) { launchSingleTop = true }
                         },
-                        onOpenSyncSettings = {
-                            if (syncStatus.conflictCount > 0) {
-                                navController.navigate(ROUTE_SYNC_CONFLICTS) { launchSingleTop = true }
-                            } else {
-                                navController.navigate(ROUTE_SERVER_SETTINGS) { launchSingleTop = true }
-                            }
-                        },
+                        onOpenSyncSettings = ::openSyncStatus,
                         onOpenAssistant = { openAssistant() }
                     )
                 }
@@ -446,13 +463,10 @@ fun FieldsteadApp(
                         householdSettings = householdSettings,
                         customizeSettings = customizeSettings,
                         currentRoute = currentRoute,
-                        overdueTaskCount = overdueTaskCount,
-                        expiredSupplyCount = expiredSupplyCount,
-                        onNavigate = { route ->
-                            if (route in PrimaryTabRoutes) navigateTopLevel(route)
-                            else navController.navigate(route) { launchSingleTop = true }
-                        },
-                        onOpenAssistant = { openAssistant() }
+                        menuCounts = menuCounts,
+                        syncStatus = syncStatus,
+                        onNavigate = ::openFromMenu,
+                        onOpenSyncStatus = ::openSyncStatus
                     )
                 }
 
@@ -594,43 +608,9 @@ fun FieldsteadApp(
                                 customizeSettings = customizeSettings,
                                 serverConfig = serverConfig,
                                 syncStatus = syncStatus,
-                                scenarioCount = scenarios.size,
-                                openTaskCount = tasks.count { !it.done },
-                                overdueTaskCount = overdueTaskCount,
-                                expiredSupplyCount = expiredSupplyCount,
-                                contactCount = contacts.size,
-                                radioCount = radioChannels.size,
-                                memberCount = members.size,
-                                medicationCount = medications.size,
-                                documentCount = documents.size,
-                                cashCount = cashStashes.size,
-                                skillCount = skills.size,
-                                powerCount = powerStations.size + generators.size + powerLoads.size + powerDevices.size,
-                                vehicleCount = vehicles.size,
-                                waypointCount = waypoints.size,
-                                historyCount = recordHistory.size,
+                                menuCounts = menuCounts,
                                 onSyncNow = viewModel::syncNow,
-                                onOpenDashboard = { navigateTopLevel(ROUTE_DASHBOARD) },
-                                onOpenGlobalSearch = { navController.navigate(ROUTE_GLOBAL_SEARCH) },
-                                onOpenSupplies = { navigateTopLevel(ROUTE_INVENTORY) },
-                                onOpenLists = { navigateTopLevel(ROUTE_CHECKLISTS) },
-                                onOpenScenarios = { navController.navigate(ROUTE_SCENARIOS) },
-                                onOpenHousehold = { navController.navigate(ROUTE_HOUSEHOLD) },
-                                onOpenComms = { navController.navigate(ROUTE_COMMS) },
-                                onOpenVehicles = { navController.navigate(ROUTE_VEHICLES_ROUTES) },
-                                onOpenDocuments = { navController.navigate(ROUTE_DOCS_CASH) },
-                                onOpenPower = { navController.navigate(ROUTE_POWER) },
-                                onOpenCash = { navController.navigate(ROUTE_DOCS_CASH) },
-                                onOpenShopping = { navController.navigate(ROUTE_SHOPPING) },
-                                onOpenTasks = { navController.navigate(ROUTE_TASKS) },
-                                onOpenSkills = { navController.navigate(ROUTE_SKILLS) },
-                                onOpenHistory = { navController.navigate(ROUTE_ACTIVITY_HISTORY) },
-                                onOpenFieldTools = { navController.navigate(ROUTE_FIELD_TOOLS) },
-                                onOpenManuals = { navController.navigate(ROUTE_MANUALS) },
-                                onOpenMaps = { navController.navigate(ROUTE_MAPS) },
-                                onOpenCustomizeData = { navController.navigate(ROUTE_CUSTOMIZE_DATA) },
-                                onOpenAssistant = { openAssistant() },
-                                onOpenSettingsAi = { navController.navigate(ROUTE_SERVER_SETTINGS) }
+                                onOpen = ::openFromMenu
                             )
                         }
 
@@ -1377,60 +1357,22 @@ private fun ReadyTabSlot(
     }
 }
 
-private data class SidebarLink(
-    val route: String,
-    val label: String,
-    val icon: ImageVector,
-    val count: Int = 0
-)
-
 /**
- * Exact Ready desktop `.sidebar` (252dp wide) on tablets/foldables >= 700dp.
+ * Exact Ready desktop `.sidebar` (252dp wide) on tablets/foldables >= 700dp. Same menu as the phone's
+ * More page ([readyMenuGroups]); the assistant has its own button at the bottom instead of a row.
  */
 @Composable
 private fun ReadyDesktopSidebar(
     householdSettings: HouseholdSettings,
     customizeSettings: CustomizeSettings = CustomizeSettings(),
     currentRoute: String,
-    overdueTaskCount: Int,
-    expiredSupplyCount: Int,
+    menuCounts: ReadyMenuCounts,
+    syncStatus: com.example.data.repository.SyncStatusSnapshot,
     onNavigate: (String) -> Unit,
-    onOpenAssistant: () -> Unit
+    onOpenSyncStatus: () -> Unit
 ) {
     val statusColors = LocalFieldsteadStatusColors.current
-    val navGroups = listOf(
-        "OVERVIEW" to listOf(
-            SidebarLink(ROUTE_DASHBOARD, "Dashboard", Icons.Filled.Dashboard),
-            SidebarLink(ROUTE_GLOBAL_SEARCH, "Global search", Icons.Filled.Search)
-        ),
-        "PLAN" to buildList {
-            if (customizeSettings.isModuleVisible("scenarios")) add(SidebarLink(ROUTE_SCENARIOS, "Scenarios", Icons.Filled.Warning))
-            if (customizeSettings.isModuleVisible("household")) add(SidebarLink(ROUTE_HOUSEHOLD, "Household", Icons.Filled.Groups))
-            if (customizeSettings.isModuleVisible("comms")) add(SidebarLink(ROUTE_COMMS, "Comms & radio", Icons.Filled.Radio))
-            add(SidebarLink(ROUTE_MAPS, "Offline maps", Icons.Filled.Map))
-            add(SidebarLink(ROUTE_VEHICLES_ROUTES, "Vehicles & routes", Icons.Filled.DirectionsCar))
-        },
-        "STOCK" to buildList {
-            add(SidebarLink(ROUTE_INVENTORY, "Supplies", Icons.Filled.Inventory2, expiredSupplyCount))
-            add(SidebarLink(ROUTE_CHECKLISTS, "Lists & kits", Icons.Filled.Checklist))
-            if (customizeSettings.isModuleVisible("documents") || customizeSettings.isModuleVisible("cash")) {
-                add(SidebarLink(ROUTE_DOCS_CASH, "Documents & cash", Icons.Filled.Description))
-            }
-            add(SidebarLink(ROUTE_MANUALS, "Manuals & warranties", Icons.Filled.MenuBook))
-            if (customizeSettings.isModuleVisible("power")) add(SidebarLink(ROUTE_POWER, "Power & batteries", Icons.Filled.BatteryChargingFull))
-            if (customizeSettings.isModuleVisible("shopping")) add(SidebarLink(ROUTE_SHOPPING, "Shopping", Icons.Filled.ShoppingCart))
-        },
-        "MAINTAIN" to buildList {
-            if (customizeSettings.isModuleVisible("tasks")) add(SidebarLink(ROUTE_TASKS, "Tasks", Icons.Filled.CalendarMonth, overdueTaskCount))
-            if (customizeSettings.isModuleVisible("skills")) add(SidebarLink(ROUTE_SKILLS, "Skills", Icons.Filled.School))
-        },
-        "TOOLS" to buildList {
-            if (customizeSettings.isModuleVisible("tools")) add(SidebarLink(ROUTE_FIELD_TOOLS, "Field tools & guides", Icons.Filled.Calculate))
-            add(SidebarLink(ROUTE_CUSTOMIZE_DATA, "Customize", Icons.Filled.Tune))
-            add(SidebarLink(ROUTE_ACTIVITY_HISTORY, "Activity & undo", Icons.Filled.History))
-            add(SidebarLink(ROUTE_SERVER_SETTINGS, "Settings & AI", Icons.Filled.Settings))
-        }
-    ).filter { it.second.isNotEmpty() }
+    val navGroups = readyMenuGroups(customizeSettings, menuCounts)
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1480,22 +1422,26 @@ private fun ReadyDesktopSidebar(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            SyncStatusBadge(
+                syncStatus = syncStatus,
+                onClick = onOpenSyncStatus,
+                modifier = Modifier.padding(start = 8.dp, top = 4.dp)
+            )
 
             LazyColumn(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).testTag("sidebar_menu"),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 navGroups.forEach { (group, items) ->
                     item(key = "sg_$group") {
                         Text(
-                            text = group,
+                            text = group.uppercase(),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 4.dp)
                         )
                     }
-                    items.forEach { link ->
+                    items.filter { it.route != ROUTE_ASSISTANT }.forEach { link ->
                         item(key = "sl_${link.route}") {
                             val active = currentRoute == link.route
                             Row(
@@ -1503,7 +1449,8 @@ private fun ReadyDesktopSidebar(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (active) statusColors.accentSoft else Color.Transparent)
-                                    .clickable { onNavigate(link.route) }
+                                    .selectable(selected = active) { onNavigate(link.route) }
+                                    .testTag("sidebar_${link.route}")
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1521,8 +1468,8 @@ private fun ReadyDesktopSidebar(
                                     color = if (active) MaterialTheme.colorScheme.onSurface else statusColors.textSecondary,
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (link.count > 0) {
-                                    ReadyBadge("${link.count}", ReadyTone.RED)
+                                if (link.alerts > 0) {
+                                    ReadyBadge("${link.alerts}", ReadyTone.RED)
                                 }
                             }
                         }
@@ -1534,7 +1481,7 @@ private fun ReadyDesktopSidebar(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 10.dp))
 
                 Button(
-                    onClick = onOpenAssistant,
+                    onClick = { onNavigate(ROUTE_ASSISTANT) },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer,
                         contentColor = MaterialTheme.colorScheme.onSurface

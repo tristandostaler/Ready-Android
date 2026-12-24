@@ -70,6 +70,7 @@ Everything is under `app/src/main/java/com/example/`.
 |---|---|
 | `MainActivity.kt` | Builds the database, preferences, repository and view model by hand (no DI framework); opens the route a notification asks for |
 | `ui/FieldsteadApp.kt` | Navigation: the `ROUTE_*` constants, the nav host that wires each screen to the view model, phone top/bottom bars and tablet sidebar |
+| `ui/ReadyMenu.kt` | The menu: one list of pages, drawn by both the phone's More page and the tablet sidebar. Add or rename a page here only |
 | `ui/FieldsteadViewModel.kt` | The one view model: turns repository flows into screen state and holds the actions |
 | `ui/screens/` | One file per page or group of pages. `ReadyModulesScreens.kt`: tasks, comms, household, documents and cash. `ReadyExtraScreens.kt`: power, skills, shopping, field tools. `HubScreen.kt`: the More page |
 | `ui/components/`, `ui/theme/` | Shared pieces (cards, badges, gauges), colours and fonts |
