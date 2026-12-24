@@ -1,0 +1,83 @@
+# Ready for Android
+
+An emergency-preparedness planner for your household that keeps working with no internet. Track supplies, plans, kits,
+contacts, maps and documents on your phone.
+
+Use it on its own, or connect it to [Ready](https://github.com/tristandostaler/shtf-planner), the self-hosted web
+planner (called the **Hub** in the app), to share one plan between devices.
+
+## What it does
+
+| Area | Highlights |
+|---|---|
+| **Dashboard** | Readiness scores, supply needs, shortfalls and alerts, plus a home-screen widget |
+| **Plan** | Scenarios, household members and medications, contacts and radio channels, vehicles and routes |
+| **Stock** | Supplies with expiry dates, go-bags and checklists, documents and cash, manuals and warranties, power and batteries, shopping list |
+| **Offline maps** | Every OpenStreetMap tile you view is saved. Also opens MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline |
+| **Field tools** | Calculators, reference cards and guides that work offline |
+| **Tasks & skills** | Recurring maintenance, drills and skills, with reminders on the phone |
+| **Assistant** | Optional AI chat, through your Hub or directly with Ollama, LM Studio, DeepSeek or another OpenAI-compatible server |
+| **Protection** | Biometric or PIN lock, encrypted backups, and undo for changes |
+
+## Install
+
+You need Android 7.0 or later.
+
+1. On your phone, download the APK from the [latest release](https://github.com/tristandostaler/Ready-Android/releases/latest).
+2. Open it, and allow installs from your browser if Android asks.
+
+If the release notes say **Test build**, that APK is signed with a throwaway key: it can't update an installed copy of
+Ready, and later versions can't update it.
+
+**Before you uninstall Ready, make a backup** in **Settings & AI → Data & Offline Backup**. Uninstalling deletes
+everything stored on the phone.
+
+## Connect to a Hub (optional)
+
+Open **Settings & AI → Ready Server Hub Sync** and pick a connection method:
+
+- **Direct:** enter the Hub's address, and its passcode if it has one.
+- **Home Assistant:** enter your Home Assistant address and sign in. The app then finds the Ready add-on.
+
+Changes made offline are saved on the phone and sent when the Hub is reachable. If the same record also changed on the
+Hub, the app asks you which version to keep.
+
+Plain HTTP is allowed so that you can reach a Hub on your home network. Use HTTPS or a VPN for anything beyond it.
+
+## What leaves your phone
+
+Your plan is stored on the phone. The app contacts:
+
+- **your Hub**, if you connect one;
+- **OpenStreetMap**, for map tiles and address searches;
+- **the AI service you choose**, if you use the assistant. It receives your messages and the parts of your plan needed to
+  answer them.
+
+## Build from source
+
+You need JDK 17 or later and the Android SDK (platform 36.1), with `ANDROID_HOME` set.
+
+```bash
+# Once: create the debug signing key, which is not in the repository
+keytool -genkeypair -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android \
+  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
+
+bash gradlew :app:assembleDebug          # APK in app/build/outputs/apk/debug/
+bash gradlew :app:testDebugUnitTest      # unit tests
+```
+
+The app is written in Kotlin with Jetpack Compose, Room and OkHttp. [AGENTS.md](AGENTS.md) describes the code layout, how
+sync works and how releases are made.
+
+## Safety
+
+Ready is a planning aid. Its calculators, guides, routes and AI answers can be wrong or out of date. Check anything
+important against official sources, and follow the instructions of your local authorities in an emergency.
+
+## License
+
+The code is under the [MIT License](LICENSE).
+
+Map data is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The bundled fonts (Inter,
+JetBrains Mono, Plus Jakarta Sans and Space Grotesk) are under the
+[SIL Open Font License 1.1](https://openfontlicense.org).
