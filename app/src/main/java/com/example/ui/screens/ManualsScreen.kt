@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MenuBook
@@ -38,6 +39,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -56,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -143,11 +146,14 @@ fun ManualsScreen(
     isOnline: Boolean,
     hubConnected: Boolean,
     currency: String,
-    fileStatus: Map<Long, String>,
+    fileStatus: Map<Long, FieldsteadRepository.HubFileInfo>,
     openManual: suspend (ReadyManual) -> Result<File>,
     openDoc: suspend (ReadyEquipmentDoc) -> Result<File>,
     searchManuals: suspend (String, Long?) -> Result<List<FieldsteadRepository.ManualHit>>,
-    isCached: (String, Long?) -> Boolean,
+    savedFiles: () -> Set<String>,
+    saving: FieldsteadRepository.HubFilesProgress?,
+    onSaveAll: () -> Unit,
+    onCancelSaveAll: () -> Unit,
     onUploadManual: (ByteArray, String) -> Unit,
     onUploadDocFile: (ByteArray, String, String, Long?, String?, Long?, Long?) -> Unit,
     onSaveManual: (Long, JSONObject) -> Unit,
@@ -211,6 +217,14 @@ fun ManualsScreen(
 
     val groups = remember(manuals, docs, equipment) { buildGroups(manuals, docs, equipment) }
     val canUseHub = hubConnected && isOnline
+    val saved = remember(manuals, docs, saving, viewing, fileStatus) { savedFiles() }
+    // Every file by its name on this phone, except those the Hub has lost.
+    val hubFiles = remember(manuals, docs, fileStatus) {
+        (manuals.mapNotNull { m -> m.fileId?.let { "manual_$it" to it } } + docs.mapNotNull { d -> d.fileId?.let { "doc_$it" to it } })
+            .distinct().filter { fileStatus[it.second]?.status != "missing" }
+    }
+    val unsaved = hubFiles.filter { it.first !in saved }
+    KeepScreenOn(saving != null)
 
     Scaffold(
         modifier = modifier.fillMaxSize().readyAmbientBackground(),
@@ -241,6 +255,24 @@ fun ManualsScreen(
                             OutlinedButton(onClick = { editingDoc = ReadyEquipmentDoc.empty() }) {
                                 Icon(Icons.Filled.ReceiptLong, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Add receipt")
                             }
+                        }
+                        if (saving != null) {
+                            Text("Saving ${saving.done + 1} of ${saving.total}: ${saving.name}", style = MaterialTheme.typography.bodySmall)
+                            LinearProgressIndicator(progress = { saving.done.toFloat() / saving.total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
+                            TextButton(onClick = onCancelSaveAll) { Text("Cancel") }
+                        } else if (unsaved.isNotEmpty() && canUseHub) {
+                            val size = unsaved.sumOf { fileStatus[it.second]?.size ?: 0L }
+                            OutlinedButton(onClick = onSaveAll, modifier = Modifier.testTag("manuals_save_all")) {
+                                Icon(Icons.Filled.Download, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+                                Text("Save all for offline (${unsaved.size}${if (size > 0) " · ${fileSize(size)}" else ""})")
+                            }
+                        } else if (hubFiles.isNotEmpty()) {
+                            Text(
+                                if (unsaved.isEmpty()) "All manuals and receipts are saved on this phone."
+                                else "${unsaved.size} of ${hubFiles.size} files are not saved on this phone.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         OutlinedTextField(
                             value = query,
@@ -307,10 +339,10 @@ fun ManualsScreen(
                                         Spacer(Modifier.width(8.dp))
                                         Column(Modifier.weight(1f)) {
                                             Text(m.name, style = MaterialTheme.typography.bodyMedium)
-                                            val st = m.fileId?.let { fileStatus[it] }
+                                            val st = m.fileId?.let { fileStatus[it]?.status }
                                             Text(
                                                 listOfNotNull(
-                                                    if (m.fileId == null) "No PDF" else if (isCached("manual", m.fileId)) "Saved offline" else "On the Hub",
+                                                    if (m.fileId == null) "No PDF" else if ("manual_${m.fileId}" in saved) "Saved offline" else "On the Hub",
                                                     when (st) { "indexing", "pending" -> "Hub is reading it"; "no_text" -> "Scan (not searchable)"; "error" -> "Couldn't read"; "missing" -> "File missing"; else -> null }
                                                 ).joinToString(" · "),
                                                 style = MaterialTheme.typography.bodySmall,
@@ -331,7 +363,8 @@ fun ManualsScreen(
                                                 listOfNotNull(
                                                     d.kind, d.purchaseDate, d.store.ifBlank { null },
                                                     d.price?.let { String.format(java.util.Locale.US, "%.2f %s", it, currency) },
-                                                    d.warrantyLabel()
+                                                    d.warrantyLabel(),
+                                                    if ("doc_${d.fileId}" in saved) "Saved offline" else null
                                                 ).joinToString(" · "),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -372,7 +405,7 @@ fun ManualsScreen(
             docs = docs.filter { it.manualId == m.id || (m.itemCollection != null && it.itemCollection == m.itemCollection && it.itemId == m.itemId) },
             equipment = equipment,
             canUseHub = canUseHub,
-            status = m.fileId?.let { fileStatus[it] },
+            status = m.fileId?.let { fileStatus[it]?.status },
             searchManuals = searchManuals,
             onOpenPage = { page -> open(m.name, page) { openManual(m) } },
             onSave = { fields -> onSaveManual(m.id, fields) },

@@ -112,6 +112,7 @@ import com.example.ui.screens.ServerSettingsScreen
 import com.example.ui.screens.ShoppingScreen
 import com.example.ui.screens.SkillsScreen
 import com.example.ui.screens.SyncConflictsScreen
+import com.example.ui.screens.VaultScreen
 import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.VehiclesRoutesScreen
 import com.example.security.ReadyBiometricLock
@@ -147,6 +148,7 @@ const val ROUTE_SKILLS = "skills"
 const val ROUTE_SHOPPING = "shopping"
 const val ROUTE_FIELD_TOOLS = "field_tools"
 const val ROUTE_MANUALS = "manuals"
+const val ROUTE_VAULT = "vault"
 const val ROUTE_MAPS = "maps"
 const val ROUTE_CUSTOMIZE_DATA = "customize_data"
 
@@ -257,6 +259,8 @@ fun FieldsteadApp(
     // Auto-relock sensitive vault whenever app moves to background
     DisposableEffect(lifecycleOwner, vaultLockSettings.enabled) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) viewModel.vaultAway()
+            if (event == Lifecycle.Event.ON_START) viewModel.vaultBack()
             if (event == Lifecycle.Event.ON_STOP && vaultLockSettings.enabled) {
                 isVaultUnlocked = false
             }
@@ -299,6 +303,11 @@ fun FieldsteadApp(
     val phoneExportPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { viewModel.exportPhoneData(it) }
+    var vaultExport by remember { mutableStateOf<com.example.data.local.VaultFile?>(null) }
+    val vaultExportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        vaultExport?.let { f -> if (uri != null) viewModel.exportVaultFile(f, uri) }
+        vaultExport = null
+    }
     val phoneImportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { viewModel.askPhoneImport(it) }
 
     if (vaultLockSettings.enabled && vaultLockSettings.lockEntireApp && !isVaultUnlocked) {
@@ -383,6 +392,7 @@ fun FieldsteadApp(
             "shopping" -> navController.navigate(ROUTE_SHOPPING) { launchSingleTop = true }
             "tools" -> navController.navigate(ROUTE_FIELD_TOOLS) { launchSingleTop = true }
             "manuals" -> navController.navigate(ROUTE_MANUALS) { launchSingleTop = true }
+            "vault" -> navController.navigate(ROUTE_VAULT) { launchSingleTop = true }
             "maps" -> navController.navigate(ROUTE_MAPS) { launchSingleTop = true }
             "settings" -> navController.navigate(ROUTE_SERVER_SETTINGS) { launchSingleTop = true }
             else -> navigateTopLevel(ROUTE_DASHBOARD)
@@ -892,6 +902,37 @@ fun FieldsteadApp(
                             }
                         }
 
+                        composable(ROUTE_VAULT) {
+                            if (vaultLockSettings.enabled && !isVaultUnlocked) {
+                                VaultLockGateScreen(
+                                    title = "Document vault",
+                                    subtitle = "Authenticate to open the vault.",
+                                    onUnlocked = { isVaultUnlocked = true },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            } else {
+                                val vault by viewModel.vaultState.collectAsStateWithLifecycle()
+                                VaultScreen(
+                                    state = vault,
+                                    documentNames = remember(documents) { documents.associate { it.id to it.name } },
+                                    hubConnected = serverConfig.isConfigured,
+                                    onUnlock = viewModel::unlockVault,
+                                    onLock = { viewModel.lockVault() },
+                                    onReload = viewModel::reloadVault,
+                                    onKeep = viewModel::keepVaultFiles,
+                                    onCancelKeep = viewModel::cancelVaultTransfer,
+                                    onForget = viewModel::forgetVaultFile,
+                                    onOpen = viewModel::openVaultFile,
+                                    onCloseFile = viewModel::closeVaultFile,
+                                    onExport = { f -> vaultExport = f; vaultExportPicker.launch(f.name) },
+                                    onCarryOver = viewModel::carryOverVault,
+                                    onDropEarlier = viewModel::dropEarlierVaultFiles,
+                                    onToast = viewModel::postToast,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+
                         composable(ROUTE_POWER) {
                             PowerScreen(
                                 powerStations = powerStations,
@@ -1076,6 +1117,7 @@ fun FieldsteadApp(
                             val equipmentDocs by viewModel.equipmentDocs.collectAsStateWithLifecycle()
                             val fileStatus by viewModel.manualFileStatus.collectAsStateWithLifecycle()
                             val online by viewModel.isOnline.collectAsStateWithLifecycle()
+                            val saving by viewModel.hubFilesProgress.collectAsStateWithLifecycle()
                             val equipment = remember(inventoryItems, powerStations, generators, powerDevices, vehicles) {
                                 inventoryItems.map { EquipmentOption("inventory", it.id, it.name) } +
                                     powerStations.map { EquipmentOption("power_stations", it.id, it.name) } +
@@ -1094,7 +1136,10 @@ fun FieldsteadApp(
                                 openManual = { viewModel.openManualFile(it) },
                                 openDoc = { viewModel.openEquipmentDocFile(it) },
                                 searchManuals = { q, id -> viewModel.searchManuals(q, id) },
-                                isCached = viewModel::isHubFileCached,
+                                savedFiles = viewModel::savedHubFiles,
+                                saving = saving,
+                                onSaveAll = viewModel::saveAllHubFiles,
+                                onCancelSaveAll = viewModel::cancelSaveAllHubFiles,
                                 onUploadManual = viewModel::uploadManual,
                                 onUploadDocFile = viewModel::uploadEquipmentDocFile,
                                 onSaveManual = viewModel::saveManualFields,

@@ -2,7 +2,10 @@ package com.example.data.remote
 
 import com.example.data.local.ServerConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.Headers.Companion.toHeaders
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -317,15 +320,17 @@ class ReadyApiClient {
                     activeCookie = it
                     onNewCookie(it)
                 }
-                if (r.code == 401 && !retried && config.passcode.isNotBlank()) {
-                    retried = true
-                    activeCookie = login(config)
-                    onNewCookie(activeCookie)
-                    return@use null
-                }
                 if (r.code !in 200..299) {
                     val text = r.body?.string().orEmpty()
                     val parsed = runCatching { JSONObject(text) }.getOrNull()
+                    // Other 401s, like a wrong vault password, must not be sent again: the Hub counts them.
+                    val passcodeAsked = parsed?.optString("code").orEmpty().let { it.isBlank() || it == "PASSCODE" }
+                    if (r.code == 401 && passcodeAsked && !retried && config.passcode.isNotBlank()) {
+                        retried = true
+                        activeCookie = login(config)
+                        onNewCookie(activeCookie)
+                        return@use null
+                    }
                     val msg = parsed?.optString("error")?.takeIf { it.isNotBlank() } ?: "Server error (HTTP ${r.code})"
                     throw ReadyApiException(msg, statusCode = r.code, errorCode = parsed?.optString("code"))
                 }
@@ -337,15 +342,19 @@ class ReadyApiClient {
     }
 
     /** GET any Hub path and return the body text. */
-    suspend fun getText(config: ServerConfig, onNewCookie: suspend (String) -> Unit, path: String): String =
+    suspend fun getText(
+        config: ServerConfig, onNewCookie: suspend (String) -> Unit, path: String, headers: Map<String, String> = emptyMap()
+    ): String =
         executeRaw(config, onNewCookie, { base, cookie ->
-            Request.Builder().url("$base$path").header("Cookie", cookie).get().build()
+            Request.Builder().url("$base$path").headers(headers.toHeaders()).header("Cookie", cookie).get().build()
         }) { it.body?.string().orEmpty() }
 
     /** POST JSON to any Hub path and return the body text. */
-    suspend fun postJson(config: ServerConfig, onNewCookie: suspend (String) -> Unit, path: String, body: JSONObject): String =
+    suspend fun postJson(
+        config: ServerConfig, onNewCookie: suspend (String) -> Unit, path: String, body: JSONObject, headers: Map<String, String> = emptyMap()
+    ): String =
         executeRaw(config, onNewCookie, { base, cookie ->
-            Request.Builder().url("$base$path").header("Cookie", cookie).header("Accept", "application/json")
+            Request.Builder().url("$base$path").headers(headers.toHeaders()).header("Cookie", cookie).header("Accept", "application/json")
                 .post(body.toString().toRequestBody(jsonMediaType)).build()
         }) { it.body?.string().orEmpty() }
 
@@ -364,7 +373,6 @@ class ReadyApiClient {
             .build()
     }) { JSONObject(it.body?.string().orEmpty().ifBlank { "{}" }) }
 
-    /** Downloads a Hub file to [dest] (written atomically). Returns the Content-Type. */
     /** GET raw bytes from the Hub; an empty array for 204 No Content (e.g. a map tile outside the map). */
     suspend fun getBytes(config: ServerConfig, onNewCookie: suspend (String) -> Unit, path: String): ByteArray =
         executeRaw(config, onNewCookie, { base, cookie ->
@@ -437,20 +445,54 @@ class ReadyApiClient {
         }
     }
 
+    /**
+     * Streams a Hub file to [use]; returns the Content-Type. Cancelling the coroutine stops it at the next read, and a
+     * connection lost on the way is a network error like any other.
+     */
+    suspend fun download(
+        config: ServerConfig,
+        onNewCookie: suspend (String) -> Unit,
+        path: String,
+        headers: Map<String, String> = emptyMap(),
+        use: (java.io.InputStream) -> Unit
+    ): String {
+        val caller = currentCoroutineContext()
+        return executeRaw(config, onNewCookie, { base, cookie ->
+            Request.Builder().url("$base$path").headers(headers.toHeaders()).header("Cookie", cookie).get().build()
+        }) { r ->
+            val body = r.body ?: throw ReadyApiException("Empty file from the Hub")
+            use(object : java.io.FilterInputStream(body.byteStream()) {
+                override fun read(): Int = checked { super.read() }
+                override fun read(b: ByteArray, off: Int, len: Int): Int = checked { `in`.read(b, off, len) }
+                private inline fun checked(read: () -> Int): Int {
+                    caller.ensureActive()
+                    return try {
+                        read()
+                    } catch (e: IOException) {
+                        throw ReadyApiException("The connection was lost during the download. Try again.", isNetworkError = true)
+                    }
+                }
+            })
+            r.header("Content-Type").orEmpty()
+        }
+    }
+
+    /** Downloads a Hub file to [dest] (written atomically). Returns the Content-Type. */
     suspend fun downloadFile(
         config: ServerConfig,
         onNewCookie: suspend (String) -> Unit,
         path: String,
         dest: java.io.File
-    ): String = executeRaw(config, onNewCookie, { base, cookie ->
-        Request.Builder().url("$base$path").header("Cookie", cookie).get().build()
-    }) { r ->
+    ): String {
         val tmp = java.io.File(dest.parentFile, dest.name + ".part")
         dest.parentFile?.mkdirs()
-        r.body?.byteStream()?.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-            ?: throw ReadyApiException("Empty file from the Hub")
-        if (!tmp.renameTo(dest)) { tmp.copyTo(dest, overwrite = true); tmp.delete() }
-        r.header("Content-Type").orEmpty()
+        try {
+            return download(config, onNewCookie, path) { input -> tmp.outputStream().use { input.copyTo(it) } }.also {
+                if (!tmp.renameTo(dest)) tmp.copyTo(dest, overwrite = true)
+            }
+        } finally {
+            tmp.delete()
+        }
     }
 
     suspend fun fetchBootstrap(

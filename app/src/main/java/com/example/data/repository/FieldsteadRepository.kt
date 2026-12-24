@@ -84,6 +84,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -123,6 +125,9 @@ private data class LocalUndoAction(
     val recordId: Long,
     val previousEntity: ReadyRecordEntity? // null means record was newly created
 )
+
+/** Free space kept when saving files, so the phone never fills up. */
+internal const val SPACE_TO_LEAVE = 200L * 1024 * 1024
 
 private const val AI_INSTRUCTIONS = "ai_instructions"
 
@@ -2820,6 +2825,8 @@ class FieldsteadRepository(
         request(cfg)
     } catch (e: ReadyApiException) {
         if (cfg.authMode != ServerAuthMode.HOME_ASSISTANT || (e.statusCode != 401 && e.statusCode != 403)) throw e
+        // The Hub itself answered (a wrong vault password, say): the session is fine, and the Hub counts wrong tries.
+        if (e.errorCode?.startsWith("VAULT_") == true) throw e
         val fresh = haRenewLock.withLock {
             val now = themePreferences.getServerConfigSnapshot()
             when {
@@ -2833,6 +2840,15 @@ class FieldsteadRepository(
         }
         if (fresh.haIngressSession == cfg.haIngressSession) throw e
         request(fresh)
+    }
+
+    /** The Hub's document vault: files opened with the vault password, and the copies kept on this phone. */
+    val vault: HubVault by lazy {
+        HubVault(appContext, repoScope, apiClient, object : HubVault.Hub {
+            override suspend fun reachable() = _isNetworkOnline.value && themePreferences.getServerConfigSnapshot().isConfigured
+            override suspend fun <T> call(request: suspend (ServerConfig) -> T): T = withHubSession(requireHub(), request)
+            override suspend fun saveCookie(cookie: String) = themePreferences.saveSessionCookie(cookie)
+        })
     }
 
     private val saveCookie: suspend (String) -> Unit = { c -> themePreferences.saveSessionCookie(c) }
@@ -2858,15 +2874,66 @@ class FieldsteadRepository(
         else -> fallbackName.substringAfterLast('.', "bin").lowercase().take(5)
     }
 
+    private val hubFileLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    /** One download at a time per file, so opening a file that "save all" is fetching waits for it. */
+    private suspend fun <T> withHubFileLock(kind: String, fileId: Long, block: suspend () -> T): T =
+        hubFileLocks.getOrPut("$kind$fileId") { Mutex() }.withLock { block() }
+
+    /** The Hub files on this phone, as "manual_12" or "doc_7" (kind and file id). */
+    fun savedHubFiles(): Set<String> =
+        hubFilesDir().list().orEmpty().filter { !it.endsWith(".part") }.map { it.substringBefore('.') }.toSet()
+
+    data class HubFilesProgress(val done: Int, val total: Int, val name: String)
+    data class HubFilesResult(val saved: Int, val failed: Int)
+
+    /**
+     * Saves every manual and receipt that is not on this phone yet. A file the Hub can't give is skipped and counted;
+     * a lost connection stops, keeping what was saved, so running it again carries on from there.
+     */
+    suspend fun saveAllHubFiles(sizes: Map<Long, Long>, onProgress: (HubFilesProgress) -> Unit): Result<HubFilesResult> = withContext(Dispatchers.IO) {
+        try {
+            requireHub()
+            val have = savedHubFiles()
+            suspend fun rows(collection: String) = recordDao.getAllForCollection(collection).filter { !it.isDeleted }
+            val todo = rows(ReadyCollections.MANUALS).map(com.example.data.model.ReadyManual::fromRecord)
+                .mapNotNull { m -> m.fileId?.let { id -> Triple("manual_$id", m.name to id, suspend { openManualFile(m) }) } } +
+                rows(ReadyCollections.EQUIPMENT_DOCS).map(com.example.data.model.ReadyEquipmentDoc::fromRecord)
+                    .mapNotNull { d -> d.fileId?.let { id -> Triple("doc_$id", d.name to id, suspend { openEquipmentDocFile(d) }) } }
+            val missing = todo.filter { it.first !in have }.distinctBy { it.first }
+            var failed = 0
+            missing.forEachIndexed { i, (_, file, save) ->
+                currentCoroutineContext().ensureActive()
+                onProgress(HubFilesProgress(i, missing.size, file.first))
+                if ((sizes[file.second] ?: 0L) + SPACE_TO_LEAVE > hubFilesDir().usableSpace) {
+                    throw IllegalStateException("Not enough free space on this phone for ${file.first}. Saved $i of ${missing.size} files.")
+                }
+                save().onFailure { e ->
+                    if (e is CancellationException) throw e
+                    val hubSaidNo = e is ReadyApiException && e.statusCode >= 400 && e.statusCode != 401 && e.statusCode != 403
+                    if (!hubSaidNo) throw e
+                    failed++
+                }
+            }
+            Result.success(HubFilesResult(missing.size - failed, failed))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     /** Returns the manual's PDF, downloading it from the Hub the first time. */
     suspend fun openManualFile(manual: com.example.data.model.ReadyManual): Result<java.io.File> = withContext(Dispatchers.IO) {
         runCatching {
             val fileId = manual.fileId ?: throw IllegalStateException("This manual has no PDF yet.")
-            cachedHubFile("manual", fileId)?.let { return@runCatching it }
-            val cfg = requireHub()
-            val dest = hubFileCache("manual", fileId, "pdf")
-            withHubSession(cfg) { apiClient.downloadFile(it, saveCookie, "/api/manuals/${manual.id}/file", dest) }
-            dest
+            withHubFileLock("manual", fileId) {
+                cachedHubFile("manual", fileId)?.let { return@withHubFileLock it }
+                val cfg = requireHub()
+                val dest = hubFileCache("manual", fileId, "pdf")
+                withHubSession(cfg) { apiClient.downloadFile(it, saveCookie, "/api/manuals/${manual.id}/file", dest) }
+                dest
+            }
         }
     }
 
@@ -2899,16 +2966,18 @@ class FieldsteadRepository(
         }
     }
 
-    /** Hub reading status of each manual's PDF ("ready", "indexing", "no_text"…), keyed by file id. */
-    suspend fun manualFileStatus(): Result<Map<Long, String>> = withContext(Dispatchers.IO) {
+    data class HubFileInfo(val status: String, val size: Long)
+
+    /** Hub reading status ("ready", "indexing", "no_text"…) and size of each manual's or receipt's file, keyed by file id. */
+    suspend fun manualFileStatus(): Result<Map<Long, HubFileInfo>> = withContext(Dispatchers.IO) {
         runCatching {
             val cfg = requireHub()
             val obj = JSONObject(withHubSession(cfg) { apiClient.getText(it, saveCookie, "/api/manuals/files") })
-            val out = mutableMapOf<Long, String>()
+            val out = mutableMapOf<Long, HubFileInfo>()
             obj.keys().forEach { k ->
                 val info = obj.optJSONObject(k) ?: return@forEach
                 val status = if (info.optBoolean("missing")) "missing" else info.optString("status")
-                k.toLongOrNull()?.let { out[it] = status }
+                k.toLongOrNull()?.let { out[it] = HubFileInfo(status, info.optLong("size", 0L)) }
             }
             out
         }
@@ -2926,23 +2995,25 @@ class FieldsteadRepository(
     suspend fun openEquipmentDocFile(doc: com.example.data.model.ReadyEquipmentDoc): Result<java.io.File> = withContext(Dispatchers.IO) {
         runCatching {
             val fileId = doc.fileId ?: throw IllegalStateException("No file attached.")
-            cachedHubFile("doc", fileId)?.let { return@runCatching it }
-            val cfg = requireHub()
-            val tmp = hubFileCache("doc", fileId, "bin")
-            val mime = withHubSession(cfg) { apiClient.downloadFile(it, saveCookie, "/api/manuals/docs/${doc.id}/file?download=1", tmp) }
-            // ?download=1 hides the real type; sniff it from the first bytes.
-            val head = tmp.inputStream().use { ins -> ByteArray(12).also { ins.read(it) } }
-            val ext = when {
-                head.size >= 4 && head[0] == '%'.code.toByte() && head[1] == 'P'.code.toByte() -> "pdf"
-                head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() -> "jpg"
-                head[0] == 0x89.toByte() && head[1] == 'P'.code.toByte() -> "png"
-                head[0] == 'R'.code.toByte() && head[8] == 'W'.code.toByte() -> "webp"
-                head[0] == 'G'.code.toByte() && head[1] == 'I'.code.toByte() -> "gif"
-                else -> extFor(mime, "file.txt").let { if (it == "bin") "txt" else it }
+            withHubFileLock("doc", fileId) {
+                cachedHubFile("doc", fileId)?.let { return@withHubFileLock it }
+                val cfg = requireHub()
+                val tmp = hubFileCache("doc", fileId, "bin")
+                val mime = withHubSession(cfg) { apiClient.downloadFile(it, saveCookie, "/api/manuals/docs/${doc.id}/file?download=1", tmp) }
+                // ?download=1 hides the real type; sniff it from the first bytes.
+                val head = tmp.inputStream().use { ins -> ByteArray(12).also { ins.read(it) } }
+                val ext = when {
+                    head.size >= 4 && head[0] == '%'.code.toByte() && head[1] == 'P'.code.toByte() -> "pdf"
+                    head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() -> "jpg"
+                    head[0] == 0x89.toByte() && head[1] == 'P'.code.toByte() -> "png"
+                    head[0] == 'R'.code.toByte() && head[8] == 'W'.code.toByte() -> "webp"
+                    head[0] == 'G'.code.toByte() && head[1] == 'I'.code.toByte() -> "gif"
+                    else -> extFor(mime, "file.txt").let { if (it == "bin") "txt" else it }
+                }
+                val dest = hubFileCache("doc", fileId, ext)
+                if (!tmp.renameTo(dest)) { tmp.copyTo(dest, overwrite = true); tmp.delete() }
+                dest
             }
-            val dest = hubFileCache("doc", fileId, ext)
-            if (!tmp.renameTo(dest)) { tmp.copyTo(dest, overwrite = true); tmp.delete() }
-            dest
         }
     }
 

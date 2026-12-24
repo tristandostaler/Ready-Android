@@ -71,6 +71,7 @@ import com.example.data.repository.SyncStatusSnapshot
 import com.example.ui.screens.PhoneTransferState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.withLock
@@ -216,8 +217,8 @@ class FieldsteadViewModel(
     val customTemplates: StateFlow<List<com.example.data.model.ReadyCustomTemplate>> = repository.customTemplates
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _manualFileStatus = MutableStateFlow<Map<Long, String>>(emptyMap())
-    val manualFileStatus: StateFlow<Map<Long, String>> = _manualFileStatus.asStateFlow()
+    private val _manualFileStatus = MutableStateFlow<Map<Long, FieldsteadRepository.HubFileInfo>>(emptyMap())
+    val manualFileStatus: StateFlow<Map<Long, FieldsteadRepository.HubFileInfo>> = _manualFileStatus.asStateFlow()
 
     val powerStations: StateFlow<List<ReadyPowerStation>> = repository.powerStations
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -2180,7 +2181,67 @@ class FieldsteadViewModel(
     suspend fun openManualFile(m: com.example.data.model.ReadyManual) = repository.openManualFile(m)
     suspend fun openEquipmentDocFile(d: com.example.data.model.ReadyEquipmentDoc) = repository.openEquipmentDocFile(d)
     suspend fun searchManuals(q: String, manualId: Long?) = repository.searchManuals(q, manualId)
-    fun isHubFileCached(kind: String, fileId: Long?): Boolean = repository.cachedHubFile(kind, fileId) != null
+    fun savedHubFiles(): Set<String> = repository.savedHubFiles()
+
+    private val _hubFilesProgress = MutableStateFlow<FieldsteadRepository.HubFilesProgress?>(null)
+    /** Set while "Save all" runs. */
+    val hubFilesProgress: StateFlow<FieldsteadRepository.HubFilesProgress?> = _hubFilesProgress.asStateFlow()
+    private var hubFilesJob: kotlinx.coroutines.Job? = null
+
+    fun saveAllHubFiles() {
+        if (hubFilesJob?.isActive == true) return
+        hubFilesJob = viewModelScope.launch {
+            try {
+                val sizes = _manualFileStatus.value.mapValues { it.value.size }
+                _syncToast.value = repository.saveAllHubFiles(sizes) { _hubFilesProgress.value = it }.fold(
+                    { r -> "Saved ${r.saved} file${if (r.saved == 1) "" else "s"} for offline" + if (r.failed > 0) ". The Hub could not give ${r.failed}." else "" },
+                    { it.message ?: "Could not save the files" }
+                )
+            } finally {
+                _hubFilesProgress.value = null
+            }
+        }
+    }
+
+    fun cancelSaveAllHubFiles() { hubFilesJob?.cancel() }
+
+    // ---------------- Document vault ----------------
+
+    private val vault = repository.vault
+    val vaultState: StateFlow<com.example.data.repository.VaultState> = vault.state
+    private var vaultJob: kotlinx.coroutines.Job? = null
+
+    init { viewModelScope.launch { vault.start() } }
+
+    // In this scope rather than the screen's, so that turning the phone does not interrupt them.
+    suspend fun unlockVault(password: String) = viewModelScope.async { vault.unlock(password) }.await()
+    suspend fun carryOverVault(earlier: String) = viewModelScope.async { vault.carryOver(earlier) }.await()
+    suspend fun openVaultFile(f: com.example.data.local.VaultFile): Result<java.io.File> {
+        val job = viewModelScope.async { vault.open(f) }
+        vaultJob = job
+        return try { job.await() } catch (e: kotlinx.coroutines.CancellationException) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            Result.failure(IllegalStateException("Cancelled"))
+        }
+    }
+
+    fun lockVault() = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { vault.lock() }
+    fun closeVaultFile() = vault.closeOpened()
+    fun vaultAway() = vault.onAway()
+    fun vaultBack() = vault.onBack()
+    fun cancelVaultTransfer() { vaultJob?.cancel() }
+    fun reloadVault() = vaultAction(null) { vault.reload() }
+    fun dropEarlierVaultFiles() = vaultAction("Removed from this phone") { vault.dropEarlier() }
+    fun forgetVaultFile(f: com.example.data.local.VaultFile) = vaultAction("Removed from this phone") { vault.forget(f) }
+    fun keepVaultFiles(files: List<com.example.data.local.VaultFile>) = vaultAction("Saved on this phone") { vault.keep(files) }
+    fun exportVaultFile(f: com.example.data.local.VaultFile, to: android.net.Uri) =
+        vaultAction("Exported ${f.name}. That copy is not protected.") { vault.export(f, to) }
+
+    private fun vaultAction(done: String?, action: suspend () -> Result<*>) {
+        vaultJob = viewModelScope.launch {
+            action().onSuccess { if (done != null) _syncToast.value = done }.onFailure { _syncToast.value = it.message ?: "Something went wrong" }
+        }
+    }
 
     fun refreshManualStatus() {
         viewModelScope.launch { repository.manualFileStatus().onSuccess { _manualFileStatus.value = it } }

@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Radio
@@ -82,6 +83,7 @@ fun readyMenuGroups(
             if (shown("documents", "cash")) {
                 add(ReadyMenuItem(ROUTE_DOCS_CASH, "Documents & cash", "${counts.documents} documents · ${counts.cashStashes} cash stashes · binder PDF", Icons.Filled.Description, ReadyTone.ACCENT))
             }
+            if (shown("documents")) add(ReadyMenuItem(ROUTE_VAULT, "Document vault", "Protected files from your Hub", Icons.Filled.Lock, ReadyTone.ACCENT))
             add(ReadyMenuItem(ROUTE_MANUALS, "Manuals & warranties", "Equipment manuals, receipts & warranties", Icons.Filled.MenuBook, ReadyTone.BLUE))
             if (shown("power")) add(ReadyMenuItem(ROUTE_POWER, "Power & batteries", "${counts.power} tracked · generators & loads", Icons.Filled.BatteryChargingFull, ReadyTone.YELLOW))
             if (shown("shopping")) add(ReadyMenuItem(ROUTE_SHOPPING, "Shopping", "Shortfalls & restock list", Icons.Filled.ShoppingCart, ReadyTone.ACCENT))

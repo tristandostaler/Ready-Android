@@ -77,6 +77,7 @@ Everything is under `app/src/main/java/com/example/`.
 | `data/repository/FieldsteadRepository.kt` | All data access: offline-first writes, sync, conflicts, undo, AI chats and tools, manuals, maps, backup |
 | `data/repository/ReadyNeeds.kt`, `ReadyReadinessCalculator.kt` | Supply needs, readiness scores and alerts, ported from the Hub's `server/calc.mjs` |
 | `data/repository/PhoneTransfer.kt`, `data/local/PhoneDataFile.kt` | "Phone data" export and import (Settings → Data & Offline Backup): what the Hub does not have, for moving to another install. Encrypted and streamed; `ui/screens/PhoneTransferUi.kt` is its screen |
+| `data/repository/HubVault.kt`, `data/local/VaultFiles.kt` | The Hub's document vault: opened with the vault password, online or from the encrypted copies kept on the phone; `ui/screens/VaultScreen.kt` is its page |
 | `data/repository/ReadySyncConflictHelper.kt` | Comparing records and finding the fields that differ |
 | `data/remote/ReadyApiClient.kt` | The Hub's REST API, public map tiles and geocoding |
 | `data/remote/HomeAssistantAuthClient.kt` | Signing in to a Hub that runs behind Home Assistant ingress |
@@ -110,6 +111,9 @@ Everything is under `app/src/main/java/com/example/`.
 - **Anything kept only on the phone must be in `PhoneTransfer`**: a new kind of local file, table or preference that the Hub
   does not have is lost on reinstall unless it is exported there. Records are not exported (the Hub has them), except the
   fields the Hub drops, which each sync notes in the `phone_fields` snapshot.
+- **Vault:** the password, token, key and file names stay in memory only. Copies are encrypted in `noBackupFilesDir`; a
+  readable one exists only in the cache while the viewer shows it. Never give the assistant vault files, log their
+  names or export them in `PhoneTransfer`. A wrong vault password is a 401 that must never be sent twice (the Hub counts tries).
 - **Custom instructions for the assistant** are the Hub's `ai_instructions` setting, with a copy in the phone's preferences
   for the local AI. Save them with `saveAiInstructions`; the first sync with a Hub joins both texts (`adoptHubAiInstructions`).
 - **Replace Hub data in one transaction**, so screens never show half-loaded figures. Figures are null until every
