@@ -36,8 +36,8 @@ everything stored on the phone.
 
 Open **Settings & AI → Ready Server Hub Sync** and pick a connection method:
 
-- **Direct:** enter the Hub's address, and its passcode if it has one.
-- **Home Assistant:** enter your Home Assistant address and sign in. The app then finds the Ready add-on.
+- **Direct URL:** enter the Hub's address, and its passcode if it has one.
+- **Home Assistant App:** enter your Home Assistant address and sign in. The app then finds the Ready add-on.
 
 Changes made offline are saved on the phone and sent when the Hub is reachable. If the same record also changed on the
 Hub, the app asks you which version to keep.
