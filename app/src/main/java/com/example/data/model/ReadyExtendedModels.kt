@@ -20,7 +20,7 @@ private fun JSONObject.extDblOrNull(key: String): Double? =
 private fun JSONObject.extInt(key: String, default: Int = 0): Int =
     if (isNull(key) || !has(key)) default else optInt(key, default)
 
-private fun JSONObject.extBool(key: String, default: Boolean = false): Boolean {
+internal fun JSONObject.extBool(key: String, default: Boolean = false): Boolean {
     if (isNull(key) || !has(key)) return default
     return when (val raw = opt(key)) {
         is Boolean -> raw

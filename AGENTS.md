@@ -73,6 +73,7 @@ Everything is under `app/src/main/java/com/example/`.
 | `ui/ReadyMenu.kt` | The menu: one list of pages, drawn by both the phone's More page and the tablet sidebar. Add or rename a page here only |
 | `ui/FieldsteadViewModel.kt` | The one view model: turns repository flows into screen state and holds the actions |
 | `ui/screens/` | One file per page or group of pages. `ReadyModulesScreens.kt`: tasks, comms, household, documents and cash. `ReadyExtraScreens.kt`: power, skills, shopping, field tools. `HubScreen.kt`: the More page |
+| `ui/screens/PowerPlan.kt` | Power & batteries: the "How long it lasts" tab (stored power, generator plan, fuel, what runs on what) and the editors of stations, generators and loads. The figures come from `ReadyNeeds.kt` |
 | `ui/components/`, `ui/theme/` | Shared pieces (cards, badges, gauges), colours and fonts |
 | `data/repository/FieldsteadRepository.kt` | All data access: offline-first writes, sync, conflicts, undo, AI chats and tools, manuals, maps, backup |
 | `data/repository/ReadyNeeds.kt`, `ReadyReadinessCalculator.kt` | Supply needs, readiness scores and alerts, ported from the Hub's `server/calc.mjs` |

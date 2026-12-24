@@ -15,6 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -100,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.HouseholdSettings
 import com.example.data.model.GuideCategory
+import com.example.data.model.ReadyCollections
 import com.example.data.model.ReadyDashboardMetrics
 import com.example.data.model.ReadyGenerator
 import com.example.data.model.ReadyListItem
@@ -110,6 +113,7 @@ import com.example.data.model.ReadyPowerStation
 import com.example.data.model.ReadyReferenceCard
 import com.example.data.model.ReadySkill
 import com.example.data.model.SurvivalGuideEntity
+import com.example.data.repository.ReadyNeeds
 import com.example.ui.components.FieldEmptyState
 import com.example.ui.components.OfflineReadyBadge
 import com.example.ui.components.ReadyBadge
@@ -157,7 +161,7 @@ private fun fmtHours(h: Double): String =
 /** Batteries needed per type for the chosen days against stock tagged with that type, as on the Hub's Power page. */
 @Composable
 private fun BatteryNeedsCard(
-    needs: List<com.example.data.repository.ReadyNeeds.BatteryNeed>,
+    needs: List<ReadyNeeds.BatteryNeed>,
     days: Int,
     onDaysChange: (Int) -> Unit
 ) {
@@ -213,6 +217,7 @@ private fun BatteryNeedsCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PowerScreen(
     powerStations: List<ReadyPowerStation>,
@@ -220,27 +225,27 @@ fun PowerScreen(
     powerLoads: List<ReadyPowerLoad>,
     powerDevices: List<ReadyPowerDevice>,
     onBack: () -> Unit,
-    onCreateStation: (String, Double, Double, Int, Double, String) -> Unit,
-    onUpdateStation: (Long, String, Double, Double, Int, Double, String) -> Unit,
+    onSaveRecord: (collection: String, id: Long?, fields: org.json.JSONObject) -> Unit,
     onUpdateStationCharge: (ReadyPowerStation, Int) -> Unit,
     onDeleteStation: (Long) -> Unit,
-    onSaveGenerator: (Long?, String, String, Double, Double, Double, Double, String?, String?, String, String) -> Unit,
     onExerciseGenerator: (ReadyGenerator) -> Unit,
     onDeleteGenerator: (Long) -> Unit,
-    onSavePowerLoad: (Long?, String, Double, Double, String, String, Int, String) -> Unit,
     onDeletePowerLoad: (Long) -> Unit,
     onCreateDevice: (String, String, Int, Int, String) -> Unit,
     onUpdateDevice: (Long, String, String, Int, Int, Double?, String) -> Unit,
     onDeleteDevice: (Long) -> Unit,
     inventory: List<com.example.data.model.ReadyInventoryItem> = emptyList(),
     targetDays: Int = 14,
+    powerSettings: ReadyNeeds.PowerSettings = ReadyNeeds.PowerSettings(),
+    onSaveSettings: (org.json.JSONObject) -> Unit = {},
+    isImperial: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    // Days to work out battery needs for (the Hub's "Calculate for" on the Power page).
+    // Days to work out battery, stored power and fuel needs for (the Hub's "Calculate for" on the Power page).
     var batteryDays by rememberSaveable(targetDays) { mutableIntStateOf(targetDays.coerceAtLeast(1)) }
     val batteryNeeds = remember(powerDevices, inventory, batteryDays) {
-        com.example.data.repository.ReadyNeeds.batteries(powerDevices, inventory, batteryDays)
+        ReadyNeeds.batteries(powerDevices, inventory, batteryDays)
     }
     var showAdd by remember { mutableStateOf(false) }
     var editingStation by remember { mutableStateOf<ReadyPowerStation?>(null) }
@@ -248,15 +253,8 @@ fun PowerScreen(
     var editingLoad by remember { mutableStateOf<ReadyPowerLoad?>(null) }
     var editingDevice by remember { mutableStateOf<ReadyPowerDevice?>(null) }
 
-    // Same rules as the web Power page: only battery-sourced loads drain stored power,
-    // and stored power is what is usable now (units × usable % × charge).
-    val batteryLoads = remember(powerLoads) { powerLoads.filter { !it.source.equals("generator", true) } }
-    val totalLoadWhPerDay = remember(batteryLoads) { batteryLoads.sumOf { it.whPerDay } }
-    val criticalLoadWhPerDay = remember(batteryLoads) { batteryLoads.filter { it.essential }.sumOf { it.whPerDay } }
-    val totalStoredWh = remember(powerStations) { powerStations.sumOf { it.usableWhNow } }
-    val solarWhPerDay = remember(powerStations) { powerStations.sumOf { it.solarWhPerDay(4.0) } }
-    val generatorLoadW = remember(powerLoads) {
-        powerLoads.filter { it.source.equals("generator", true) }.sumOf { it.watts * it.quantity.coerceAtLeast(1) }
+    val stored = remember(powerStations, powerLoads, batteryDays, powerSettings) {
+        ReadyNeeds.storedPower(powerStations, powerLoads, batteryDays, powerSettings)
     }
 
     Scaffold(
@@ -272,9 +270,9 @@ fun PowerScreen(
                 text = {
                     Text(
                         when (tab) {
-                            0 -> "Add Station"
-                            1 -> "Add Generator"
-                            2 -> "Add Load"
+                            1 -> "Add Station"
+                            2 -> "Add Generator"
+                            0, 3 -> "Add Load"
                             else -> "Add Device"
                         }
                     )
@@ -301,17 +299,35 @@ fun PowerScreen(
                     containerColor = MaterialTheme.colorScheme.surface,
                     edgePadding = 12.dp
                 ) {
-                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Stations (${powerStations.size})") })
-                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Generators (${generators.size})") })
-                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Loads (${powerLoads.size})") })
-                    Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Batteries (${powerDevices.size})") })
+                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("How long it lasts") }, modifier = Modifier.testTag("power_tab_plan"))
+                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Stations (${powerStations.size})") })
+                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Generators (${generators.size})") })
+                    Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Loads (${powerLoads.size})") })
+                    Tab(selected = tab == 4, onClick = { tab = 4 }, text = { Text("Batteries (${powerDevices.size})") })
                 }
                 LazyColumn(
+                    modifier = Modifier.testTag("power_list"),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     when (tab) {
-                        0 -> {
+                        0 -> powerPlanItems(
+                            stations = powerStations,
+                            generators = generators,
+                            loads = powerLoads,
+                            inventory = inventory,
+                            stored = stored,
+                            days = batteryDays,
+                            onDaysChange = { batteryDays = it },
+                            settings = powerSettings,
+                            onSaveSettings = onSaveSettings,
+                            isImperial = isImperial,
+                            onEditLoad = { editingLoad = it },
+                            onShowStations = { tab = 1 },
+                            onShowGenerators = { tab = 2 }
+                        )
+
+                        1 -> {
                             if (powerStations.isEmpty()) {
                                 item {
                                     FieldEmptyState(
@@ -340,8 +356,12 @@ fun PowerScreen(
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(st.name, style = MaterialTheme.typography.titleMedium)
                                                     Text(
-                                                        "${st.capacityWh.roundToInt()} Wh · ${st.maxWatts.roundToInt()} W max" +
-                                                            if (st.solarWatts > 0) " · ${st.solarWatts.roundToInt()} W solar" else "",
+                                                        listOfNotNull(
+                                                            (if (st.quantity > 1) "${st.quantity} × " else "") + "${st.capacityWh.roundToInt()} Wh",
+                                                            st.maxWatts.takeIf { it > 0 }?.let { "${it.roundToInt()} W out" },
+                                                            if (st.solarPanelW > 0) "${st.solarPanelW.roundToInt()} W panels" else "no panels",
+                                                            if (st.generatorCharging) "charges from the generator" + (st.acChargeW?.takeIf { it > 0 }?.let { " at ${it.roundToInt()} W" } ?: "") else null
+                                                        ).joinToString(" · "),
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
@@ -379,8 +399,7 @@ fun PowerScreen(
                                                 },
                                                 valueRange = 0f..100f
                                             )
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
+                                            FlowRow(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 val since = st.daysSinceCharged()
@@ -397,7 +416,6 @@ fun PowerScreen(
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
-                                                Spacer(Modifier.weight(1f))
                                                 if (st.chargePct < 100 || since != 0L) {
                                                     OutlinedButton(onClick = { onUpdateStationCharge(st, 100) }) {
                                                         Text("Fully charged")
@@ -410,7 +428,7 @@ fun PowerScreen(
                             }
                         }
 
-                        1 -> {
+                        2 -> {
                             if (generators.isEmpty()) {
                                 item {
                                     FieldEmptyState(
@@ -439,7 +457,8 @@ fun PowerScreen(
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(gen.name, style = MaterialTheme.typography.titleMedium)
                                                     Text(
-                                                        "${gen.runningWatts.roundToInt()} W run / ${gen.startingWatts.roundToInt()} W peak · ${gen.fuelType}",
+                                                        "${gen.runningWatts.roundToInt()} W run / ${gen.startingWatts.roundToInt()} W peak · ${gen.fuelType}" +
+                                                            if (gen.fuelType in DUAL_FUELS) ", runs on ${gen.runsOn}" else "",
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
@@ -492,58 +511,7 @@ fun PowerScreen(
                             }
                         }
 
-                        2 -> {
-                            item {
-                                ReadyCard(modifier = Modifier.fillMaxWidth()) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text("Daily Power Budget", style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            text = "On batteries: ${totalLoadWhPerDay.roundToInt()} Wh/day · Essentials: ${criticalLoadWhPerDay.roundToInt()} Wh/day",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        if (totalStoredWh > 0 && totalLoadWhPerDay > 0) {
-                                            val days = totalStoredWh / totalLoadWhPerDay
-                                            val critDays = if (criticalLoadWhPerDay > 0) totalStoredWh / criticalLoadWhPerDay else days
-                                            Text(
-                                                text = String.format(
-                                                    java.util.Locale.US,
-                                                    "Usable %.0f Wh covers %.1f days all loads (%.1f days essentials only)",
-                                                    totalStoredWh, days, critDays
-                                                ),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                        if (solarWhPerDay > 0) {
-                                            val net = solarWhPerDay - criticalLoadWhPerDay
-                                            Text(
-                                                text = "Solar adds ~${solarWhPerDay.roundToInt()} Wh/day (4 sun-hours)" +
-                                                    if (net >= 0) " — enough for essentials indefinitely" else " — essentials still use ${(-net).roundToInt()} Wh/day from storage",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        if (generatorLoadW > 0) {
-                                            val maxGen = generators.maxOfOrNull { it.runningWatts } ?: 0.0
-                                            Text(
-                                                text = "Generator loads: ${generatorLoadW.roundToInt()} W at once" +
-                                                    when {
-                                                        generators.isEmpty() -> " — no generator listed"
-                                                        generatorLoadW > maxGen -> " — over the largest generator's ${maxGen.roundToInt()} W running rating"
-                                                        else -> ""
-                                                    },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (generators.isEmpty() || generatorLoadW > maxGen) LocalFieldsteadStatusColors.current.critical
-                                                else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                        3 -> {
                             if (powerLoads.isEmpty()) {
                                 item {
                                     FieldEmptyState(
@@ -555,51 +523,17 @@ fun PowerScreen(
                                     )
                                 }
                             } else {
-                                items(powerLoads, key = { it.id }) { load ->
-                                    val tone = when (load.priority.lowercase()) {
-                                        "critical" -> ReadyTone.RED
-                                        "important" -> ReadyTone.YELLOW
-                                        else -> ReadyTone.NEUTRAL
-                                    }
-                                    ReadyCard(
-                                        onClick = { editingLoad = load },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("power_load_card_${load.id}")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(14.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            ReadyIconTile(Icons.Filled.Bolt, tone)
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Text(load.name, style = MaterialTheme.typography.titleSmall)
-                                                    ReadyBadge(load.priority.uppercase(), tone)
-                                                }
-                                                Text(
-                                                    (if (load.quantity > 1) "${load.quantity} × " else "") + "${load.watts.roundToInt()} W × ${String.format(java.util.Locale.US, "%.1f", load.hoursPerDay)} h/day = ${load.whPerDay.roundToInt()} Wh/day" + if (load.source == "generator") " · generator" else "",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                if (load.notes.isNotBlank()) {
-                                                    Text(load.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                }
-                                            }
-                                            IconButton(
-                                                onClick = { editingLoad = load },
-                                                modifier = Modifier.testTag("power_load_edit_${load.id}")
-                                            ) {
-                                                Icon(Icons.Filled.Edit, contentDescription = "Edit load", modifier = Modifier.size(18.dp))
-                                            }
-                                            IconButton(onClick = { onDeletePowerLoad(load.id) }) {
-                                                Icon(Icons.Filled.Delete, contentDescription = "Delete load", modifier = Modifier.size(18.dp))
-                                            }
-                                        }
+                                listOf("battery", "generator").forEach { source ->
+                                    val group = powerLoads.filter { it.source.equals("generator", true) == (source == "generator") }
+                                    if (group.isEmpty()) return@forEach
+                                    item(key = "loads_$source") { LoadGroupHeader(source, group) }
+                                    items(group, key = { it.id }) { load ->
+                                        LoadCard(
+                                            load = load,
+                                            tooBigFor = stored.maxOutputW.takeIf { load.id in stored.tooBig },
+                                            onEdit = { editingLoad = load },
+                                            onDelete = { onDeletePowerLoad(load.id) }
+                                        )
                                     }
                                 }
                             }
@@ -669,197 +603,21 @@ fun PowerScreen(
         }
     }
 
-    // Power Station Add / Edit Dialog
-    if ((showAdd && tab == 0) || editingStation != null) {
-        val target = editingStation
-        var name by remember(target?.id) { mutableStateOf(target?.name ?: "") }
-        var wh by remember(target?.id) { mutableStateOf(target?.capacityWh?.roundToInt()?.toString() ?: "1024") }
-        var watts by remember(target?.id) { mutableStateOf(target?.maxWatts?.roundToInt()?.toString() ?: "1200") }
-        var charge by remember(target?.id) { mutableStateOf(target?.chargePct?.toString() ?: "90") }
-        var solar by remember(target?.id) { mutableStateOf(target?.solarWatts?.roundToInt()?.toString() ?: "200") }
-        var loc by remember(target?.id) { mutableStateOf(target?.location ?: "") }
-        AlertDialog(
-            onDismissRequest = { showAdd = false; editingStation = null },
-            title = { Text(if (target == null) "Add Power Station" else "Edit Power Station") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name (e.g. EcoFlow Delta)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = wh, onValueChange = { wh = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("Wh") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = watts, onValueChange = { watts = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("Max W") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = charge, onValueChange = { charge = it.filter { c -> c.isDigit() } }, label = { Text("Charge %") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = solar, onValueChange = { solar = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("Solar W") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                    }
-                    OutlinedTextField(value = loc, onValueChange = { loc = it }, label = { Text("Location") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (name.isNotBlank()) {
-                            val cap = wh.toDoubleOrNull() ?: 500.0
-                            val maxW = watts.toDoubleOrNull() ?: 600.0
-                            val pct = (charge.toIntOrNull() ?: 80).coerceIn(0, 100)
-                            val sol = solar.toDoubleOrNull() ?: 0.0
-                            if (target == null) {
-                                onCreateStation(name, cap, maxW, pct, sol, loc)
-                            } else {
-                                onUpdateStation(target.id, name, cap, maxW, pct, sol, loc)
-                            }
-                            showAdd = false
-                            editingStation = null
-                        }
-                    }
-                ) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showAdd = false; editingStation = null }) { Text("Cancel") } }
-        )
+    if ((showAdd && tab == 1) || editingStation != null) {
+        val close = { showAdd = false; editingStation = null }
+        StationEditor(editingStation, onDismiss = close) { onSaveRecord(ReadyCollections.POWER_STATIONS, editingStation?.id, it); close() }
     }
-
-    // Generator Add / Edit Dialog
-    if ((showAdd && tab == 1) || editingGenerator != null) {
-        val target = editingGenerator
-        var name by remember(target?.id) { mutableStateOf(target?.name ?: "") }
-        var fuelType by remember(target?.id) { mutableStateOf(target?.fuelType ?: "dual-fuel") }
-        var runningWatts by remember(target?.id) { mutableStateOf(target?.runningWatts?.roundToInt()?.toString() ?: "2000") }
-        var startingWatts by remember(target?.id) { mutableStateOf(target?.startingWatts?.roundToInt()?.toString() ?: "2500") }
-        var tankLiters by remember(target?.id) { mutableStateOf(target?.tankLiters?.toString() ?: "4.5") }
-        var runtimeHours by remember(target?.id) { mutableStateOf(target?.runtimeHours?.toString() ?: "8") }
-        var lastRun by remember(target?.id) { mutableStateOf(target?.lastRun ?: "") }
-        var oilChanged by remember(target?.id) { mutableStateOf(target?.oilChanged ?: "") }
-        var location by remember(target?.id) { mutableStateOf(target?.location ?: "") }
-        var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
-
-        AlertDialog(
-            onDismissRequest = { showAdd = false; editingGenerator = null },
-            title = { Text(if (target == null) "Add Generator" else "Edit Generator") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name (e.g. Honda EU2200i) *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(ReadyGenerator.FUELS) { f ->
-                            FilterChip(selected = fuelType.equals(f, true), onClick = { fuelType = f }, label = { Text(f) })
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = runningWatts, onValueChange = { runningWatts = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("Run W") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = startingWatts, onValueChange = { startingWatts = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("Peak W") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = tankLiters, onValueChange = { tankLiters = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("Tank (L)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = runtimeHours, onValueChange = { runtimeHours = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("Runtime (h)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = lastRun, onValueChange = { lastRun = it }, label = { Text("Last Run") }, placeholder = { Text("YYYY-MM-DD") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = oilChanged, onValueChange = { oilChanged = it }, label = { Text("Oil Changed") }, placeholder = { Text("YYYY-MM-DD") }, singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("Storage Location") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes (spark plug, oil grade, cords)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = name.isNotBlank(),
-                    onClick = {
-                        onSaveGenerator(
-                            target?.id,
-                            name,
-                            fuelType,
-                            runningWatts.toDoubleOrNull() ?: 0.0,
-                            startingWatts.toDoubleOrNull() ?: 0.0,
-                            tankLiters.toDoubleOrNull() ?: 0.0,
-                            runtimeHours.toDoubleOrNull() ?: 0.0,
-                            lastRun.ifBlank { null },
-                            oilChanged.ifBlank { null },
-                            location,
-                            notes
-                        )
-                        showAdd = false
-                        editingGenerator = null
-                    }
-                ) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showAdd = false; editingGenerator = null }) { Text("Cancel") } }
-        )
+    if ((showAdd && tab == 2) || editingGenerator != null) {
+        val close = { showAdd = false; editingGenerator = null }
+        GeneratorEditor(editingGenerator, onDismiss = close) { onSaveRecord(ReadyCollections.GENERATORS, editingGenerator?.id, it); close() }
     }
-
-    // Power Load Add / Edit Dialog
-    if ((showAdd && tab == 2) || editingLoad != null) {
-        val target = editingLoad
-        var name by remember(target?.id) { mutableStateOf(target?.name ?: "") }
-        var watts by remember(target?.id) { mutableStateOf(target?.watts?.roundToInt()?.toString() ?: "60") }
-        var hoursPerDay by remember(target?.id) { mutableStateOf(target?.hoursPerDay?.toString() ?: "6") }
-        var priority by remember(target?.id) { mutableStateOf(target?.priority ?: "critical") }
-        var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
-        var quantity by remember(target?.id) { mutableStateOf((target?.quantity ?: 1).toString()) }
-        var source by remember(target?.id) { mutableStateOf(target?.source ?: "battery") }
-
-        AlertDialog(
-            onDismissRequest = { showAdd = false; editingLoad = null },
-            title = { Text(if (target == null) "Add Power Load" else "Edit Power Load") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Appliance / Load (e.g. Fridge, CPAP) *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = watts, onValueChange = { watts = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("Watts") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = hoursPerDay, onValueChange = { hoursPerDay = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("Hours/day") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("critical", "important", "optional")) { p ->
-                            FilterChip(selected = priority.equals(p, true), onClick = { priority = p }, label = { Text(p.replaceFirstChar { it.uppercase() }) })
-                        }
-                    }
-                    Text(
-                        if (priority == "optional") "Nice to have — left out of the essentials runtime" else "Essential — counted in the essentials runtime",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(value = quantity, onValueChange = { quantity = it.filter { c -> c.isDigit() } }, label = { Text("Quantity") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Text("Runs from", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("battery" to "Stored power", "generator" to "Generator").forEach { (v, label) ->
-                            FilterChip(selected = source == v, onClick = { source = v }, label = { Text(label) })
-                        }
-                    }
-                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = name.isNotBlank(),
-                    onClick = {
-                        onSavePowerLoad(
-                            target?.id,
-                            name,
-                            watts.toDoubleOrNull() ?: 0.0,
-                            hoursPerDay.toDoubleOrNull() ?: 1.0,
-                            priority,
-                            notes,
-                            quantity.toIntOrNull()?.coerceAtLeast(1) ?: 1,
-                            source
-                        )
-                        showAdd = false
-                        editingLoad = null
-                    }
-                ) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showAdd = false; editingLoad = null }) { Text("Cancel") } }
-        )
+    if ((showAdd && (tab == 0 || tab == 3)) || editingLoad != null) {
+        val close = { showAdd = false; editingLoad = null }
+        LoadEditor(editingLoad, onDismiss = close) { onSaveRecord(ReadyCollections.POWER_LOADS, editingLoad?.id, it); close() }
     }
 
     // Battery Device Add / Edit Dialog
-    if ((showAdd && tab == 3) || editingDevice != null) {
+    if ((showAdd && tab == 4) || editingDevice != null) {
         val target = editingDevice
         var name by remember(target?.id) { mutableStateOf(target?.name ?: "") }
         var batType by remember(target?.id) { mutableStateOf(target?.batteryType ?: "AA") }

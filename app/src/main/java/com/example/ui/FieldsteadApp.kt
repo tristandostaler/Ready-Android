@@ -944,20 +944,20 @@ fun FieldsteadApp(
                                 powerLoads = powerLoads,
                                 powerDevices = powerDevices,
                                 onBack = { navController.popBackStack() },
-                                onCreateStation = viewModel::createPowerStation,
-                                onUpdateStation = viewModel::updatePowerStation,
+                                onSaveRecord = viewModel::savePowerRecord,
                                 onUpdateStationCharge = viewModel::updatePowerStationCharge,
                                 onDeleteStation = viewModel::deletePowerStation,
-                                onSaveGenerator = viewModel::saveGenerator,
                                 onExerciseGenerator = viewModel::markGeneratorExercised,
                                 onDeleteGenerator = viewModel::deleteGenerator,
-                                onSavePowerLoad = viewModel::savePowerLoad,
                                 onDeletePowerLoad = viewModel::deletePowerLoad,
                                 onCreateDevice = viewModel::createPowerDevice,
                                 onUpdateDevice = viewModel::updatePowerDevice,
                                 onDeleteDevice = viewModel::deletePowerDevice,
                                 inventory = inventoryItems,
-                                targetDays = householdSettings.targetDays
+                                targetDays = householdSettings.targetDays,
+                                powerSettings = planSettings.power,
+                                onSaveSettings = { viewModel.savePlanSettings(it) },
+                                isImperial = householdSettings.isImperial
                             )
                         }
 

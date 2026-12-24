@@ -257,7 +257,8 @@ class FieldsteadViewModel(
         val serverDash: ServerDashboardCache?,
         val inventory: List<ReadyInventoryItem>,
         val lists: List<ReadyListWithItems>,
-        val scenarios: List<ReadyScenarioWithSteps>
+        val scenarios: List<ReadyScenarioWithSteps>,
+        val plan: ReadyPlanSettings
     )
 
     private data class CoreGroupB(
@@ -289,13 +290,15 @@ class FieldsteadViewModel(
      */
     val readyMetrics: StateFlow<ReadyDashboardMetrics?> = combine(
         combine(
-            combine(repository.householdSettings, repository.customizeSettings) { h, cu -> h to cu },
+            combine(repository.householdSettings, repository.customizeSettings, repository.observePlanSettings()) { h, cu, p ->
+                Triple(h, cu, ReadyPlanSettings.fromJson(p))
+            },
             repository.cachedServerDashboard,
             repository.inventoryItems,
             repository.listsWithItems,
             repository.scenariosWithSteps
-        ) { (h, cu), dash, inv, lst, sc ->
-            CoreGroupA(h, cu, dash, inv, lst, sc)
+        ) { (h, cu, plan), dash, inv, lst, sc ->
+            CoreGroupA(h, cu, dash, inv, lst, sc, plan)
         },
         combine(repository.tasks, repository.contacts, repository.meetingPoints, repository.radioChannels, repository.members, ::CoreGroupB),
         combine(
@@ -343,7 +346,8 @@ class FieldsteadViewModel(
             generators = c.generators,
             vehicles = c.vehicles,
             equipmentDocs = c.equipmentDocs,
-            powerLoads = c.powerLoads
+            powerLoads = c.powerLoads,
+            powerSettings = a.plan.power
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1614,36 +1618,11 @@ class FieldsteadViewModel(
         viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.POWER_DEVICES, id) }
     }
 
-    fun createPowerStation(name: String, capacityWh: Double, maxWatts: Double, chargePct: Int, solarWatts: Double, location: String) {
+    /** Creates or changes a power station, generator or load with the Hub's field names. */
+    fun savePowerRecord(collection: String, id: Long?, fields: JSONObject) {
         viewModelScope.launch {
-            repository.createRecordOfflineFirst(
-                ReadyCollections.POWER_STATIONS,
-                JSONObject().apply {
-                    put("name", name.trim())
-                    put("capacity_wh", capacityWh.coerceAtLeast(0.0))
-                    put("output_w", maxWatts.coerceAtLeast(0.0))
-                    put("charge_percent", chargePct.coerceIn(0, 100))
-                    put("solar_input_w", solarWatts.coerceAtLeast(0.0))
-                    put("location", location.trim())
-                }
-            )
-        }
-    }
-
-    fun updatePowerStation(id: Long, name: String, capacityWh: Double, maxWatts: Double, chargePct: Int, solarWatts: Double, location: String) {
-        viewModelScope.launch {
-            repository.patchRecordOfflineFirst(
-                ReadyCollections.POWER_STATIONS,
-                id,
-                JSONObject().apply {
-                    put("name", name.trim())
-                    put("capacity_wh", capacityWh.coerceAtLeast(0.0))
-                    put("output_w", maxWatts.coerceAtLeast(0.0))
-                    put("charge_percent", chargePct.coerceIn(0, 100))
-                    put("solar_input_w", solarWatts.coerceAtLeast(0.0))
-                    put("location", location.trim())
-                }
-            )
+            if (id == null) repository.createRecordOfflineFirst(collection, fields)
+            else repository.patchRecordOfflineFirst(collection, id, fields)
         }
     }
 
@@ -1862,40 +1841,6 @@ class FieldsteadViewModel(
 
     // ---------------- Generators, Power Loads, Vehicles & Waypoints CRUD ----------------
 
-    fun saveGenerator(
-        existingId: Long? = null,
-        name: String,
-        fuelType: String,
-        runningWatts: Double,
-        startingWatts: Double,
-        tankLiters: Double,
-        runtimeHours: Double,
-        lastRun: String?,
-        oilChanged: String?,
-        location: String,
-        notes: String
-    ) {
-        if (name.isBlank()) return
-        viewModelScope.launch {
-            val body = JSONObject()
-                .put("name", name.trim())
-                .put("fuel", fuelType.ifBlank { "gasoline" }.let { if (it in ReadyGenerator.FUELS) it else "gasoline" })
-                .put("running_w", runningWatts.coerceAtLeast(0.0))
-                .put("surge_w", startingWatts.coerceAtLeast(0.0))
-                .put("tank_liters", tankLiters.coerceAtLeast(0.0))
-                .put("runtime_hours", runtimeHours.coerceAtLeast(0.0))
-                .put("last_run", lastRun?.trim()?.ifBlank { null } ?: JSONObject.NULL)
-                .put("oil_changed", oilChanged?.trim()?.ifBlank { null } ?: JSONObject.NULL)
-                .put("location", location.trim())
-                .put("notes", notes.trim())
-            if (existingId == null) {
-                repository.createRecordOfflineFirst(ReadyCollections.GENERATORS, body)
-            } else {
-                repository.patchRecordOfflineFirst(ReadyCollections.GENERATORS, existingId, body)
-            }
-        }
-    }
-
     fun markGeneratorExercised(gen: ReadyGenerator) {
         viewModelScope.launch {
             repository.patchRecordOfflineFirst(
@@ -1910,35 +1855,6 @@ class FieldsteadViewModel(
     fun deleteGenerator(id: Long) {
         viewModelScope.launch {
             repository.deleteRecordOfflineFirst(ReadyCollections.GENERATORS, id)
-        }
-    }
-
-    fun savePowerLoad(
-        existingId: Long? = null,
-        name: String,
-        watts: Double,
-        hoursPerDay: Double,
-        priority: String,
-        notes: String,
-        quantity: Int = 1,
-        source: String = "battery"
-    ) {
-        if (name.isBlank()) return
-        viewModelScope.launch {
-            val body = JSONObject()
-                .put("name", name.trim())
-                .put("watts", watts.coerceAtLeast(0.0))
-                .put("hours_per_day", hoursPerDay.coerceIn(0.0, 24.0))
-                .put("priority", priority.ifBlank { "important" })
-                .put("essential", priority != "optional")
-                .put("quantity", quantity.coerceAtLeast(1))
-                .put("source", if (source == "generator") "generator" else "battery")
-                .put("notes", notes.trim())
-            if (existingId == null) {
-                repository.createRecordOfflineFirst(ReadyCollections.POWER_LOADS, body)
-            } else {
-                repository.patchRecordOfflineFirst(ReadyCollections.POWER_LOADS, existingId, body)
-            }
         }
     }
 

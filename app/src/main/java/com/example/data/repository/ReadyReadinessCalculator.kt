@@ -55,7 +55,8 @@ object ReadyReadinessCalculator {
         generators: List<ReadyGenerator> = emptyList(),
         vehicles: List<ReadyVehicle> = emptyList(),
         equipmentDocs: List<com.example.data.model.ReadyEquipmentDoc> = emptyList(),
-        powerLoads: List<com.example.data.model.ReadyPowerLoad> = emptyList()
+        powerLoads: List<com.example.data.model.ReadyPowerLoad> = emptyList(),
+        powerSettings: ReadyNeeds.PowerSettings = ReadyNeeds.PowerSettings()
     ): ReadyDashboardMetrics {
         val targetDays = settings.targetDays.coerceAtLeast(1)
         val petKinds = setOf("dog", "cat", "other_pet")
@@ -117,7 +118,7 @@ object ReadyReadinessCalculator {
 
         // Power & Batteries: battery types covered for the target days, and how long the power stations
         // keep the essentials running (same as the Hub's readiness()).
-        val powerArea = ReadyNeeds.powerArea(powerDevices, inventory, powerStations, powerLoads, targetDays)
+        val powerArea = ReadyNeeds.powerArea(powerDevices, inventory, powerStations, powerLoads, targetDays, generators, powerSettings)
         val batteryNeeds = ReadyNeeds.batteries(powerDevices, inventory, targetDays)
         val powerReadyCount = batteryNeeds.count { it.have >= it.need }
         val powerTotalCount = batteryNeeds.size

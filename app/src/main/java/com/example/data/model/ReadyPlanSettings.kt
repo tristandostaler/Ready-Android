@@ -71,7 +71,9 @@ data class ReadyPlanSettings(
     /** Contact ids printed first on every member's wallet card. */
     val cardContactsAll: List<Long> = emptyList(),
     /** The Hub's default map: "" = automatic, "online", or a Hub map id (as text). */
-    val defaultMap: String = ""
+    val defaultMap: String = "",
+    /** Sun hours and generator fuel use, for the figures on Power & batteries. */
+    val power: com.example.data.repository.ReadyNeeds.PowerSettings = com.example.data.repository.ReadyNeeds.PowerSettings()
 ) {
     /** The next check-in across the schedule, with its start time. */
     fun nextCheckin(now: Long = System.currentTimeMillis()): Pair<ReadyCheckin, Long>? =
@@ -114,7 +116,13 @@ data class ReadyPlanSettings(
                     val arr = j.optJSONArray("card_contacts_all") ?: org.json.JSONArray()
                     (0 until arr.length()).mapNotNull { arr.optLong(it).takeIf { v -> v > 0 } }
                 }.getOrDefault(emptyList()),
-                defaultMap = s("default_map", "")
+                defaultMap = s("default_map", ""),
+                power = d.power.copy(
+                    sunHours = dOrNull("solar_sun_hours") ?: d.power.sunHours,
+                    fuelLPerKwh = dOrNull("generator_l_per_kwh") ?: d.power.fuelLPerKwh,
+                    fuelLPerHour = dOrNull("generator_l_per_hour") ?: d.power.fuelLPerHour,
+                    generatorHoursPerDay = dOrNull("generator_hours_per_day") ?: d.power.generatorHoursPerDay
+                )
             )
         }
 
