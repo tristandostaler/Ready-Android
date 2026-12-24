@@ -15,7 +15,11 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.ThemePreferences
 import com.example.data.repository.FieldsteadRepository
+import com.example.notifications.HubAlertService
 import com.example.notifications.ReadyReminderScheduler
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.example.ui.FieldsteadApp
 import com.example.ui.FieldsteadViewModel
 import com.example.ui.theme.FieldsteadTheme
@@ -35,6 +39,11 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             // Reminders turned on before this check existed.
             runCatching { ReadyReminderScheduler.scheduleHubAlerts(applicationContext, themePreferences.getReminderSettingsSnapshot()) }
+        }
+        lifecycleScope.launch {
+            // Instant alerts start and stop with their settings, and with the Hub this phone is connected to.
+            combine(themePreferences.reminderSettings, themePreferences.serverConfig.map { it.isConfigured }) { s, hub -> s to hub }
+                .distinctUntilChanged().collect { (s, _) -> HubAlertService.sync(applicationContext, s) }
         }
         val factory = FieldsteadViewModel.Factory(repository, themePreferences)
 

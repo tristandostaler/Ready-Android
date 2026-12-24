@@ -71,13 +71,13 @@ data class HubAlerts(
     }
 
     /** What deserves a notification, by a key that stays the same while the situation does (readings change, the alert does not). */
-    fun notifiable(now: Long = System.currentTimeMillis()): Map<String, String> {
+    fun notifiable(now: Long = System.currentTimeMillis(), weather: Boolean = true, sensors: Boolean = true): Map<String, String> {
         val c = current(now)
         return buildMap {
-            c.official.filter { it.level != "info" }.forEach {
+            if (weather) c.official.filter { it.level != "info" }.forEach {
                 put("official:${it.level}:${it.event}:${it.area}", it.event + (if (it.area.isBlank()) "" else " · ${it.area}") + (it.endsAt?.let { e -> " (until ${timeText(e)})" } ?: ""))
             }
-            c.sensors.filter { it.level != "info" }.forEach { put("${it.type}:${it.text.replace(Regex("[-−\\d.,:]+"), "#")}", it.text) }
+            if (sensors) c.sensors.filter { it.level != "info" }.forEach { put("${it.type}:${it.text.replace(Regex("[-−\\d.,:]+"), "#")}", it.text) }
         }
     }
 
@@ -87,7 +87,7 @@ data class HubAlerts(
         private val LEVELS = listOf("danger", "warn", "info")
 
         /** Alerts in the Hub's dashboard that come from its live sensors; the others the phone works out itself. */
-        private val SENSOR_TYPES = setOf("ha", "grid-out", "grid-back", "pressure-drop", "ha-sensor", "ha-high", "ha-low")
+        private val SENSOR_TYPES = setOf("ha", "grid-out", "grid-back", "pressure-drop", "ha-sensor", "ha-alarm", "ha-high", "ha-low")
 
         private fun severity(level: String) = when (level) { "danger" -> "red"; "info" -> "info"; else -> "yellow" }
 

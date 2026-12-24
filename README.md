@@ -16,7 +16,7 @@ planner (called the **Hub** in the app), to share one plan between devices.
 | **Stock** | Supplies with photos and expiry dates, go-bags and checklists, documents and cash, manuals and warranties, power and batteries (how long stored power, solar and generator fuel last), shopping list with everything missing for your goal |
 | **Offline maps** | Every OpenStreetMap tile you view is saved. Also opens MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline |
 | **Field tools** | Calculators, reference cards and guides that work offline |
-| **Tasks & skills** | Recurring maintenance, drills and skills, with reminders on the phone |
+| **Tasks & skills** | Recurring maintenance, drills and skills, with reminders on the phone. Choose what notifies in Settings → Reminders & notifications; **Instant alerts** passes on your Hub's weather and home sensor alerts (a water leak, smoke) within seconds |
 | **Assistant** | Optional AI chat, through your Hub or directly with Ollama, LM Studio, DeepSeek or another OpenAI-compatible server |
 | **Protection** | Biometric or PIN lock, encrypted backups, and undo for changes |
 

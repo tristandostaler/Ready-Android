@@ -81,6 +81,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
+import com.example.data.repository.GeneratorRuns
 import com.example.data.local.CustomizeSettings
 import com.example.data.local.EmergencyBinderPayload
 import com.example.data.local.HouseholdSettings
@@ -773,6 +774,7 @@ fun FieldsteadApp(
                                 customizeSettings = customizeSettings,
                                 householdSettings = householdSettings,
                                 reminderSettings = reminderSettings,
+                                generatorRuns = generators.map { it.name to GeneratorRuns.of(it, tasks).text },
                                 vaultLockSettings = vaultLockSettings,
                                 aiConfig = aiConfig,
                                 hubAiStatus = hubAiStatus,
@@ -968,6 +970,7 @@ fun FieldsteadApp(
                                 generators = generators,
                                 powerLoads = powerLoads,
                                 powerDevices = powerDevices,
+                                tasks = tasks,
                                 onBack = { navController.popBackStack() },
                                 onSaveRecord = viewModel::savePowerRecord,
                                 onUpdateStationCharge = viewModel::updatePowerStationCharge,

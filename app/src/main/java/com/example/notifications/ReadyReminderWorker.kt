@@ -20,20 +20,20 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.MainActivity
 import com.example.R
-import com.example.data.local.FieldsteadDatabase
 import com.example.data.local.ReminderSettings
 import com.example.data.local.ThemePreferences
-import com.example.data.model.ReadyCollections
-import com.example.data.model.ReadyDateUtil
-import com.example.data.model.ReadyGenerator
-import com.example.data.model.ReadyInventoryItem
-import com.example.data.model.ReadyScenario
-import com.example.data.model.ReadyTask
+import com.example.data.model.ReadyAlertItem
 import com.example.data.repository.FieldsteadRepository
+import com.example.data.repository.ReadyReadinessCalculator
 import com.example.ui.ROUTE_ALERTS
+import com.example.ui.ROUTE_CHECKLISTS
 import com.example.ui.ROUTE_DASHBOARD
+import com.example.ui.ROUTE_HOUSEHOLD
 import com.example.ui.ROUTE_INVENTORY
+import com.example.ui.ROUTE_MANUALS
+import com.example.ui.ROUTE_POWER
 import com.example.ui.ROUTE_TASKS
+import com.example.ui.ROUTE_VEHICLES_ROUTES
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -53,7 +53,7 @@ object ReadyReminderScheduler {
                     "Preparedness Reminders",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "Offline alerts for expiring supplies, overdue maintenance tasks, and generator test runs."
+                    description = "What needs attention in your plan: supplies, medications, tasks, power, kits and more."
                 }
                 nm.createNotificationChannel(channel)
             }
@@ -75,7 +75,7 @@ object ReadyReminderScheduler {
     /** Looks for new official and sensor alerts on the Hub every 15 minutes, the shortest Android allows. */
     fun scheduleHubAlerts(context: Context, settings: ReminderSettings) {
         val wm = WorkManager.getInstance(context.applicationContext)
-        if (!settings.enabled || !settings.notifyHubAlerts) {
+        if (!settings.enabled || !(settings.notifyHubAlerts || settings.notifySensorAlerts)) {
             wm.cancelUniqueWork(HUB_WORK_NAME)
             return
         }
@@ -86,6 +86,7 @@ object ReadyReminderScheduler {
     }
 
     /** Notifies about the alerts in [current] (key to text) that were not there last time. Returns how many were new. */
+    @Synchronized
     fun notifyHubAlerts(context: Context, current: Map<String, String>): Int {
         // Not marked as seen until it can be shown.
         if (!hasNotificationPermission(context)) return 0
@@ -106,13 +107,16 @@ object ReadyReminderScheduler {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_START_ROUTE, ROUTE_ALERTS)
         }
+        // One notification for all: what is new first, then what is still going on.
         val lines = fresh.values.toList()
+        val text = lines + (current - fresh.keys).values.map { "Still: $it" }
         val notification = NotificationCompat.Builder(context, HUB_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(if (lines.size == 1) "Ready alert" else "Ready: ${lines.size} new alerts")
             .setContentText(lines.first())
-            .setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text.joinToString("\n")))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setContentIntent(
                 PendingIntent.getActivity(context, HUB_NOTIFICATION_ID, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             )
@@ -140,78 +144,54 @@ object ReadyReminderScheduler {
         )
     }
 
-    /**
-     * Evaluates local Room database completely offline and returns a list of actionable alert lines.
-     */
-    suspend fun evaluateAlerts(
-        context: Context,
-        settings: ReminderSettings
-    ): Pair<List<String>, String> {
-        val db = FieldsteadDatabase.getInstance(context.applicationContext)
-        val recordDao = db.readyRecordDao()
-        val household = ThemePreferences(context.applicationContext).getHouseholdSettingsSnapshot()
-        val warnDays = household.expiryWarnDays.toLong()
-        val lines = mutableListOf<String>()
-        var targetRoute = ROUTE_DASHBOARD
+    /** Whether the switch that covers an alert of the dashboard's list is on. */
+    private fun wanted(a: ReadyAlertItem, s: ReminderSettings): Boolean = when (a.type) {
+        "expired", "expiring" -> if (a.route == "household") s.notifyMedications else s.notifyExpiringSupplies
+        "med" -> s.notifyMedications
+        "overdue", "due" -> s.notifyOverdueTasks
+        "generator" -> s.notifyGeneratorExercise
+        "station_low", "station_charge" -> s.notifyPowerStations
+        "kit_check" -> s.notifyKits
+        "warranty" -> s.notifyWarranties
+        "vehicle_fuel" -> s.notifyVehicles
+        "low" -> s.notifyLowStock
+        else -> false
+    }
 
-        val activeScenarios = recordDao.getAllForCollection(ReadyCollections.SCENARIOS)
-            .filter { !it.isDeleted }
-            .map(ReadyScenario::fromRecord)
-            .filter { it.active }
-        if (activeScenarios.isNotEmpty()) {
-            lines.add("Active crisis: ${activeScenarios.joinToString { it.name }}")
+    /** One line per kind: its first alert, and how many more there are. */
+    fun reminderLines(alerts: List<ReadyAlertItem>, settings: ReminderSettings): List<String> =
+        alerts.filter { wanted(it, settings) }.groupBy { it.type to it.route }.values.map { same ->
+            val a = same.first()
+            val text = when (a.type) {
+                "overdue" -> "Overdue: ${a.title}"
+                "due" -> "Due soon: ${a.title}"
+                "warranty" -> "${a.title}: ${a.subtitle}"
+                else -> a.title
+            }
+            text + if (same.size > 1) " (+${same.size - 1} more)" else ""
         }
 
-        if (settings.notifyExpiringSupplies) {
-            val supplies = recordDao.getAllForCollection(ReadyCollections.INVENTORY)
-                .filter { !it.isDeleted }
-                .map(ReadyInventoryItem::fromRecord)
-            val expired = supplies.filter { (it.daysUntilExpiration() ?: Long.MAX_VALUE) < 0L }
-            val expiring = supplies.filter {
-                val d = it.daysUntilExpiration()
-                d != null && d in 0L..warnDays
-            }
-            if (expired.isNotEmpty()) {
-                lines.add("${expired.size} expired supply item${if (expired.size == 1) "" else "s"} (${expired.first().name})")
-                targetRoute = ROUTE_INVENTORY
-            }
-            if (expiring.isNotEmpty()) {
-                lines.add("${expiring.size} supply item${if (expiring.size == 1) "" else "s"} expiring within ${warnDays}d (${expiring.first().name})")
-                if (targetRoute == ROUTE_DASHBOARD) targetRoute = ROUTE_INVENTORY
-            }
+    /** What the reminders say now, from the phone's own copy of the plan, and the page to open. Works offline. */
+    suspend fun evaluateAlerts(context: Context, settings: ReminderSettings): Pair<List<String>, String> {
+        val r = FieldsteadRepository.get(context.applicationContext)
+        val alerts = ReadyReadinessCalculator.planAlerts(
+            r.householdSettings.first(), r.customizeSettings.first(), r.inventoryItems.first(), r.listsWithItems.first(), r.tasks.first(),
+            r.medications.first(), r.powerStations.first(), r.generators.first(), r.vehicles.first(), r.equipmentDocs.first(), tasksDueWithin = 3L
+        )
+        val active = r.scenariosWithSteps.first().map { it.scenario }.filter { it.active }
+        val lines = listOfNotNull(active.takeIf { it.isNotEmpty() }?.let { on -> "Active crisis: ${on.joinToString { it.name }}" }) + reminderLines(alerts, settings)
+        val route = when (val page = alerts.firstOrNull { wanted(it, settings) }?.route) {
+            null -> ROUTE_DASHBOARD
+            "supplies_expiring", "supplies_low" -> ROUTE_INVENTORY
+            "vehicles" -> ROUTE_VEHICLES_ROUTES
+            "household" -> ROUTE_HOUSEHOLD
+            "checklists" -> ROUTE_CHECKLISTS
+            "manuals" -> ROUTE_MANUALS
+            "power" -> ROUTE_POWER
+            "tasks" -> ROUTE_TASKS
+            else -> ROUTE_DASHBOARD
         }
-
-        if (settings.notifyOverdueTasks) {
-            val tasks = recordDao.getAllForCollection(ReadyCollections.TASKS)
-                .filter { !it.isDeleted }
-                .map(ReadyTask::fromRecord)
-            val overdue = tasks.filter { !it.done && (ReadyDateUtil.daysUntilIsoDate(it.dueDate) ?: 1L) < 0L }
-            val dueSoon = tasks.filter {
-                val d = ReadyDateUtil.daysUntilIsoDate(it.dueDate)
-                !it.done && d != null && d in 0L..3L
-            }
-            if (overdue.isNotEmpty()) {
-                lines.add("${overdue.size} overdue task${if (overdue.size == 1) "" else "s"} (${overdue.first().title})")
-                if (targetRoute == ROUTE_DASHBOARD) targetRoute = ROUTE_TASKS
-            } else if (dueSoon.isNotEmpty()) {
-                lines.add("${dueSoon.size} task${if (dueSoon.size == 1) "" else "s"} due soon (${dueSoon.first().title})")
-            }
-        }
-
-        if (settings.notifyGeneratorExercise) {
-            val gens = recordDao.getAllForCollection(ReadyCollections.GENERATORS)
-                .filter { !it.isDeleted }
-                .map(ReadyGenerator::fromRecord)
-            val dueGens = gens.filter { g ->
-                val last = g.lastRun
-                if (last.isNullOrBlank()) true else ReadyDateUtil.daysSinceIsoDate(last) >= 30L
-            }
-            if (dueGens.isNotEmpty()) {
-                lines.add("${dueGens.size} generator${if (dueGens.size == 1) "" else "s"} due for monthly test run (${dueGens.first().name})")
-            }
-        }
-
-        return lines to targetRoute
+        return lines to route
     }
 
     suspend fun runCheckAndNotifyNow(context: Context, forceSummaryWhenClear: Boolean = false): String {
@@ -229,7 +209,7 @@ object ReadyReminderScheduler {
         }
 
         if (lines.isEmpty() && !forceSummaryWhenClear) {
-            return "All clear — no overdue tasks or expiring supplies."
+            return "All clear: nothing to remind you of."
         }
 
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -249,7 +229,7 @@ object ReadyReminderScheduler {
             "Ready — ${lines.size} Preparedness Reminder${if (lines.size == 1) "" else "s"}"
         }
         val body = if (lines.isEmpty()) {
-            "No expired supplies, overdue tasks, or generator test runs needed today."
+            "Nothing in your plan needs attention today."
         } else {
             lines.joinToString("\n")
         }
@@ -290,11 +270,13 @@ class HubAlertWorker(
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
         val settings = ThemePreferences(applicationContext).getReminderSettingsSnapshot()
-        if (!settings.enabled || !settings.notifyHubAlerts) return Result.success()
+        if (!settings.enabled || !(settings.notifyHubAlerts || settings.notifySensorAlerts)) return Result.success()
+        // Android may have ended it, and may not allow a start from here.
+        HubAlertService.sync(applicationContext, settings)
         val repository = FieldsteadRepository.get(applicationContext)
         // No Hub, or out of reach: nothing new to tell, and the next run asks again.
         if (repository.refreshHubAlerts().isSuccess) {
-            ReadyReminderScheduler.notifyHubAlerts(applicationContext, repository.hubAlerts.first().notifiable())
+            ReadyReminderScheduler.notifyHubAlerts(applicationContext, repository.hubAlerts.first().notifiable(weather = settings.notifyHubAlerts, sensors = settings.notifySensorAlerts))
         }
         return Result.success()
     }

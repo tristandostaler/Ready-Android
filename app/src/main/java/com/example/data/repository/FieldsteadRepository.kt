@@ -87,6 +87,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -2706,6 +2709,48 @@ class FieldsteadRepository(
             throw e
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Stays connected to the Hub and passes on its alerts whenever one starts or ends, until this phone has no Hub.
+     * [onWake] and [onIdle] surround the moments that must not be cut short by a phone going to sleep.
+     */
+    suspend fun watchHubAlerts(
+        onAlerts: suspend (HubAlerts) -> Unit, onWake: () -> Unit = {}, onIdle: () -> Unit = {}, retryMillis: Long = 5_000L
+    ) {
+        suspend fun look() {
+            onWake()
+            try {
+                refreshHubAlerts().getOrThrow()
+                onAlerts(hubAlerts.first())
+            } finally {
+                onIdle()
+            }
+        }
+        var wait = retryMillis
+        while (themePreferences.getServerConfigSnapshot().isConfigured) {
+            val started = System.currentTimeMillis()
+            var tooOld = false
+            try {
+                // Also when the stream says nothing, because a proxy holds it back.
+                look()
+                withHubSession(requireHub()) { cfg -> apiClient.listen(cfg, "/api/alerts/stream") { event, _ -> if (event == "alerts") look() } }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                tooOld = (e as? ReadyApiException)?.statusCode == 404
+            }
+            wait = when {
+                // A Hub from before the stream: ask every minute instead.
+                tooOld -> 60_000L
+                System.currentTimeMillis() - started > 60_000L -> retryMillis
+                else -> (wait * 2).coerceAtMost(300_000L)
+            }
+            // Sooner when the network comes back, or when something else in the app reached the Hub.
+            kotlinx.coroutines.withTimeoutOrNull(wait) {
+                merge(_isNetworkOnline.drop(1).filter { it }.map { }, hubAlerts.drop(1).filter { !tooOld }.map { }).first()
+            }
         }
     }
 

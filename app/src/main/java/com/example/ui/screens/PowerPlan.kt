@@ -561,6 +561,7 @@ internal fun GeneratorEditor(generator: ReadyGenerator?, onDismiss: () -> Unit, 
     var tank by remember { mutableStateOf(num(generator?.tankLiters?.takeIf { it > 0 })) }
     var runtime by remember { mutableStateOf(num(generator?.runtimeHours?.takeIf { it > 0 })) }
     var lastRun by remember { mutableStateOf(generator?.lastRun ?: "") }
+    var runEvery by remember { mutableStateOf(generator?.runEveryDays?.toString() ?: "") }
     var oilChanged by remember { mutableStateOf(generator?.oilChanged ?: "") }
     var location by remember { mutableStateOf(generator?.location ?: "") }
     var notes by remember { mutableStateOf(generator?.notes ?: "") }
@@ -586,6 +587,7 @@ internal fun GeneratorEditor(generator: ReadyGenerator?, onDismiss: () -> Unit, 
                     .put("tank_liters", tank.toDoubleOrNull() ?: 0.0)
                     .put("runtime_hours", runtime.toDoubleOrNull() ?: 0.0)
                     .put("last_run", lastRun.trim().ifBlank { null } ?: JSONObject.NULL)
+                    .put("run_every_days", runEvery.trim().toIntOrNull()?.coerceAtLeast(0) ?: JSONObject.NULL)
                     .put("oil_changed", oilChanged.trim().ifBlank { null } ?: JSONObject.NULL)
                     .put("location", location.trim())
                     .put("notes", notes.trim())
@@ -612,6 +614,8 @@ internal fun GeneratorEditor(generator: ReadyGenerator?, onDismiss: () -> Unit, 
         }
         NumberPair("Tank (L)", tank, { tank = it }, "Hours per tank", runtime) { runtime = it }
         TextFieldRow("Last run (YYYY-MM-DD)", lastRun) { lastRun = it }
+        TextFieldRow("Test run every (days)", runEvery, tag = "generator_run_every") { runEvery = it }
+        Note("Leave empty to follow your recurring task for it, or every 30 days without one. 0 = no reminders.")
         TextFieldRow("Oil changed (YYYY-MM-DD)", oilChanged) { oilChanged = it }
         TextFieldRow("Storage location", location) { location = it }
         TextFieldRow("Notes (spark plug, oil grade, cords)", notes) { notes = it }

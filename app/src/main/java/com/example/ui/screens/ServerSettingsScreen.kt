@@ -146,6 +146,7 @@ fun ServerSettingsScreen(
     customizeSettings: CustomizeSettings,
     householdSettings: HouseholdSettings,
     reminderSettings: ReminderSettings = ReminderSettings(),
+    generatorRuns: List<Pair<String, String>> = emptyList(),
     vaultLockSettings: VaultLockSettings = VaultLockSettings(),
     aiConfig: AiConfig,
     hubAiStatus: HubAiStatus,
@@ -1636,133 +1637,23 @@ fun ServerSettingsScreen(
 
                 // ==================== 5B. Offline Reminders & Notifications ====================
                 item(key = "offline_reminders_card") {
-                    ReadyCard(modifier = Modifier.fillMaxWidth().testTag("settings_reminders_card")) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                ReadyIconTile(Icons.Filled.NotificationsActive, ReadyTone.ACCENT)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Offline Preparedness Reminders", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "Notifications for expiring supplies, overdue tasks and monthly generator runs, without a server. With a Hub, also weather and home sensor alerts.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Switch(
-                                    checked = reminderSettings.enabled,
-                                    onCheckedChange = { enable ->
-                                        if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                            !ReadyReminderScheduler.hasNotificationPermission(context)
-                                        ) {
-                                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        } else {
-                                            onSaveReminderSettings(reminderSettings.copy(enabled = enable))
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("reminders_enable_switch")
-                                )
-                            }
-
-                            if (reminderSettings.enabled) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("Expiring & expired supplies", style = MaterialTheme.typography.bodyMedium)
-                                    Switch(
-                                        checked = reminderSettings.notifyExpiringSupplies,
-                                        onCheckedChange = { onSaveReminderSettings(reminderSettings.copy(notifyExpiringSupplies = it)) }
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("Overdue tasks & drills", style = MaterialTheme.typography.bodyMedium)
-                                    Switch(
-                                        checked = reminderSettings.notifyOverdueTasks,
-                                        onCheckedChange = { onSaveReminderSettings(reminderSettings.copy(notifyOverdueTasks = it)) }
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("Monthly generator test run (30d)", style = MaterialTheme.typography.bodyMedium)
-                                    Switch(
-                                        checked = reminderSettings.notifyGeneratorExercise,
-                                        onCheckedChange = { onSaveReminderSettings(reminderSettings.copy(notifyGeneratorExercise = it)) }
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Weather & home sensor alerts", style = MaterialTheme.typography.bodyMedium)
-                                        Text(
-                                            "Asked from your Hub about every 15 minutes, while the phone can reach it.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Switch(
-                                        checked = reminderSettings.notifyHubAlerts,
-                                        onCheckedChange = { onSaveReminderSettings(reminderSettings.copy(notifyHubAlerts = it)) }
-                                    )
-                                }
-
-                                Text(
-                                    text = "CHECK FREQUENCY",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf(12 to "Every 12h", 24 to "Daily", 48 to "Every 2d", 168 to "Weekly").forEach { (hrs, lbl) ->
-                                        FilterChip(
-                                            selected = reminderSettings.intervalHours == hrs,
-                                            onClick = { onSaveReminderSettings(reminderSettings.copy(intervalHours = hrs)) },
-                                            label = { Text(lbl) }
-                                        )
-                                    }
-                                }
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                        !ReadyReminderScheduler.hasNotificationPermission(context)
-                                    ) {
-                                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    } else {
-                                        onTestRemindersNow()
-                                    }
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("reminders_test_now_button")
-                            ) {
-                                Icon(Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Check & Send Test Reminder Now")
-                            }
-                        }
+                    val needsPermission = {
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !ReadyReminderScheduler.hasNotificationPermission(context)
                     }
+                    ReminderSettingsCard(
+                        settings = reminderSettings,
+                        expiryWarnDays = householdSettings.expiryWarnDays,
+                        generatorRuns = generatorRuns,
+                        hasHub = serverConfig.isConfigured,
+                        onEnable = { on ->
+                            if (on && needsPermission()) notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            else onSaveReminderSettings(reminderSettings.copy(enabled = on))
+                        },
+                        onSave = onSaveReminderSettings,
+                        onTest = {
+                            if (needsPermission()) notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) else onTestRemindersNow()
+                        }
+                    )
                 }
 
                 // ==================== 5C. Biometric / PIN Vault Lock ====================

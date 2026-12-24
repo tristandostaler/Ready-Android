@@ -2095,9 +2095,9 @@ class FieldsteadViewModel(
             themePreferences.saveReminderSettings(settings)
             ReadyReminderScheduler.syncSchedule(context.applicationContext, settings)
             _syncToast.value = if (settings.enabled) {
-                "Offline reminders scheduled every ${settings.intervalHours}h"
+                "Notifications saved"
             } else {
-                "Offline reminders paused"
+                "Notifications are off"
             }
         }
     }

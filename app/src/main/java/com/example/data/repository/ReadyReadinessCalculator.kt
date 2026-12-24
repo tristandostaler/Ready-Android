@@ -34,6 +34,136 @@ import kotlin.math.roundToInt
  */
 object ReadyReadinessCalculator {
 
+    /**
+     * What needs attention in the plan, worst kinds first: the dashboard's list, and what the reminders notify about.
+     * Follows the household's expiry warning window and hidden modules.
+     */
+    fun planAlerts(
+        settings: HouseholdSettings,
+        customize: CustomizeSettings,
+        inventory: List<ReadyInventoryItem>,
+        lists: List<ReadyListWithItems>,
+        tasks: List<ReadyTask>,
+        medications: List<ReadyMedication>,
+        powerStations: List<ReadyPowerStation>,
+        generators: List<ReadyGenerator>,
+        vehicles: List<ReadyVehicle>,
+        equipmentDocs: List<com.example.data.model.ReadyEquipmentDoc>,
+        tasksDueWithin: Long = 7L
+    ): List<ReadyAlertItem> {
+        val warnDays = settings.expiryWarnDays.toLong().coerceAtLeast(1L)
+
+        return buildList {
+            inventory.filter { (it.daysUntilExpiration() ?: Long.MAX_VALUE) < 0L }.forEach {
+                add(ReadyAlertItem("expired", "red", "${it.name} expired", "Expired ${it.expiryDate ?: ""} · ${it.category}", "supplies_expiring"))
+            }
+            if (customize.isModuleVisible("tasks")) {
+                tasks.filter { it.isOverdue }.forEach {
+                    add(ReadyAlertItem("overdue", "red", it.title, "Overdue task · due ${it.dueDate ?: ""}", "tasks"))
+                }
+            }
+            if (customize.isModuleVisible("household")) {
+                medications.filter { (it.daysSupplyLeft() ?: 999) <= 14 }.forEach {
+                    val days = it.daysSupplyLeft() ?: 0
+                    add(ReadyAlertItem("med", if (days <= 5) "red" else "yellow", "${it.name} running low", "~$days days remaining (${it.dose})", "household"))
+                }
+            }
+            inventory.filter {
+                val d = it.daysUntilExpiration()
+                d != null && d in 0L..warnDays
+            }.forEach {
+                add(ReadyAlertItem("expiring", "yellow", "${it.name} expiring soon", "Expires ${it.expiryDate ?: ""} · ${it.category}", "supplies_expiring"))
+            }
+            if (customize.isModuleVisible("household")) {
+                medications.forEach { m ->
+                    val d = ReadyDateUtil.daysUntilIsoDate(m.expiryDate) ?: return@forEach
+                    if (d < 0L) add(ReadyAlertItem("expired", "red", "${m.name} expired", "Medication expired ${m.expiryDate}", "household"))
+                    else if (d <= warnDays) add(ReadyAlertItem("expiring", "yellow", "${m.name} expiring soon", "Medication expires ${m.expiryDate}", "household"))
+                }
+            }
+            if (customize.isModuleVisible("tasks")) {
+                tasks.filter { !it.done && it.dueDate != null }.forEach { t ->
+                    val d = ReadyDateUtil.daysUntilIsoDate(t.dueDate) ?: return@forEach
+                    if (d in 0L..tasksDueWithin) add(ReadyAlertItem("due", "yellow", t.title, "Task due ${t.dueDate}", "tasks"))
+                }
+            }
+            // Kits not inspected in 6 months (new kits get two weeks' grace), as on the Hub.
+            lists.map { it.list }.filter { it.kind == "kit" }.forEach { l ->
+                val since = l.lastChecked?.let { ReadyDateUtil.daysSinceIsoDate(it) }
+                val isNew = l.lastChecked == null && (l.id < 0L || (l.createdAt != null && ReadyDateUtil.daysSinceIsoDate(l.createdAt) < 14L))
+                if (!isNew && (since == null || since > 180L)) {
+                    add(
+                        ReadyAlertItem(
+                            "kit_check", "yellow", "Inspect kit \"${l.name}\"",
+                            if (l.lastChecked != null) "Last inspected ${l.lastChecked}" else "Never inspected",
+                            "checklists"
+                        )
+                    )
+                }
+            }
+            if (customize.isModuleVisible("power")) {
+                powerStations.forEach { st ->
+                    if (st.chargePct < 50) {
+                        add(ReadyAlertItem("station_low", "yellow", "${st.name} at ${st.chargePct}%", "Charge it while you have power", "power"))
+                    } else if (st.lastCharged != null && (st.daysSinceCharged() ?: 0L) >= st.rechargeEveryDays) {
+                        add(ReadyAlertItem("station_charge", "yellow", "Top up ${st.name}", "Last charged ${st.lastCharged}", "power"))
+                    }
+                }
+            }
+            // Warranty ending within 30 days: per piece of equipment only the latest cover counts (as on the Hub).
+            equipmentDocs.filter { it.warrantyUntil != null }
+                .groupBy { d -> when { d.itemCollection != null && d.itemId != null -> "${d.itemCollection}:${d.itemId}"; d.manualId != null -> "m:${d.manualId}"; else -> "d:${d.id}" } }
+                .values.mapNotNull { g -> g.maxByOrNull { it.warrantyUntil!! } }
+                .filter { (it.warrantyDaysLeft() ?: -1L) in 0L..30L }
+                .forEach { d -> add(ReadyAlertItem("warranty", "yellow", "Warranty ends ${d.warrantyUntil}", d.name, "manuals")) }
+            inventory.filter { it.status() == InventoryStatus.LOW_STOCK }.take(6).forEach {
+                add(ReadyAlertItem("low", "yellow", "${it.name} short", "${formatShortQty(it.qty)} / ${formatShortQty(it.targetQty ?: 0.0)} ${it.unit} · ${it.category}", "supplies_low"))
+            }
+            if (customize.isModuleVisible("power")) {
+                generators.forEach { g ->
+                    val runs = GeneratorRuns.of(g, tasks)
+                    if (runs.isDue) {
+                        add(
+                            ReadyAlertItem(
+                                type = "generator",
+                                severity = if (runs.late) "red" else "yellow",
+                                title = if (runs.last == null) "${g.name} never test-run" else "${g.name} due for a test run",
+                                subtitle = (runs.last?.let { "Last run $it · " } ?: "") + "every ${runs.every} days",
+                                route = "power"
+                            )
+                        )
+                    }
+                }
+            }
+            if (customize.isModuleVisible("vehicles")) {
+                vehicles.forEach { v ->
+                    if (v.fuelPct < 25) {
+                        add(
+                            ReadyAlertItem(
+                                type = "vehicle_fuel",
+                                severity = if (v.fuelPct <= 15) "red" else "yellow",
+                                title = "${v.name} low fuel (${v.fuelPct}%)",
+                                subtitle = "~${v.estimatedRangeKm.roundToInt()} km remaining · top off tank",
+                                route = "vehicles"
+                            )
+                        )
+                    }
+                    if (!v.hasKit) {
+                        add(
+                            ReadyAlertItem(
+                                type = "vehicle_kit",
+                                severity = "yellow",
+                                title = "${v.name} missing trunk kit",
+                                subtitle = "Pack car emergency kit (water, blanket, jumper cables)",
+                                route = "vehicles"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun compute(
         settings: HouseholdSettings,
         customize: CustomizeSettings = CustomizeSettings(),
@@ -187,130 +317,7 @@ object ReadyReadinessCalculator {
             localOverall
         }
 
-        val warnDays = settings.expiryWarnDays.toLong().coerceAtLeast(1L)
-
-        // Build actionable alerts respecting custom expiry warning window & visible modules
-        val alerts = buildList {
-            inventory.filter { (it.daysUntilExpiration() ?: Long.MAX_VALUE) < 0L }.forEach {
-                add(ReadyAlertItem("expired", "red", "${it.name} expired", "Expired ${it.expiryDate ?: ""} · ${it.category}", "supplies_expiring"))
-            }
-            if (customize.isModuleVisible("tasks")) {
-                overdueTasks.forEach {
-                    add(ReadyAlertItem("overdue", "red", it.title, "Overdue task · due ${it.dueDate ?: ""}", "tasks"))
-                }
-            }
-            if (customize.isModuleVisible("household")) {
-                medications.filter { (it.daysSupplyLeft() ?: 999) <= 14 }.forEach {
-                    val days = it.daysSupplyLeft() ?: 0
-                    add(ReadyAlertItem("med", if (days <= 5) "red" else "yellow", "${it.name} running low", "~$days days remaining (${it.dose})", "household"))
-                }
-            }
-            inventory.filter {
-                val d = it.daysUntilExpiration()
-                d != null && d in 0L..warnDays
-            }.forEach {
-                add(ReadyAlertItem("expiring", "yellow", "${it.name} expiring soon", "Expires ${it.expiryDate ?: ""} · ${it.category}", "supplies_expiring"))
-            }
-            if (customize.isModuleVisible("household")) {
-                medications.forEach { m ->
-                    val d = ReadyDateUtil.daysUntilIsoDate(m.expiryDate) ?: return@forEach
-                    if (d < 0L) add(ReadyAlertItem("expired", "red", "${m.name} expired", "Medication expired ${m.expiryDate}", "household"))
-                    else if (d <= warnDays) add(ReadyAlertItem("expiring", "yellow", "${m.name} expiring soon", "Medication expires ${m.expiryDate}", "household"))
-                }
-            }
-            if (customize.isModuleVisible("tasks")) {
-                tasks.filter { !it.done && it.dueDate != null }.forEach { t ->
-                    val d = ReadyDateUtil.daysUntilIsoDate(t.dueDate) ?: return@forEach
-                    if (d in 0L..7L) add(ReadyAlertItem("due", "yellow", t.title, "Task due ${t.dueDate}", "tasks"))
-                }
-            }
-            // Kits not inspected in 6 months (new kits get two weeks' grace), as on the Hub.
-            lists.map { it.list }.filter { it.kind == "kit" }.forEach { l ->
-                val since = l.lastChecked?.let { ReadyDateUtil.daysSinceIsoDate(it) }
-                val isNew = l.lastChecked == null && (l.id < 0L || (l.createdAt != null && ReadyDateUtil.daysSinceIsoDate(l.createdAt) < 14L))
-                if (!isNew && (since == null || since > 180L)) {
-                    add(
-                        ReadyAlertItem(
-                            "kit_check", "yellow", "Inspect kit \"${l.name}\"",
-                            if (l.lastChecked != null) "Last inspected ${l.lastChecked}" else "Never inspected",
-                            "checklists"
-                        )
-                    )
-                }
-            }
-            if (customize.isModuleVisible("power")) {
-                powerStations.forEach { st ->
-                    if (st.chargePct < 50) {
-                        add(ReadyAlertItem("station_low", "yellow", "${st.name} at ${st.chargePct}%", "Charge it while you have power", "power"))
-                    } else if (st.lastCharged != null && (st.daysSinceCharged() ?: 0L) >= st.rechargeEveryDays) {
-                        add(ReadyAlertItem("station_charge", "yellow", "Top up ${st.name}", "Last charged ${st.lastCharged}", "power"))
-                    }
-                }
-            }
-            // Warranty ending within 30 days: per piece of equipment only the latest cover counts (as on the Hub).
-            equipmentDocs.filter { it.warrantyUntil != null }
-                .groupBy { d -> when { d.itemCollection != null && d.itemId != null -> "${d.itemCollection}:${d.itemId}"; d.manualId != null -> "m:${d.manualId}"; else -> "d:${d.id}" } }
-                .values.mapNotNull { g -> g.maxByOrNull { it.warrantyUntil!! } }
-                .filter { (it.warrantyDaysLeft() ?: -1L) in 0L..30L }
-                .forEach { d -> add(ReadyAlertItem("warranty", "yellow", "Warranty ends ${d.warrantyUntil}", d.name, "manuals")) }
-            inventory.filter { it.status() == InventoryStatus.LOW_STOCK }.take(6).forEach {
-                add(ReadyAlertItem("low", "yellow", "${it.name} short", "${formatShortQty(it.qty)} / ${formatShortQty(it.targetQty ?: 0.0)} ${it.unit} · ${it.category}", "supplies_low"))
-            }
-            if (customize.isModuleVisible("power")) {
-                generators.forEach { g ->
-                    if (g.lastRun.isNullOrBlank()) {
-                        add(
-                            ReadyAlertItem(
-                                type = "generator",
-                                severity = "yellow",
-                                title = "${g.name} never test-run",
-                                subtitle = "Exercise monthly to keep fuel system ready · ${g.fuelType}",
-                                route = "power"
-                            )
-                        )
-                    } else {
-                        val daysSince = ReadyDateUtil.daysSinceIsoDate(g.lastRun)
-                        if (daysSince >= 30L) {
-                            add(
-                                ReadyAlertItem(
-                                    type = "generator",
-                                    severity = if (daysSince >= 60L) "red" else "yellow",
-                                    title = "${g.name} test run overdue",
-                                    subtitle = "Last run ${daysSince}d ago (${g.lastRun}) · ${g.fuelType}",
-                                    route = "power"
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-            if (customize.isModuleVisible("vehicles")) {
-                vehicles.forEach { v ->
-                    if (v.fuelPct < 25) {
-                        add(
-                            ReadyAlertItem(
-                                type = "vehicle_fuel",
-                                severity = if (v.fuelPct <= 15) "red" else "yellow",
-                                title = "${v.name} low fuel (${v.fuelPct}%)",
-                                subtitle = "~${v.estimatedRangeKm.roundToInt()} km remaining · top off tank",
-                                route = "vehicles"
-                            )
-                        )
-                    }
-                    if (!v.hasKit) {
-                        add(
-                            ReadyAlertItem(
-                                type = "vehicle_kit",
-                                severity = "yellow",
-                                title = "${v.name} missing trunk kit",
-                                subtitle = "Pack car emergency kit (water, blanket, jumper cables)",
-                                route = "vehicles"
-                            )
-                        )
-                    }
-                }
-            }
-        }
+        val alerts = planAlerts(settings, customize, inventory, lists, tasks, medications, powerStations, generators, vehicles, equipmentDocs)
 
         return ReadyDashboardMetrics(
             overallScore = overall,

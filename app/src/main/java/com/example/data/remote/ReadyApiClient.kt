@@ -1,6 +1,10 @@
 package com.example.data.remote
 
 import com.example.data.local.ServerConfig
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -348,6 +352,49 @@ class ReadyApiClient {
         executeRaw(config, onNewCookie, { base, cookie ->
             Request.Builder().url("$base$path").headers(headers.toHeaders()).header("Cookie", cookie).get().build()
         }) { it.body?.string().orEmpty() }
+
+    /** The Hub speaks at least every 55 seconds; twice that without a word means that the connection is dead. */
+    private val streamClient: OkHttpClient by lazy { client.newBuilder().readTimeout(130, TimeUnit.SECONDS).build() }
+
+    /** Follows a Hub event stream until it ends, fails or the caller is cancelled. Needs a session that works already. */
+    suspend fun listen(config: ServerConfig, path: String, onEvent: suspend (event: String, data: String) -> Unit) = coroutineScope {
+        val base = validateConfig(config)
+        val call = streamClient.newCall(
+            buildRequest(
+                base, path, "GET",
+                cookieHeader = config.buildCookieHeader(overrideReadySession = config.sessionCookie),
+                customHeaderName = config.customHeaderName, customHeaderValue = config.customHeaderValue
+            ).newBuilder().header("Accept", "text/event-stream").build()
+        )
+        // Reading blocks, so cancelling has to cut the connection.
+        val cutter = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { call.cancel() } }
+        try {
+            withContext(Dispatchers.IO) {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful) throw ReadyApiException("Server error (HTTP ${resp.code})", statusCode = resp.code)
+                    val source = resp.body?.source() ?: return@use
+                    var event = "message"
+                    var data = ""
+                    while (true) {
+                        val line = source.readUtf8Line() ?: break
+                        when {
+                            line.isEmpty() -> {
+                                if (data.isNotEmpty()) onEvent(event, data)
+                                event = "message"; data = ""
+                            }
+                            line.startsWith("event:") -> event = line.substring(6).trim()
+                            line.startsWith("data:") -> data += line.substring(5).trim()
+                        }
+                    }
+                }
+            }
+        } catch (e: IOException) {
+            coroutineContext.ensureActive()
+            throw ReadyApiException("Offline or server unreachable", isNetworkError = true)
+        } finally {
+            cutter.cancel()
+        }
+    }
 
     /** POST JSON to any Hub path and return the body text. */
     suspend fun postJson(

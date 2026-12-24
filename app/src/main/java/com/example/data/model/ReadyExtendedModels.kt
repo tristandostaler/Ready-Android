@@ -49,7 +49,10 @@ data class ReadyGenerator(
     val runsOn: String = "gasoline",
     val runningWattsPropane: Double? = null,
     val surgeWattsPropane: Double? = null,
-    val inventoryId: Long? = null
+    val inventoryId: Long? = null,
+    /** Days between test runs; 0 = no reminders, null = see [com.example.data.repository.GeneratorRuns]. */
+    val runEveryDays: Int? = null,
+    val createdAt: String? = null
 ) {
     companion object {
         /** Server fuel enum: gasoline, dual-fuel, tri-fuel, propane, diesel. */
@@ -75,7 +78,9 @@ data class ReadyGenerator(
                 runsOn = j.extStr("runs_on", "gasoline"),
                 runningWattsPropane = j.extDblOrNull("running_w_propane"),
                 surgeWattsPropane = j.extDblOrNull("surge_w_propane"),
-                inventoryId = if (j.isNull("inventory_id") || !j.has("inventory_id")) null else j.optLong("inventory_id")
+                inventoryId = if (j.isNull("inventory_id") || !j.has("inventory_id")) null else j.optLong("inventory_id"),
+                runEveryDays = if (j.isNull("run_every_days") || !j.has("run_every_days")) null else j.optInt("run_every_days"),
+                createdAt = j.extStrOrNull("created_at")
             )
         }
     }

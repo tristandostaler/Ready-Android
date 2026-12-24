@@ -114,6 +114,7 @@ import com.example.data.model.ReadyPowerStation
 import com.example.data.model.ReadyReferenceCard
 import com.example.data.model.ReadySkill
 import com.example.data.model.SurvivalGuideEntity
+import com.example.data.repository.GeneratorRuns
 import com.example.data.repository.ReadyNeeds
 import com.example.ui.components.FieldEmptyState
 import com.example.ui.components.OfflineReadyBadge
@@ -225,6 +226,7 @@ fun PowerScreen(
     generators: List<ReadyGenerator>,
     powerLoads: List<ReadyPowerLoad>,
     powerDevices: List<ReadyPowerDevice>,
+    tasks: List<com.example.data.model.ReadyTask> = emptyList(),
     onBack: () -> Unit,
     onSaveRecord: (collection: String, id: Long?, fields: org.json.JSONObject) -> Unit,
     onUpdateStationCharge: (ReadyPowerStation, Int) -> Unit,
@@ -442,6 +444,7 @@ fun PowerScreen(
                                 }
                             } else {
                                 items(generators, key = { it.id }) { gen ->
+                                    val runs = GeneratorRuns.of(gen, tasks)
                                     ReadyCard(
                                         onClick = { editingGenerator = gen },
                                         modifier = Modifier
@@ -487,8 +490,8 @@ fun PowerScreen(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 ReadyBadge(
-                                                    text = gen.lastRun?.let { "Last run $it" } ?: "Never exercised",
-                                                    tone = if (gen.lastRun != null) ReadyTone.GREEN else ReadyTone.YELLOW
+                                                    text = runs.last?.let { "Last run $it" } ?: "Never test-run",
+                                                    tone = if (runs.late) ReadyTone.RED else if (runs.isDue || runs.last == null) ReadyTone.YELLOW else ReadyTone.GREEN
                                                 )
                                                 if (!gen.oilChanged.isNullOrBlank()) {
                                                     ReadyBadge("Oil ${gen.oilChanged}", ReadyTone.NEUTRAL)
@@ -503,6 +506,7 @@ fun PowerScreen(
                                                     Text("Log Run")
                                                 }
                                             }
+                                            Text(runs.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             if (gen.notes.isNotBlank()) {
                                                 Text(gen.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
