@@ -2632,7 +2632,7 @@ class FieldsteadRepository(
         val cfg = themePreferences.getServerConfigSnapshot()
         if (cfg.isConfigured && _isNetworkOnline.value) {
             repoScope.launch {
-                runCatching { pushPendingPlanSettings(cfg) { c -> themePreferences.saveSessionCookie(c) } }
+                runCatching { withHubSession(cfg) { pushPendingPlanSettings(it, saveCookie) } }
             }
         }
     }
@@ -2670,7 +2670,7 @@ class FieldsteadRepository(
                         put("currency", settings.currency.trim().uppercase().ifBlank { "USD" })
                         put("units", if (settings.isImperial) "imperial" else "metric")
                     }
-                    apiClient.updateSettings(cfg, { c -> themePreferences.saveSessionCookie(c) }, payload.toString())
+                    withHubSession(cfg) { apiClient.updateSettings(it, saveCookie, payload.toString()) }
                 }
             }
         }
@@ -2809,6 +2809,32 @@ class FieldsteadRepository(
         return cfg
     }
 
+    private val haRenewLock = Mutex()
+    @Volatile private var haRenewFailedAt = 0L
+
+    /**
+     * Runs a Hub request. Behind Home Assistant the saved session expires after a while without use and Home Assistant
+     * then answers 401: get a new session and try once more. Requests refused together share one new session.
+     */
+    private suspend fun <T> withHubSession(cfg: ServerConfig, request: suspend (ServerConfig) -> T): T = try {
+        request(cfg)
+    } catch (e: ReadyApiException) {
+        if (cfg.authMode != ServerAuthMode.HOME_ASSISTANT || (e.statusCode != 401 && e.statusCode != 403)) throw e
+        val fresh = haRenewLock.withLock {
+            val now = themePreferences.getServerConfigSnapshot()
+            when {
+                now.haIngressSession != cfg.haIngressSession -> now
+                // Sign-in is refused or unreachable: don't ask again for every map tile on screen.
+                System.currentTimeMillis() - haRenewFailedAt < 15_000L -> now
+                else -> ensureFreshServerConfig(forceRefreshHa = true).also {
+                    if (it.haIngressSession == cfg.haIngressSession) haRenewFailedAt = System.currentTimeMillis()
+                }
+            }
+        }
+        if (fresh.haIngressSession == cfg.haIngressSession) throw e
+        request(fresh)
+    }
+
     private val saveCookie: suspend (String) -> Unit = { c -> themePreferences.saveSessionCookie(c) }
 
     /** Stores a row the Hub returned (after an upload) so it shows at once, before the next sync. */
@@ -2839,7 +2865,7 @@ class FieldsteadRepository(
             cachedHubFile("manual", fileId)?.let { return@runCatching it }
             val cfg = requireHub()
             val dest = hubFileCache("manual", fileId, "pdf")
-            apiClient.downloadFile(cfg, saveCookie, "/api/manuals/${manual.id}/file", dest)
+            withHubSession(cfg) { apiClient.downloadFile(it, saveCookie, "/api/manuals/${manual.id}/file", dest) }
             dest
         }
     }
@@ -2847,7 +2873,7 @@ class FieldsteadRepository(
     suspend fun uploadManual(bytes: ByteArray, fileName: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val cfg = requireHub()
-            val res = apiClient.uploadFile(cfg, saveCookie, "/api/manuals", bytes, "application/pdf", fileName)
+            val res = withHubSession(cfg) { apiClient.uploadFile(it, saveCookie, "/api/manuals", bytes, "application/pdf", fileName) }
             val row = res.optJSONObject("manual")
             storeHubRow(ReadyCollections.MANUALS, row)
             row?.optLong("file_id", -1L)?.takeIf { it > 0 }?.let { fid ->
@@ -2864,7 +2890,7 @@ class FieldsteadRepository(
             val cfg = requireHub()
             val q = java.net.URLEncoder.encode(query, "UTF-8")
             val path = "/api/manuals/search?q=$q&limit=40" + (manualId?.let { "&manual_id=$it" } ?: "")
-            val arr = org.json.JSONArray(apiClient.getText(cfg, saveCookie, path))
+            val arr = org.json.JSONArray(withHubSession(cfg) { apiClient.getText(it, saveCookie, path) })
             (0 until arr.length()).mapNotNull { i ->
                 arr.optJSONObject(i)?.let {
                     ManualHit(it.optLong("manual_id"), it.optString("manual"), it.optInt("page", 1), it.optString("snippet"))
@@ -2877,7 +2903,7 @@ class FieldsteadRepository(
     suspend fun manualFileStatus(): Result<Map<Long, String>> = withContext(Dispatchers.IO) {
         runCatching {
             val cfg = requireHub()
-            val obj = JSONObject(apiClient.getText(cfg, saveCookie, "/api/manuals/files"))
+            val obj = JSONObject(withHubSession(cfg) { apiClient.getText(it, saveCookie, "/api/manuals/files") })
             val out = mutableMapOf<Long, String>()
             obj.keys().forEach { k ->
                 val info = obj.optJSONObject(k) ?: return@forEach
@@ -2891,7 +2917,7 @@ class FieldsteadRepository(
     suspend fun reindexManual(manualId: Long): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val cfg = requireHub()
-            apiClient.postJson(cfg, saveCookie, "/api/manuals/$manualId/reindex", JSONObject())
+            withHubSession(cfg) { apiClient.postJson(it, saveCookie, "/api/manuals/$manualId/reindex", JSONObject()) }
             Unit
         }
     }
@@ -2903,7 +2929,7 @@ class FieldsteadRepository(
             cachedHubFile("doc", fileId)?.let { return@runCatching it }
             val cfg = requireHub()
             val tmp = hubFileCache("doc", fileId, "bin")
-            val mime = apiClient.downloadFile(cfg, saveCookie, "/api/manuals/docs/${doc.id}/file?download=1", tmp)
+            val mime = withHubSession(cfg) { apiClient.downloadFile(it, saveCookie, "/api/manuals/docs/${doc.id}/file?download=1", tmp) }
             // ?download=1 hides the real type; sniff it from the first bytes.
             val head = tmp.inputStream().use { ins -> ByteArray(12).also { ins.read(it) } }
             val ext = when {
@@ -2943,7 +2969,7 @@ class FieldsteadRepository(
                         .let { add("kind=" + java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")) }
                 }
             }.joinToString("&")
-            val res = apiClient.uploadFile(cfg, saveCookie, "/api/manuals/docs?$params", bytes, mimeType, fileName)
+            val res = withHubSession(cfg) { apiClient.uploadFile(it, saveCookie, "/api/manuals/docs?$params", bytes, mimeType, fileName) }
             val row = res.optJSONObject("doc")
             storeHubRow(ReadyCollections.EQUIPMENT_DOCS, row)
             row?.optLong("file_id", -1L)?.takeIf { it > 0 }?.let { fid ->
@@ -3039,7 +3065,7 @@ class FieldsteadRepository(
     suspend fun editChoices(group: String, op: JSONObject): Result<JSONObject> = withContext(Dispatchers.IO) {
         runCatching {
             val cfg = requireHub()
-            val res = runCatching { JSONObject(apiClient.postJson(cfg, saveCookie, "/api/choices/$group", op)) }.getOrDefault(JSONObject())
+            val res = runCatching { JSONObject(withHubSession(cfg) { apiClient.postJson(it, saveCookie, "/api/choices/$group", op) }) }.getOrDefault(JSONObject())
             syncNow()
             res
         }
@@ -3134,7 +3160,7 @@ class FieldsteadRepository(
     suspend fun refreshHubMaps(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val cfg = requireHub()
-            val raw = apiClient.getText(cfg, saveCookie, "/api/maps")
+            val raw = withHubSession(cfg) { apiClient.getText(it, saveCookie, "/api/maps") }
             parseHubMaps(raw) // validate before caching
             snapshotDao.upsert(CachedSnapshotEntity("hub_maps", raw, System.currentTimeMillis()))
         }
@@ -3157,7 +3183,7 @@ class FieldsteadRepository(
             if (!_isNetworkOnline.value) throw IllegalStateException("Address search needs internet. Enter coordinates, or long-press the map, instead.")
             val cfg = themePreferences.getServerConfigSnapshot()
             val fromHub = if (cfg.isConfigured) runCatching {
-                apiClient.postJson(cfg, saveCookie, "/api/geocode", JSONObject().put("q", q))
+                withHubSession(cfg) { apiClient.postJson(it, saveCookie, "/api/geocode", JSONObject().put("q", q)) }
             }.getOrNull()?.takeIf { it.trimStart().startsWith("[") } else null
             val raw = fromHub ?: geocodeLock.withLock {
                 // Nominatim allows one request a second.
@@ -3209,7 +3235,7 @@ class FieldsteadRepository(
             else {
                 val cfg = themePreferences.getServerConfigSnapshot()
                 if (!cfg.isConfigured) null
-                else apiClient.getBytes(cfg, saveCookie, "/api/maps/${source.removePrefix("hub")}/tiles/$z/$x/$y")
+                else withHubSession(cfg) { apiClient.getBytes(it, saveCookie, "/api/maps/${source.removePrefix("hub")}/tiles/$z/$x/$y") }
             }
         }.getOrNull()
         if (bytes != null) {
@@ -3267,7 +3293,7 @@ class FieldsteadRepository(
             val dest = java.io.File(hubFilesDir(), "map_${map.id}.pdf")
             if (dest.exists() && dest.length() > 0) return@runCatching dest
             val cfg = requireHub()
-            apiClient.downloadFile(cfg, saveCookie, "/api/maps/${map.id}/file", dest)
+            withHubSession(cfg) { apiClient.downloadFile(it, saveCookie, "/api/maps/${map.id}/file", dest) }
             dest
         }
     }
