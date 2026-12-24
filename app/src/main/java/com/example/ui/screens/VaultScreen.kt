@@ -108,6 +108,8 @@ fun VaultScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var passwordKept by remember(passwordKeeper) { mutableStateOf(passwordKeeper.hasPassword()) }
+    // Once, when the page opens; not after pressing Lock or cancelling.
+    var askAtOnce by remember { mutableStateOf(passwordKept && !state.unlocked) }
 
     // In this page's scope: the unlock card is gone as soon as the vault opens.
     suspend fun unlockAndKeep(password: String, keep: Boolean): Result<Unit> = scope.async {
@@ -168,6 +170,7 @@ fun VaultScreen(
                         UnlockCard(
                             savedCount = state.savedCount, hubConnected = hubConnected, passwordKept = passwordKept,
                             canKeep = remember { passwordKeeper.available() },
+                            askAtOnce = askAtOnce, onAsked = { askAtOnce = false },
                             onUnlock = ::unlockAndKeep, onBiometrics = ::unlockWithBiometrics, onForgetPassword = ::forgetPassword
                         )
                     }
@@ -304,6 +307,8 @@ private fun UnlockCard(
     hubConnected: Boolean,
     passwordKept: Boolean,
     canKeep: Boolean,
+    askAtOnce: Boolean,
+    onAsked: () -> Unit,
     onUnlock: suspend (String, Boolean) -> Result<Unit>,
     onBiometrics: suspend () -> Result<Unit>,
     onForgetPassword: () -> Unit
@@ -312,6 +317,21 @@ private fun UnlockCard(
     var keep by rememberSaveable { mutableStateOf(false) }
     var asking by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    fun ask() {
+        if (asking) return
+        asking = true
+        problem = null
+        scope.launch {
+            onBiometrics().onFailure { problem = it.message ?: "Could not open the vault" }
+            asking = false
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (askAtOnce && (savedCount > 0 || hubConnected)) {
+            onAsked()
+            ask()
+        }
+    }
     ReadyCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("The vault is locked", style = MaterialTheme.typography.titleMedium)
@@ -326,14 +346,7 @@ private fun UnlockCard(
             if (passwordKept) {
                 Button(
                     enabled = !asking,
-                    onClick = {
-                        asking = true
-                        problem = null
-                        scope.launch {
-                            onBiometrics().onFailure { problem = it.message ?: "Could not open the vault" }
-                            asking = false
-                        }
-                    },
+                    onClick = ::ask,
                     modifier = Modifier.testTag("vault_biometrics")
                 ) {
                     Icon(Icons.Filled.Fingerprint, null, modifier = Modifier.size(18.dp))

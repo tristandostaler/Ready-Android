@@ -80,6 +80,17 @@ class VaultBiometricsTest {
     }
 
     @Test
+    fun openingThePageAsksOnceByItself() {
+        keeper.kept = "correct horse"
+        show()
+        compose.waitForIdle()
+        assertEquals(listOf("correct horse"), tried)
+        tap("vault_lock")
+        assertEquals(1, tried.size)
+        compose.onNodeWithTag("vault_biometrics").assertIsDisplayed()
+    }
+
+    @Test
     fun nothingIsKeptUnlessAsked() {
         show()
         type("correct horse")
@@ -99,7 +110,7 @@ class VaultBiometricsTest {
         keeper.kept = "correct horse"
         hubPassword = "new password"
         show()
-        tap("vault_biometrics")
+        compose.waitForIdle()
         compose.onNodeWithText("The vault password has changed. Enter the new one.").assertIsDisplayed()
         compose.onNodeWithTag("vault_biometrics").assertDoesNotExist()
         assertEquals(1, tried.size)

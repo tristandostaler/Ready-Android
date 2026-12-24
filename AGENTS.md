@@ -115,6 +115,7 @@ Everything is under `app/src/main/java/com/example/`.
   unlock (`security/VaultPasswordKeeper.kt`: encrypted with a Keystore key that needs a strong biometric check for each use). Copies are encrypted in `noBackupFilesDir`; a
   readable one exists only in the cache while the viewer shows it. Never give the assistant vault files, log their
   names or export them in `PhoneTransfer`. A wrong vault password is a 401 that must never be sent twice (the Hub counts tries).
+  Opening the vault takes one check: the app's own lock does not cover the page while the vault is closed, only when the user returns to it still open.
 - **Custom instructions for the assistant** are the Hub's `ai_instructions` setting, with a copy in the phone's preferences
   for the local AI. Save them with `saveAiInstructions`; the first sync with a Hub joins both texts (`adoptHubAiInstructions`).
 - **Replace Hub data in one transaction**, so screens never show half-loaded figures. Figures are null until every

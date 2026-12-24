@@ -255,6 +255,8 @@ fun FieldsteadApp(
 
     var pendingAssistantPrompt by remember { mutableStateOf<String?>(null) }
     var isVaultUnlocked by remember { mutableStateOf(false) }
+    // The Hub's vault has its own lock, so opening it needs no other check. This one is for returning while it is still open.
+    var hubVaultChecked by remember { mutableStateOf(false) }
 
     // Auto-relock sensitive vault whenever app moves to background
     DisposableEffect(lifecycleOwner, vaultLockSettings.enabled) {
@@ -263,6 +265,7 @@ fun FieldsteadApp(
             if (event == Lifecycle.Event.ON_START) viewModel.vaultBack()
             if (event == Lifecycle.Event.ON_STOP && vaultLockSettings.enabled) {
                 isVaultUnlocked = false
+                hubVaultChecked = false
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -768,6 +771,7 @@ fun FieldsteadApp(
                                 },
                                 onLockVaultNow = {
                                     isVaultUnlocked = false
+                                    viewModel.lockVault()
                                     viewModel.postToast("Vault locked")
                                 },
                                 onRefreshHubAiStatus = viewModel::refreshHubAiStatus,
@@ -903,20 +907,20 @@ fun FieldsteadApp(
                         }
 
                         composable(ROUTE_VAULT) {
-                            if (vaultLockSettings.enabled && !isVaultUnlocked) {
+                            val vault by viewModel.vaultState.collectAsStateWithLifecycle()
+                            if (vaultLockSettings.enabled && vault.unlocked && !isVaultUnlocked && !hubVaultChecked) {
                                 VaultLockGateScreen(
                                     title = "Document vault",
-                                    subtitle = "Authenticate to open the vault.",
+                                    subtitle = "Authenticate to return to the vault.",
                                     onUnlocked = { isVaultUnlocked = true },
                                     onBack = { navController.popBackStack() }
                                 )
                             } else {
-                                val vault by viewModel.vaultState.collectAsStateWithLifecycle()
                                 VaultScreen(
                                     state = vault,
                                     documentNames = remember(documents) { documents.associate { it.id to it.name } },
                                     hubConnected = serverConfig.isConfigured,
-                                    onUnlock = viewModel::unlockVault,
+                                    onUnlock = { password -> hubVaultChecked = true; viewModel.unlockVault(password) },
                                     onLock = { viewModel.lockVault() },
                                     onReload = viewModel::reloadVault,
                                     onKeep = viewModel::keepVaultFiles,
