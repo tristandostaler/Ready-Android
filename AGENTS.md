@@ -111,7 +111,8 @@ Everything is under `app/src/main/java/com/example/`.
 - **Anything kept only on the phone must be in `PhoneTransfer`**: a new kind of local file, table or preference that the Hub
   does not have is lost on reinstall unless it is exported there. Records are not exported (the Hub has them), except the
   fields the Hub drops, which each sync notes in the `phone_fields` snapshot.
-- **Vault:** the password, token, key and file names stay in memory only. Copies are encrypted in `noBackupFilesDir`; a
+- **Vault:** the password, token, key and file names stay in memory only, except the password when the user chose biometric
+  unlock (`security/VaultPasswordKeeper.kt`: encrypted with a Keystore key that needs a strong biometric check for each use). Copies are encrypted in `noBackupFilesDir`; a
   readable one exists only in the cache while the viewer shows it. Never give the assistant vault files, log their
   names or export them in `PhoneTransfer`. A wrong vault password is a 401 that must never be sent twice (the Hub counts tries).
 - **Custom instructions for the assistant** are the Hub's `ai_instructions` setting, with a copy in the phone's preferences

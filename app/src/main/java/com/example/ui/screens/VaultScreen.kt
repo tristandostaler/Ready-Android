@@ -6,18 +6,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -41,16 +47,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.local.VaultFile
+import com.example.data.remote.ReadyApiException
 import com.example.data.repository.HubVault
 import com.example.data.repository.VaultState
+import com.example.security.BiometricVaultPassword
 import com.example.security.ReadyBiometricLock
+import com.example.security.VaultPasswordKeeper
 import com.example.ui.components.ReadyCard
 import com.example.ui.components.readyAmbientBackground
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -91,10 +102,43 @@ fun VaultScreen(
     onDropEarlier: () -> Unit,
     onToast: (String) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    passwordKeeper: VaultPasswordKeeper = LocalContext.current.let { remember(it) { BiometricVaultPassword(it) } }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var passwordKept by remember(passwordKeeper) { mutableStateOf(passwordKeeper.hasPassword()) }
+
+    // In this page's scope: the unlock card is gone as soon as the vault opens.
+    suspend fun unlockAndKeep(password: String, keep: Boolean): Result<Unit> = scope.async {
+        onUnlock(password).onSuccess {
+            if (keep) {
+                passwordKeeper.save(password).onSuccess { if (it != null) onToast("Next time, unlock with your fingerprint or face") }
+                    .onFailure { onToast(it.message ?: "The password was not saved") }
+                passwordKept = passwordKeeper.hasPassword()
+            }
+        }
+    }.await()
+
+    suspend fun unlockWithBiometrics(): Result<Unit> = scope.async {
+        val password = passwordKeeper.read().getOrElse {
+            passwordKept = passwordKeeper.hasPassword()
+            return@async Result.failure(it)
+        } ?: return@async Result.success(Unit)
+        val opened = onUnlock(password)
+        // Changed on the Hub. Don't send the old one again: a few wrong tries block the vault for a while.
+        if ((opened.exceptionOrNull() as? ReadyApiException)?.errorCode == "VAULT_PASSWORD") {
+            passwordKeeper.forget()
+            passwordKept = false
+            Result.failure(IllegalStateException("The vault password has changed. Enter the new one."))
+        } else opened
+    }.await()
+
+    fun forgetPassword() {
+        passwordKeeper.forget()
+        passwordKept = false
+        onToast("Saved password erased")
+    }
     var viewing by remember { mutableStateOf<Pair<VaultFile, File>?>(null) }
     var forgetting by remember { mutableStateOf<VaultFile?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -120,7 +164,13 @@ fun VaultScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (!state.unlocked) {
-                    item(key = "unlock") { UnlockCard(state.savedCount, hubConnected, onUnlock) }
+                    item(key = "unlock") { 
+                        UnlockCard(
+                            savedCount = state.savedCount, hubConnected = hubConnected, passwordKept = passwordKept,
+                            canKeep = remember { passwordKeeper.available() },
+                            onUnlock = ::unlockAndKeep, onBiometrics = ::unlockWithBiometrics, onForgetPassword = ::forgetPassword
+                        )
+                    }
                     return@LazyColumn
                 }
                 val busy = state.transfer != null
@@ -135,6 +185,7 @@ fun VaultScreen(
                             Button(onClick = onLock, modifier = Modifier.testTag("vault_lock")) { Text("Lock") }
                             if (state.withHub) OutlinedButton(onClick = onReload, enabled = !busy) { Text("Refresh") }
                         }
+                        if (passwordKept) TextButton(onClick = ::forgetPassword) { Text("Stop unlocking with biometrics") }
                         if (state.canSave && toKeep.isNotEmpty() && !busy) {
                             OutlinedButton(onClick = { onKeep(toKeep) }, modifier = Modifier.testTag("vault_keep_all")) {
                                 Text("Keep all on this phone (${toKeep.size} · ${fileSize(toKeep.sumOf { it.size })})")
@@ -219,7 +270,7 @@ fun VaultScreen(
 private fun Note(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
-private fun PasswordRow(label: String, button: String, tag: String, onSubmit: suspend (String) -> Result<Unit>) {
+private fun PasswordRow(label: String, button: String, tag: String, options: @Composable () -> Unit = {}, onSubmit: suspend (String) -> Result<Unit>) {
     val scope = rememberCoroutineScope()
     var password by remember { mutableStateOf("") }
     var working by remember { mutableStateOf(false) }
@@ -241,13 +292,26 @@ private fun PasswordRow(label: String, button: String, tag: String, onSubmit: su
         modifier = Modifier.fillMaxWidth().testTag("${tag}_password")
     )
     error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    options()
     Button(onClick = { submit() }, enabled = password.isNotEmpty() && !working, modifier = Modifier.testTag("${tag}_submit")) {
         Text(if (working) "Opening…" else button)
     }
 }
 
 @Composable
-private fun UnlockCard(savedCount: Int, hubConnected: Boolean, onUnlock: suspend (String) -> Result<Unit>) {
+private fun UnlockCard(
+    savedCount: Int,
+    hubConnected: Boolean,
+    passwordKept: Boolean,
+    canKeep: Boolean,
+    onUnlock: suspend (String, Boolean) -> Result<Unit>,
+    onBiometrics: suspend () -> Result<Unit>,
+    onForgetPassword: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var keep by rememberSaveable { mutableStateOf(false) }
+    var asking by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
     ReadyCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("The vault is locked", style = MaterialTheme.typography.titleMedium)
@@ -258,7 +322,42 @@ private fun UnlockCard(savedCount: Int, hubConnected: Boolean, onUnlock: suspend
                     else -> "The vault is on your Ready Hub. Connect to it in Settings first."
                 }
             )
-            if (savedCount > 0 || hubConnected) PasswordRow("Vault password", "Unlock", "vault", onUnlock)
+            if (savedCount == 0 && !hubConnected) return@Column
+            if (passwordKept) {
+                Button(
+                    enabled = !asking,
+                    onClick = {
+                        asking = true
+                        problem = null
+                        scope.launch {
+                            onBiometrics().onFailure { problem = it.message ?: "Could not open the vault" }
+                            asking = false
+                        }
+                    },
+                    modifier = Modifier.testTag("vault_biometrics")
+                ) {
+                    Icon(Icons.Filled.Fingerprint, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (asking) "Opening…" else "Unlock with fingerprint or face")
+                }
+                TextButton(onClick = onForgetPassword, enabled = !asking) { Text("Erase the saved password") }
+            }
+            problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            PasswordRow(
+                "Vault password", "Unlock", "vault",
+                options = {
+                    if (canKeep && !passwordKept) Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().toggleable(keep, role = Role.Checkbox) { keep = it }.testTag("vault_keep_password")
+                    ) {
+                        Checkbox(checked = keep, onCheckedChange = null, modifier = Modifier.padding(8.dp))
+                        Column {
+                            Text("Next time, use my fingerprint or face", style = MaterialTheme.typography.bodyMedium)
+                            Note("Any fingerprint or face set up on this phone will open the vault. Remember the password: you still need it on another phone, or after adding a fingerprint or face.")
+                        }
+                    }
+                }
+            ) { onUnlock(it, keep && canKeep && !passwordKept) }
         }
     }
 }
@@ -270,7 +369,7 @@ private fun EarlierPasswordCard(savedCount: Int, onCarryOver: suspend (String) -
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("The vault password has changed", style = MaterialTheme.typography.titleMedium)
             Note("$savedCount file${if (savedCount == 1) "" else "s"} on this phone still need${if (savedCount == 1) "s" else ""} the earlier password. Enter it once to move them to the new one, or remove them.")
-            PasswordRow("Earlier vault password", "Move to the new password", "vault_earlier", onCarryOver)
+            PasswordRow("Earlier vault password", "Move to the new password", "vault_earlier", onSubmit = onCarryOver)
             TextButton(onClick = { confirm = true }) { Text("Remove them from this phone") }
         }
     }
