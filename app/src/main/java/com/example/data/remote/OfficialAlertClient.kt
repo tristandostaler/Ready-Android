@@ -106,7 +106,12 @@ class OfficialAlertClient(
                 .put("event", p.text("event").ifEmpty { "Alert" })
                 .put("headline", p.text("headline"))
                 .put("area", p.text("areaDesc"))
-                .put("level", when (p.text("severity")) { "Extreme", "Severe" -> "danger"; "Moderate" -> "warn"; else -> "info" })
+                .put("level", when (p.text("severity")) {
+                    "Extreme", "Severe" -> "danger"
+                    "Moderate" -> "warn"
+                    // "info" does not notify. Advisories do, even those rated minor.
+                    else -> if (p.text("event").endsWith(" advisory", ignoreCase = true)) "warn" else "info"
+                })
                 .put("ends", p.first("ends", "expires"))
                 .put("text", listOf(p.text("description"), p.text("instruction")).filter { it.isNotEmpty() }.joinToString("\n\n").take(4000))
                 .put("url", "https://www.weather.gov/")
@@ -124,7 +129,7 @@ class OfficialAlertClient(
                 .put("event", if (short.isNotEmpty()) "$short $type".trim() else p.text("alert_name_en").ifEmpty { "Alert" })
                 .put("headline", p.text("alert_name_en"))
                 .put("area", p.text("feature_name_en"))
-                .put("level", when (type) { "warning" -> "danger"; "watch" -> "warn"; else -> "info" })
+                .put("level", when (type) { "warning" -> "danger"; "watch", "advisory" -> "warn"; else -> "info" })
                 .put("ends", p.first("event_end_datetime", "expiration_datetime"))
                 .put("text", p.text("alert_text_en").take(4000))
                 .put("url", "https://weather.gc.ca/warnings/index_e.html")

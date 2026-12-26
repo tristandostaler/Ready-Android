@@ -70,7 +70,10 @@ class PlaceAlertsTest {
         assertEquals("danger", got[0].getString("level"))
         assertEquals("WS-Québec-p", got[0].getString("id"))
         val advisory = JSONObject("""{"features":[${canadian("BS", "Blowing snow (advisory)", "advisory", "Québec", quebec)}]}""")
-        assertEquals("Blowing snow advisory", OfficialAlertClient.parseEccc(advisory, 46.8, -71.2, now)[0].getString("event"))
+        val read = OfficialAlertClient.parseEccc(advisory, 46.8, -71.2, now)[0]
+        assertEquals("Blowing snow advisory" to "warn", read.getString("event") to read.getString("level"))
+        val statement = JSONObject("""{"features":[${canadian("SP", "special weather", "statement", "Québec", quebec)}]}""")
+        assertEquals("info", OfficialAlertClient.parseEccc(statement, 46.8, -71.2, now)[0].getString("level"))
         assertTrue(OfficialAlertClient.covers(JSONObject("""{"type":"MultiPolygon","coordinates":[${JSONObject(quebec).getJSONArray("coordinates")},${JSONObject(montreal).getJSONArray("coordinates")}]}"""), 45.5, -73.5))
     }
 
@@ -83,6 +86,8 @@ class PlaceAlertsTest {
             {"properties":{"id":"a4","event":"Flood Watch","severity":"Moderate","ends":null,"expires":"${iso(2.0)}"}}]}"""), now)
         assertEquals(listOf("a1" to "danger", "a4" to "warn"), got.map { it.getString("id") to it.getString("level") })
         assertEquals("Heavy snow.\n\nStay home.", got[0].getString("text"))
+        val minor = JSONObject("""{"features":[{"properties":{"event":"Frost Advisory","severity":"Minor","ends":"${iso(1.0)}"}},{"properties":{"event":"Special Weather Statement","severity":"Minor","ends":"${iso(1.0)}"}}]}""")
+        assertEquals("advisories notify, statements do not", listOf("warn", "info"), OfficialAlertClient.parseNws(minor, now).map { it.getString("level") })
     }
 
     @Test
