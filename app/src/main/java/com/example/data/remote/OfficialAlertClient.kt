@@ -109,7 +109,7 @@ class OfficialAlertClient(
                 .put("level", when (p.text("severity")) {
                     "Extreme", "Severe" -> "danger"
                     "Moderate" -> "warn"
-                    // "info" does not notify. Advisories do, even those rated minor.
+                    // "info" notifies quietly. Advisories do as watches do, even those rated minor.
                     else -> if (p.text("event").endsWith(" advisory", ignoreCase = true)) "warn" else "info"
                 })
                 .put("ends", p.first("ends", "expires"))

@@ -126,7 +126,8 @@ data class HubAlerts(
     fun notifiable(now: Long = System.currentTimeMillis(), weather: Boolean = true, sensors: Boolean = true): Map<String, String> {
         val c = current(now)
         return buildMap {
-            if (weather) c.official.filter { it.level != "info" }.forEach {
+            // Statements ("info") too: they often announce a storm days ahead. They notify more quietly, see isNote.
+            if (weather) c.official.forEach {
                 put("official:${it.key}", it.event + (if (it.area.isBlank()) "" else " · ${it.area}") + (if (it.here && !it.home) " · where you are" else "") + (it.endsAt?.let { e -> " (until ${timeText(e)})" } ?: ""))
             }
             if (sensors) c.sensors.filter { it.level != "info" }.forEach { put("${it.type}:${it.text.replace(Regex("[-−\\d.,:]+"), "#")}", it.text) }
@@ -134,6 +135,9 @@ data class HubAlerts(
     }
 
     companion object {
+        /** Whether a key of [notifiable] is a weather statement: worth telling, not worth an alarm. */
+        fun isNote(key: String): Boolean = key.startsWith("official:info:")
+
         private const val OLD_AFTER_MS = 30 * 60_000L
         private const val EXPIRE_AFTER_MS = 24 * 3_600_000L
         private val LEVELS = listOf("danger", "warn", "info")

@@ -1652,6 +1652,10 @@ fun ServerSettingsScreen(
                         onSave = onSaveReminderSettings,
                         onTest = {
                             if (needsPermission()) notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) else onTestRemindersNow()
+                        },
+                        onTestAlert = {
+                            if (needsPermission()) notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            else android.widget.Toast.makeText(context, ReadyReminderScheduler.sendTestAlert(context), android.widget.Toast.LENGTH_LONG).show()
                         }
                     )
                 }

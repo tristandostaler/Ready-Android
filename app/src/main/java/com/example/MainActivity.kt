@@ -32,6 +32,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         ReadyReminderScheduler.ensureChannel(applicationContext)
+        ReadyReminderScheduler.ensureAlertChannels(applicationContext)
         extractRoute(intent)
 
         val themePreferences = ThemePreferences(applicationContext)

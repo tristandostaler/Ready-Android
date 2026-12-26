@@ -100,13 +100,30 @@ class HubAlertsTest {
         val context = ApplicationProvider.getApplicationContext<android.app.Application>()
         shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         val first = alerts().notifiable(now)
-        assertEquals("notes do not notify", 2, first.size)
-        assertEquals(2, ReadyReminderScheduler.notifyHubAlerts(context, first))
+        assertEquals(3, ReadyReminderScheduler.notifyHubAlerts(context, first))
         // The freezer warms up further: same trouble, other figure.
         val warmer = HubAlerts.parse(HubAlerts.pack(JSONObject(official), JSONObject(dashboard.replace("-9.5", "-7")), null).toString(), now)
         assertEquals(0, ReadyReminderScheduler.notifyHubAlerts(context, warmer.notifiable(now)))
         assertEquals(0, ReadyReminderScheduler.notifyHubAlerts(context, emptyMap()))
-        assertEquals(2, ReadyReminderScheduler.notifyHubAlerts(context, first))
+        assertEquals(3, ReadyReminderScheduler.notifyHubAlerts(context, first))
+    }
+
+    @Test
+    fun `a weather statement notifies, more quietly than a warning`() {
+        val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        fun shown() = shadowOf(nm).allNotifications.single()
+        val statement = mapOf("official:info:Special weather statement:Lévis" to "Special weather statement · Lévis")
+        val warning = mapOf("official:danger:Wind warning:Lévis" to "Wind warning · Lévis")
+        ReadyReminderScheduler.notifyHubAlerts(context, emptyMap())
+        assertEquals(1, ReadyReminderScheduler.notifyHubAlerts(context, statement))
+        assertEquals(android.app.NotificationManager.IMPORTANCE_DEFAULT, nm.getNotificationChannel(shown().channelId).importance)
+        assertEquals(1, ReadyReminderScheduler.notifyHubAlerts(context, statement + warning))
+        assertEquals(android.app.NotificationManager.IMPORTANCE_HIGH, nm.getNotificationChannel(shown().channelId).importance)
+        ReadyReminderScheduler.notifyHubAlerts(context, emptyMap())
+        assertEquals("Test alert sent", ReadyReminderScheduler.sendTestAlert(context))
+        assertEquals(1, shadowOf(nm).allNotifications.size)
     }
 
     @Test

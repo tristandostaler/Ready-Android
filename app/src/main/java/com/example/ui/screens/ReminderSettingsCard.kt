@@ -53,7 +53,7 @@ private fun Heading(text: String) =
 
 /**
  * Settings → Reminders & notifications. [generatorRuns]: each generator's name and how often it is to be test-run.
- * [onEnable] and [onTest] see to Android's notification permission first.
+ * [onEnable], [onTest] and [onTestAlert] see to Android's notification permission first.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -64,7 +64,8 @@ fun ReminderSettingsCard(
     hasHub: Boolean,
     onEnable: (Boolean) -> Unit,
     onSave: (ReminderSettings) -> Unit,
-    onTest: () -> Unit
+    onTest: () -> Unit,
+    onTestAlert: () -> Unit = {}
 ) {
     ReadyCard(modifier = Modifier.fillMaxWidth().testTag("settings_reminders_card")) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -110,13 +111,14 @@ fun ReminderSettingsCard(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Heading("ALERTS")
                 Text(
-                    if (hasHub && settings.instantAlerts) "Notified as soon as your Hub knows, while the phone can reach it. Alerts for where you are: about every 15 minutes."
+                    if (hasHub && settings.instantAlerts) "Notified as soon as your Hub knows, while the phone can reach it. Weather statements and alerts for where you are: about every 15 minutes."
                     else "Checked about every 15 minutes, whatever is chosen above." + if (hasHub) "" else " Home sensors need a Ready Hub (Settings → Server).",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Toggle(
                     "Weather & emergency alerts",
-                    if (settings.positionAlerts) "For home and where you are. Choose on the Alerts page." else "For home. The Alerts page can add where you are.",
+                    "Warnings, watches, advisories and, more quietly, statements. " +
+                        if (settings.positionAlerts) "For home and where you are. Choose on the Alerts page." else "For home. The Alerts page can add where you are.",
                     settings.notifyHubAlerts, "weather"
                 ) { onSave(settings.copy(notifyHubAlerts = it)) }
                 if (hasHub) {
@@ -127,7 +129,12 @@ fun ReminderSettingsCard(
                             "Stays connected to your Hub (1.48 or later) to notify within seconds. Uses more battery, and Android shows a permanent notification, which you can hide.",
                             settings.instantAlerts, "instant"
                         ) { onSave(settings.copy(instantAlerts = it)) }
-                        if (settings.instantAlerts) BatteryNote()
+                    }
+                }
+                if (settings.notifyHubAlerts || (hasHub && settings.notifySensorAlerts)) {
+                    BatteryNote()
+                    OutlinedButton(onClick = onTestAlert, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().testTag("alerts_test_button")) {
+                        Text("Send a test alert")
                     }
                 }
             }
@@ -141,7 +148,7 @@ fun ReminderSettingsCard(
     }
 }
 
-/** Android can cut the connection of an app it is saving battery on. */
+/** Android can hold back the checks, and cut the connection, of an app it is saving battery on. */
 @Composable
 private fun BatteryNote() {
     val context = LocalContext.current
@@ -149,7 +156,7 @@ private fun BatteryNote() {
     if (power == null || power.isIgnoringBatteryOptimizations(context.packageName)) return
     Column {
         Text(
-            "To keep it working while the phone sleeps, set Ready to \"Unrestricted\" or \"Not optimized\" in Android's battery settings.",
+            "Android can delay alerts while the phone sleeps. To avoid that, set Ready to \"Unrestricted\" or \"Not optimized\" in Android's battery settings.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         TextButton(onClick = {

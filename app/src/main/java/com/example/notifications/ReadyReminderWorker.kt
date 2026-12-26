@@ -22,6 +22,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.ReminderSettings
 import com.example.data.local.ThemePreferences
+import com.example.data.model.HubAlerts
 import com.example.data.model.ReadyAlertItem
 import com.example.data.repository.FieldsteadRepository
 import com.example.data.repository.ReadyReadinessCalculator
@@ -71,7 +72,59 @@ object ReadyReminderScheduler {
 
     private const val HUB_WORK_NAME = "ready_hub_alerts"
     private const val HUB_CHANNEL_ID = "ready_hub_alerts"
+    private const val NOTE_CHANNEL_ID = "ready_weather_statements"
     private const val HUB_NOTIFICATION_ID = 4103
+    private const val TEST_ALERT_ID = 4105
+
+    /** Made when the app opens, so that Android's settings list them before the first alert. */
+    fun ensureAlertChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        nm.createNotificationChannel(
+            NotificationChannel(HUB_CHANNEL_ID, "Weather and home sensor alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Official weather and emergency alerts for home and where you are, and Home Assistant sensors from your Ready Hub."
+            }
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(NOTE_CHANNEL_ID, "Weather statements", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Special weather statements: what may be coming, before there is a watch or a warning."
+            }
+        )
+    }
+
+    /** Shows a made-up alert the way a real one is shown. Returns what to tell the user. */
+    fun sendTestAlert(context: Context): String {
+        ensureAlertChannels(context)
+        val nm = NotificationManagerCompat.from(context)
+        if (!hasNotificationPermission(context) || !nm.areNotificationsEnabled()) return "Android blocks Ready's notifications. Allow them in Android's settings."
+        if (nm.getNotificationChannelCompat(HUB_CHANNEL_ID)?.importance == NotificationManagerCompat.IMPORTANCE_NONE) {
+            return "\"Weather and home sensor alerts\" is turned off in Android's notification settings for Ready."
+        }
+        val shown = runCatching {
+            nm.notify(TEST_ALERT_ID, alertNotification(context, HUB_CHANNEL_ID, "Ready test alert", "This is only a test.", "This is only a test. Real alerts look like this."))
+        }.isSuccess
+        return if (shown) "Test alert sent" else "Android refused the test alert."
+    }
+
+    private fun alertNotification(context: Context, channel: String, title: String, line: String, text: String): android.app.Notification {
+        val note = channel == NOTE_CHANNEL_ID
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_START_ROUTE, ROUTE_ALERTS)
+        }
+        return NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(line)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(if (note) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_HIGH)
+            .setCategory(if (note) NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_ALARM)
+            .setContentIntent(
+                PendingIntent.getActivity(context, HUB_NOTIFICATION_ID, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            )
+            .setAutoCancel(true)
+            .build()
+    }
 
     /** Looks for new official alerts and those of the Hub's sensors every 15 minutes, the shortest Android allows. */
     fun scheduleHubAlerts(context: Context, settings: ReminderSettings) {
@@ -97,32 +150,17 @@ object ReadyReminderScheduler {
         seen.edit().putStringSet("keys", current.keys.toSet()).apply()
         if (current.isEmpty()) runCatching { NotificationManagerCompat.from(context).cancel(HUB_NOTIFICATION_ID) }
         if (fresh.isEmpty()) return 0
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.createNotificationChannel(
-                NotificationChannel(HUB_CHANNEL_ID, "Weather and home sensor alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "Official weather and emergency alerts for home and where you are, and Home Assistant sensors from your Ready Hub."
-                }
-            )
-        }
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_START_ROUTE, ROUTE_ALERTS)
-        }
-        // One notification for all: what is new first, then what is still going on.
-        val lines = fresh.values.toList()
+        ensureAlertChannels(context)
+        // One notification for all: what is new first (the serious ones before statements), then what is still going on.
+        val lines = fresh.entries.sortedBy { HubAlerts.isNote(it.key) }.map { it.value }
         val text = lines + (current - fresh.keys).values.map { "Still: $it" }
-        val notification = NotificationCompat.Builder(context, HUB_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(if (lines.size == 1) "Ready alert" else "Ready: ${lines.size} new alerts")
-            .setContentText(lines.first())
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text.joinToString("\n")))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setContentIntent(
-                PendingIntent.getActivity(context, HUB_NOTIFICATION_ID, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            )
-            .setAutoCancel(true)
-            .build()
+        val quiet = fresh.keys.all { HubAlerts.isNote(it) }
+        val title = when {
+            lines.size > 1 -> "Ready: ${lines.size} new alerts"
+            quiet -> "Weather statement"
+            else -> "Ready alert"
+        }
+        val notification = alertNotification(context, if (quiet) NOTE_CHANNEL_ID else HUB_CHANNEL_ID, title, lines.first(), text.joinToString("\n"))
         runCatching { NotificationManagerCompat.from(context).notify(HUB_NOTIFICATION_ID, notification) }
         return fresh.size
     }
