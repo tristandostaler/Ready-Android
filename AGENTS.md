@@ -17,7 +17,7 @@ The project started in Google AI Studio, which is why the package is `com.exampl
 
 ## Shipping a change
 
-1. Bump **both** `versionCode` (+1) and `versionName` (`"<versionCode>.0"`) in `app/build.gradle.kts` for every change
+1. Bump **both** `versionCode` (+1) and `versionName` (`"1.<versionCode>"`, e.g. 35 and `"1.35"`) in `app/build.gradle.kts` for every change
    that reaches users. Documentation-only and test-only changes need no bump. Several changes in one session can share one.
 2. Run the tests (below), commit, then push to `main` (see above).
 3. `.github/workflows/release-apk.yml` then builds the APK and publishes it on a new GitHub release `v<versionName>`; do

@@ -117,6 +117,7 @@ jobs:
             gh release upload "$TAG" "$APK" --clobber
             gh release edit "$TAG" --notes-file "$notes"
           else
-            gh release create "$TAG" "$APK" --target "$SHA" --title "Ready $TAG" --notes-file "$notes"
+            # --latest: GitHub would otherwise rank the old v34.0 above v1.35.
+            gh release create "$TAG" "$APK" --latest --target "$SHA" --title "Ready $TAG" --notes-file "$notes"
           fi
           echo "Published $(basename "$APK") on $TAG" >> "$GITHUB_STEP_SUMMARY"
