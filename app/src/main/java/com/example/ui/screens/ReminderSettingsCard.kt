@@ -53,7 +53,7 @@ private fun Heading(text: String) =
 
 /**
  * Settings → Reminders & notifications. [generatorRuns]: each generator's name and how often it is to be test-run.
- * [onEnable], [onTest] and [onTestAlert] see to Android's notification permission first.
+ * [onEnable] and [onTest] see to Android's notification permission first.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -64,8 +64,7 @@ fun ReminderSettingsCard(
     hasHub: Boolean,
     onEnable: (Boolean) -> Unit,
     onSave: (ReminderSettings) -> Unit,
-    onTest: () -> Unit,
-    onTestAlert: () -> Unit = {}
+    onTest: () -> Unit
 ) {
     ReadyCard(modifier = Modifier.fillMaxWidth().testTag("settings_reminders_card")) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -133,16 +132,13 @@ fun ReminderSettingsCard(
                 }
                 if (settings.notifyHubAlerts || (hasHub && settings.notifySensorAlerts)) {
                     BatteryNote()
-                    OutlinedButton(onClick = onTestAlert, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().testTag("alerts_test_button")) {
-                        Text("Send a test alert")
-                    }
                 }
             }
 
             OutlinedButton(onClick = onTest, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().testTag("reminders_test_now_button")) {
                 Icon(Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Check & send a test reminder now")
+                Text("Check reminders & alerts now")
             }
         }
     }

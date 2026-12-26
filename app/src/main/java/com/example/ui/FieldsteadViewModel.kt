@@ -2135,7 +2135,9 @@ class FieldsteadViewModel(
                 context = context.applicationContext,
                 forceSummaryWhenClear = true
             )
-            _syncToast.value = result
+            _syncToast.value = "Checking for alerts…"
+            val alerts = ReadyReminderScheduler.checkAlertsNow(context.applicationContext, themePreferences.getReminderSettingsSnapshot())
+            _syncToast.value = "$result\n$alerts"
         }
     }
 

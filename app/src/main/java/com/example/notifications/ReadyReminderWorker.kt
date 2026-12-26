@@ -92,18 +92,45 @@ object ReadyReminderScheduler {
         )
     }
 
-    /** Shows a made-up alert the way a real one is shown. Returns what to tell the user. */
-    fun sendTestAlert(context: Context): String {
+    /** Asks the Hub and the weather services, as the settings say. Null when nobody answered. */
+    suspend fun askForAlerts(repository: FieldsteadRepository, settings: ReminderSettings): HubAlerts? {
+        val hub = repository.refreshHubAlerts().isSuccess
+        // After the Hub, because the phone asks about home itself only when the Hub has not told lately.
+        val places = settings.notifyHubAlerts && repository.refreshPlaceAlerts()
+        return if (hub || places) repository.hubAlerts.first() else null
+    }
+
+    /**
+     * The test button's look at the alerts: notifies of all that is going on, also when it was told before, and else shows
+     * a made-up one. Returns what to tell the user, above all why there is no real alert.
+     */
+    suspend fun checkAlertsNow(context: Context, settings: ReminderSettings, repository: FieldsteadRepository = FieldsteadRepository.get(context.applicationContext)): String {
+        if (!settings.notifyHubAlerts && !settings.notifySensorAlerts) return "Alerts: turned off above."
         ensureAlertChannels(context)
         val nm = NotificationManagerCompat.from(context)
-        if (!hasNotificationPermission(context) || !nm.areNotificationsEnabled()) return "Android blocks Ready's notifications. Allow them in Android's settings."
-        if (nm.getNotificationChannelCompat(HUB_CHANNEL_ID)?.importance == NotificationManagerCompat.IMPORTANCE_NONE) {
-            return "\"Weather and home sensor alerts\" is turned off in Android's notification settings for Ready."
+        if (!hasNotificationPermission(context) || !nm.areNotificationsEnabled()) return "Alerts: Android blocks Ready's notifications. Allow them in Android's settings."
+        val asked = askForAlerts(repository, settings)
+        val alerts = asked ?: repository.hubAlerts.first()
+        val current = alerts.notifiable(weather = settings.notifyHubAlerts, sensors = settings.notifySensorAlerts)
+        val quiet = current.isNotEmpty() && current.keys.all { HubAlerts.isNote(it) }
+        if (nm.getNotificationChannelCompat(if (quiet) NOTE_CHANNEL_ID else HUB_CHANNEL_ID)?.importance == NotificationManagerCompat.IMPORTANCE_NONE) {
+            return "Alerts: \"${if (quiet) "Weather statements" else "Weather and home sensor alerts"}\" is off in Android's notification settings for Ready."
         }
-        val shown = runCatching {
+        if (current.isNotEmpty()) {
+            notifyHubAlerts(context, current, again = true)
+            return "Alerts: ${current.size} sent" + if (asked == null) ", from the last check: nobody answered now." else "."
+        }
+        runCatching {
             nm.notify(TEST_ALERT_ID, alertNotification(context, HUB_CHANNEL_ID, "Ready test alert", "This is only a test.", "This is only a test. Real alerts look like this."))
-        }.isSuccess
-        return if (shown) "Test alert sent" else "Android refused the test alert."
+        }
+        val plan = com.example.data.model.ReadyPlanSettings.fromJson(repository.observePlanSettings().first())
+        val home = plan.officialAlerts != "off"
+        val why = when {
+            !settings.notifyHubAlerts -> "No home sensor alerts."
+            home && (plan.homeLat == null || plan.homeLon == null) && alerts.here == null -> "Your home is not set on the map, so there is no place to check."
+            else -> alerts.quietText(home)
+        }
+        return "Alerts: sent a made-up one. $why"
     }
 
     private fun alertNotification(context: Context, channel: String, title: String, line: String, text: String): android.app.Notification {
@@ -139,13 +166,16 @@ object ReadyReminderScheduler {
         wm.enqueueUniquePeriodicWork(HUB_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
     }
 
-    /** Notifies about the alerts in [current] (key to text) that were not there last time. Returns how many were new. */
+    /**
+     * Notifies about the alerts in [current] (key to text) that were not there last time. Returns how many were
+     * told. [again]: also those told before.
+     */
     @Synchronized
-    fun notifyHubAlerts(context: Context, current: Map<String, String>): Int {
+    fun notifyHubAlerts(context: Context, current: Map<String, String>, again: Boolean = false): Int {
         // Not marked as seen until it can be shown.
         if (!hasNotificationPermission(context)) return 0
         val seen = context.getSharedPreferences("ready_hub_alerts_seen", Context.MODE_PRIVATE)
-        val fresh = current - seen.getStringSet("keys", emptySet()).orEmpty()
+        val fresh = if (again) current else current - seen.getStringSet("keys", emptySet()).orEmpty()
         // Only what is still going on is remembered, so the same trouble next week is news again.
         seen.edit().putStringSet("keys", current.keys.toSet()).apply()
         if (current.isEmpty()) runCatching { NotificationManagerCompat.from(context).cancel(HUB_NOTIFICATION_ID) }
@@ -156,7 +186,7 @@ object ReadyReminderScheduler {
         val text = lines + (current - fresh.keys).values.map { "Still: $it" }
         val quiet = fresh.keys.all { HubAlerts.isNote(it) }
         val title = when {
-            lines.size > 1 -> "Ready: ${lines.size} new alerts"
+            lines.size > 1 -> "Ready: ${lines.size} ${if (again) "" else "new "}alerts"
             quiet -> "Weather statement"
             else -> "Ready alert"
         }
@@ -313,13 +343,9 @@ class HubAlertWorker(
         if (!settings.enabled || !(settings.notifyHubAlerts || settings.notifySensorAlerts)) return Result.success()
         // Android may have ended it, and may not allow a start from here.
         HubAlertService.sync(applicationContext, settings)
-        val repository = FieldsteadRepository.get(applicationContext)
-        val hub = repository.refreshHubAlerts().isSuccess
-        // After the Hub, because the phone asks about home itself only when the Hub has not told lately.
-        val places = settings.notifyHubAlerts && repository.refreshPlaceAlerts()
         // Nobody within reach: nothing new to tell, and the next run asks again.
-        if (hub || places) {
-            ReadyReminderScheduler.notifyHubAlerts(applicationContext, repository.hubAlerts.first().notifiable(weather = settings.notifyHubAlerts, sensors = settings.notifySensorAlerts))
+        ReadyReminderScheduler.askForAlerts(FieldsteadRepository.get(applicationContext), settings)?.let {
+            ReadyReminderScheduler.notifyHubAlerts(applicationContext, it.notifiable(weather = settings.notifyHubAlerts, sensors = settings.notifySensorAlerts))
         }
         return Result.success()
     }

@@ -122,8 +122,6 @@ class HubAlertsTest {
         assertEquals(1, ReadyReminderScheduler.notifyHubAlerts(context, statement + warning))
         assertEquals(android.app.NotificationManager.IMPORTANCE_HIGH, nm.getNotificationChannel(shown().channelId).importance)
         ReadyReminderScheduler.notifyHubAlerts(context, emptyMap())
-        assertEquals("Test alert sent", ReadyReminderScheduler.sendTestAlert(context))
-        assertEquals(1, shadowOf(nm).allNotifications.size)
     }
 
     @Test

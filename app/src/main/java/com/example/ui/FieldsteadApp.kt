@@ -309,7 +309,7 @@ fun FieldsteadApp(
     LaunchedEffect(syncToast) {
         val msg = syncToast
         if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
+            snackbarHostState.showSnackbar(msg, duration = if (msg.length > 60) androidx.compose.material3.SnackbarDuration.Long else androidx.compose.material3.SnackbarDuration.Short)
             viewModel.clearSyncToast()
         }
     }

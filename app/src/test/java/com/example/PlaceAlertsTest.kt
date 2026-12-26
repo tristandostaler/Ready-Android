@@ -164,6 +164,22 @@ class PlaceAlertsTest {
             assertNull(repo.hubAlerts.first().here)
             assertEquals(1, asked.size)
 
+            // The test button tells of what is going on, also a second time.
+            val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+            shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            val on = com.example.data.local.ReminderSettings(enabled = true)
+            repeat(2) {
+                nm.cancelAll()
+                assertEquals("Alerts: 1 sent.", com.example.notifications.ReadyReminderScheduler.checkAlertsNow(app, on, repo))
+                assertEquals("Ready alert", shadowOf(nm).allNotifications.single().extras.getString("android.title"))
+            }
+            repo.savePlanSettings(JSONObject().put("official_alerts", "off"))
+            nm.cancelAll()
+            assertTrue(com.example.notifications.ReadyReminderScheduler.checkAlertsNow(app, on, repo).contains("alerts are off"))
+            assertEquals("Ready test alert", shadowOf(nm).allNotifications.single().extras.getString("android.title"))
+            repo.savePlanSettings(JSONObject().put("official_alerts", "ca"))
+
             repo.setPositionAlerts(true)
             assertEquals(listOf("Snowfall warning" to "Home", "Wind warning" to "Where you are"), repo.hubAlerts.first().official.map { it.event to it.placeText })
             assertTrue("only rounded coordinates leave the phone: $asked", asked.none { it.contains("512") || it.contains("812") || it.contains("567") })
