@@ -22,7 +22,7 @@ data class LibraryItem(
     val docs: Int? = null,
     val favorite: Boolean = false,
     val sourceUrl: String = "",
-    /** Full text of an archive: ready, queued, working or off. Empty for other kinds. */
+    /** The text of an archive or PDF, for the search: ready, queued, working (or again) or off; scan, locked or failed for a PDF without any. Empty for other kinds. */
     val fulltext: String = "",
     val progress: Float? = null,
     val onHub: Boolean = false,

@@ -125,6 +125,54 @@ class PhoneLibraryTest {
         assertTrue(again.search("priming").isEmpty())
     }
 
+    private fun pdf(name: String) = File(javaClass.getResource("/pdf/$name")!!.toURI())
+    private fun PhoneLibrary.read(id: Long) = item(id)!!.fulltext !in PhoneLibrary.UNREAD
+
+    @Test
+    fun searchesInsidePdfsWithoutAHub() = runBlocking {
+        val lib = library()
+        val manual = lib.import(uri(pdf("manual.pdf")), false)
+        val scan = lib.import(uri(pdf("scan.pdf")), false)
+        val locked = lib.import(uri(pdf("password.pdf")), false)
+        until("text") { listOf(manual, scan, locked).all { lib.read(it.id) } }
+        assertEquals(listOf("ready", "scan", "locked"), listOf(manual, scan, locked).map { lib.item(it.id)!!.fulltext })
+        assertEquals(3, lib.item(manual.id)!!.pages)
+        val hit = lib.search("engine oil").single()
+        assertEquals(Triple(manual.key, "Page 3", 3), Triple(hit.key, hit.title, hit.page))
+        assertTrue(hit.snippet, "**engine** **oil**" in hit.snippet)
+        assertTrue(lib.readForAssistant(manual.id, "", 3, 1).getString("text").contains("SAE 10W-30"))
+
+        // A library of a version that could not read PDFs: their text is made searchable the first time the app runs.
+        lib.index.remove(manual.id)
+        val list = File(dir, "index.json")
+        list.writeText(JSONArray(list.readText()).also { a -> for (i in 0 until a.length()) a.getJSONObject(i).put("fulltext", "") }.toString())
+        val later = library()
+        later.start()
+        until("older PDFs") { later.items.value.all { later.read(it.id) } }
+        assertEquals(manual.key, later.search("SAE").single().key)
+
+        // A PDF that stopped the app twice while it was read is left alone, and does not hold up the others.
+        list.writeText(JSONArray(list.readText()).also { a -> for (i in 0 until a.length()) a.getJSONObject(i).put("fulltext", if (i == 0) "again" else "working") }.toString())
+        val third = library()
+        third.start()
+        until("after stopping") { third.items.value.all { third.read(it.id) } }
+        assertEquals(listOf("failed", "scan", "locked"), third.items.value.map { it.fulltext })
+    }
+
+    @Test
+    fun takesTheHubsTextOfAPdfItCannotRead() = runBlocking {
+        val data = pdf("password.pdf").readBytes()
+        serve("/api/library") { it.send(JSONObject().put("items", JSONArray().put(JSONObject().put("id", 7).put("title", "Pump").put("kind", "pdf").put("size", data.size).put("status", "ready"))).toString().toByteArray(), "application/json") }
+        serve("/api/library/7/file") { it.send(data) }
+        serve("/api/library/7/text") { it.send("""{"total":2,"pages":[{"page":2,"text":"Replace the impeller"}]}""".toByteArray(), "application/json") }
+        val lib = library(base)
+        lib.refreshHub()
+        val copy = lib.saveFromHub(lib.hubItems.value.single())
+        until("copy") { lib.item(copy.id)!!.isReady && lib.read(copy.id) }
+        assertEquals("ready", lib.item(copy.id)!!.fulltext)
+        assertEquals(2, lib.search("impeller").single().page)
+    }
+
     @Test
     fun refusesWhatItCannotRead() = runBlocking {
         val lib = library()

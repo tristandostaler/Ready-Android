@@ -58,6 +58,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.example.data.local.DocumentText
 import java.io.File
 
 /**
@@ -128,9 +129,7 @@ fun HubFileViewerDialog(
                         bitmap = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
                             ?: run { error = "This image can't be shown on this device."; null }
                     }
-                    else -> text = file.readText().let { raw ->
-                        if (ext == "html") raw.replace(Regex("<[^>]+>"), " ").replace(Regex("[ \\t]+"), " ") else raw
-                    }.take(200_000)
+                    else -> text = (DocumentText.of(file.readBytes(), ext, asIs = true) ?: file.readText()).take(200_000)
                 }
             }.onFailure { error = "Could not open the file: ${it.message}" }
         }

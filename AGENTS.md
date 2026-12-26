@@ -90,6 +90,8 @@ Everything is under `app/src/main/java/com/example/`.
 | `data/repository/PhoneLibrary.kt` | The library: files in `noBackupFilesDir/library` with their list in `index.json` (not Room), resumable downloads, archives read where they are, the Hub's shelf (`/api/library`), search, sending to the Hub. `notifications/LibraryWorker.kt` runs its queue in the background |
 | `data/repository/LibrarySources.kt`, `ui/screens/LibraryReader.kt`, `ui/screens/LibraryScreen.kt` | What the reader shows page by page (archive, book, file, or read from the Hub), the reader (a WebView that gets everything from `libraryResponse`), and the Library page |
 | `data/local/ZimFile.kt`, `EpubBook.kt`, `LibraryCatalog.kt` | Readers of Kiwix archives, EPUBs and the Kiwix catalogue. Ported from the Hub's `server/zim.mjs`, `server/epub.mjs` and `shared/library-catalog.mjs`: change both. The test archives come from the Hub's `test/lib/archives.mjs` |
+| `data/local/PdfText.kt`, `DocumentText.kt` | Text of PDFs (PdfBox, page by page) and of saved emails, web pages and text files, for the search. They follow the Hub's `server/manual-worker.mjs` and `server/textfiles.mjs` |
+| `data/repository/ManualTexts.kt` | Search index of the manuals, receipts and warranties saved in `hub_files`, made from the files whenever one is new or changed; `searchManuals` in the repository adds what only the Hub has |
 | `data/local/LibraryIndex.kt` | Full-text search of the library: FTS4 (Android has no FTS5 on every version), `texts.db` for books, a contentless `<id>.idx` for each archive |
 | `ui/screens/RecoveryScreen.kt` | Recovery & claims (from the crisis log), its entry form, and the stay-or-go plan |
 | `data/local/PictureRouter.kt` | Offline route planner: finds roads by colour in a picture of the map and searches a route over them; the saved format of a route's `shape`; GPX. Ported from the Hub's `shared/pictureroute.mjs`: change both, and keep both test files the same |
@@ -147,6 +149,8 @@ Everything is under `app/src/main/java/com/example/`.
   them: `node --experimental-strip-types scripts/gen-hub-content.mjs ../shtf-planner`.
 - **Library pages are untrusted.** The reader has JavaScript, file and content access off, and `libraryResponse` answers every request, with
   `LibraryPages.POLICY`, or refuses it: a page must never reach the internet or the app's files. Keep it so.
+- **PdfBox is included without BouncyCastle** (megabytes, only for PDFs encrypted for a certificate). Files come from anywhere: read them only through
+  `PdfText`, which turns every failure into a status. A file that stopped the app twice while it was read is not tried again.
 - **zstd-jni stays at 1.5.7-6** until `compileSdk` is 37 or later: newer ones ask for it.
 - **Maps** (`OfflineMapScreen.kt`) draw their own tiles; there is no map library. Sources are `osm`, `hub<id>`, `local<id>`
   (MBTiles file on the phone) and `pdf<id>` (GeoPDF). Every tile viewed is saved for offline use. A tile that is not on the

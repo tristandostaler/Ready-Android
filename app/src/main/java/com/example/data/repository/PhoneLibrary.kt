@@ -12,6 +12,7 @@ import com.example.data.local.LibraryException
 import com.example.data.local.LibraryIndex
 import com.example.data.local.LibraryPages
 import com.example.data.local.LibrarySuggestion
+import com.example.data.local.PdfText
 import com.example.data.local.ZimFile
 import com.example.data.model.LibraryHit
 import com.example.data.model.LibraryItem
@@ -76,7 +77,7 @@ class PhoneLibrary(
     val opened = File(app.cacheDir, "library_open")
     val index = LibraryIndex(dir)
 
-    private val _items = MutableStateFlow(readList(list, false).filter { it.status != "copying" })
+    private val _items = MutableStateFlow(readList(list, false).filter { it.status != "copying" }.map { if (it.kind == "pdf" && it.isReady && it.fulltext.isEmpty()) it.copy(fulltext = "queued") else it }) // PDFs of versions that could not read their text
     /** What is on this phone, downloads included. */
     val items: StateFlow<List<LibraryItem>> = _items.asStateFlow()
     private val _hubItems = MutableStateFlow(readList(hubList, true))
@@ -271,10 +272,10 @@ class PhoneLibrary(
     private fun filled(item: LibraryItem, kind: String, about: About) = item.copy(
         kind = kind, status = READY, title = item.title.ifEmpty { about.title.ifEmpty { titleOf(item.name) } }.take(300), author = item.author.ifEmpty { about.author },
         language = item.language.ifEmpty { about.language }, description = item.description.ifEmpty { about.description.take(4000) }, pages = about.pages, docs = about.docs,
-        fulltext = if (kind != "zim" || about.docs != null) "" else if ((about.pages ?: 0) <= AUTO_INDEX_PAGES && (item.size ?: 0) <= AUTO_INDEX_BYTES) "queued" else "off"
+        fulltext = if (kind == "pdf") "queued" else if (kind != "zim" || about.docs != null) "" else if ((about.pages ?: 0) <= AUTO_INDEX_PAGES && (item.size ?: 0) <= AUTO_INDEX_BYTES) "queued" else "off"
     )
 
-    /** Text of books and text files, for the search. The phone can't read the text of a PDF; for a Hub's PDF the Hub gives it. */
+    /** Text of books and text files, for the search. PDFs take longer and go through the queue: [indexPdf]. */
     private fun indexText(item: LibraryItem) {
         when (item.kind) {
             "epub" -> epub(item).let { b ->
@@ -333,12 +334,12 @@ class PhoneLibrary(
     fun start() {
         val now = _items.value
         val download = now.any { it.downloading }
-        if (!download && now.none { it.fulltext == "queued" || it.fulltext == "working" }) return
+        if (!download && now.none { it.fulltext in UNREAD }) return
         runCatching { schedule(download) }
         scope.launch { runCatching { work() } }
     }
 
-    /** Works through the downloads, then the archives to index. False when a download has to wait for a connection. */
+    /** Works through the downloads, then the PDFs and archives to index. False when a download has to wait for a connection. */
     suspend fun work(): Boolean = working.withLock {
         withContext(Dispatchers.IO) {
             var waiting = false
@@ -350,10 +351,33 @@ class PhoneLibrary(
                 if (!fetch(next.id)) waiting = true
             }
             while (true) {
-                val next = _items.value.firstOrNull { (it.fulltext == "queued" || it.fulltext == "working") && it.isReady } ?: break
-                indexArchive(next)
+                val waitingText = _items.value.filter { it.fulltext in UNREAD && it.isReady }
+                val next = waitingText.firstOrNull { it.kind == "pdf" } ?: waitingText.firstOrNull() ?: break
+                if (next.kind == "pdf") indexPdf(next) else indexArchive(next)
             }
             !waiting
+        }
+    }
+
+    /** Reads the text of a PDF for the search. What the phone can't read, the Hub may have read for its own copy. */
+    private suspend fun indexPdf(item: LibraryItem) {
+        val caller = currentCoroutineContext()
+        class Stopped : RuntimeException()
+        // Still "working" from an earlier run: the app was closed or stopped by this file. It gets one more try.
+        if (item.fulltext == "again") { set(item.id) { it.copy(fulltext = "failed") }; return }
+        set(item.id) { it.copy(fulltext = if (item.fulltext == "working") "again" else "working") }
+        try {
+            val r = PdfText.read(app, fileOf(item)) { caller.ensureActive(); if (item(item.id) == null) throw Stopped() }
+            if (r.status == PdfText.Status.READY) index.putText(item.id, r.pages.map { "" to it })
+            else if (item.hubId != null) runCatching { fetchText(item) }.onFailure { if (it is CancellationException) throw it }
+            val readable = r.status == PdfText.Status.READY || index.has(item.id)
+            set(item.id) { it.copy(fulltext = if (readable) "ready" else when (r.status) { PdfText.Status.LOCKED -> "locked"; PdfText.Status.NO_TEXT -> "scan"; else -> "failed" }, pages = r.pages.size.takeIf { n -> n > 0 } ?: it.pages) }
+            if (item(item.id) == null) index.remove(item.id)
+        } catch (e: CancellationException) {
+            set(item.id) { it.copy(fulltext = "queued") }
+            throw e
+        } catch (e: Stopped) { index.remove(item.id) } catch (e: Exception) {
+            set(item.id) { it.copy(fulltext = "failed") }
         }
     }
 
@@ -390,7 +414,6 @@ class PhoneLibrary(
                     partOf(id).delete() // the file itself is wrong: going on would not help
                     throw Final(e.message ?: "The file could not be opened")
                 }
-                if (item.hubId != null && item(id)?.kind == "pdf") runCatching { fetchText(item(id)!!) }.onFailure { if (it is CancellationException) throw it }
                 return true
             } catch (e: CancellationException) {
                 throw e
@@ -473,7 +496,7 @@ class PhoneLibrary(
         set(item.id) { it.copy(size = got, received = got) }
     }
 
-    /** The text of a PDF as the Hub read it, so that the copy on this phone can be searched too. */
+    /** The text of a PDF as the Hub read it, for one the phone could not read. */
     private suspend fun fetchText(item: LibraryItem) {
         val pages = ArrayList<Pair<String, String>>()
         while (true) {
@@ -709,7 +732,7 @@ class PhoneLibrary(
         val have = _items.value
         val add = new.filter { n -> have.none { it.id == n.id || (n.sourceUrl.isNotEmpty() && it.sourceUrl == n.sourceUrl) } }.mapNotNull { n ->
             when {
-                onlyHere(n) -> n.copy(fulltext = if (n.kind == "zim" && n.docs == null) "queued" else "").takeIf { FILE.matches(n.file) && File(dir, n.file).isFile }
+                onlyHere(n) -> n.copy(fulltext = if (n.kind == "pdf" || n.kind == "zim" && n.docs == null) "queued" else "").takeIf { FILE.matches(n.file) && File(dir, n.file).isFile }
                 n.sourceUrl.isNotEmpty() || n.hubId != null -> n.copy(status = PAUSED, received = 0, file = "", kind = "", fulltext = "", etag = "")
                 else -> null
             }
@@ -724,6 +747,8 @@ class PhoneLibrary(
         private const val SPARE = 200L * 1024 * 1024
         private const val CHUNK = 8 * 1024 * 1024
         private const val PAGE_CHARS = 4000
+        /** States of [LibraryItem.fulltext] with work left; "again" is a PDF on its second and last try. */
+        internal val UNREAD = setOf("queued", "working", "again")
         /** Larger archives are indexed only when asked: it takes minutes and battery. */
         const val AUTO_INDEX_PAGES = 30_000
         private const val AUTO_INDEX_BYTES = 500L * 1024 * 1024

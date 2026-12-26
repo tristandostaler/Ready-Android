@@ -83,6 +83,12 @@ import org.json.JSONObject
 import java.io.File
 
 private val KIND_ICONS = mapOf("zim" to "🌐", "pdf" to "📄", "epub" to "📖", "text" to "📝", "html" to "📃", "image" to "🖼️", "media" to "🎬")
+/** Why the pages of a PDF can't be searched. */
+internal val NOT_SEARCHABLE = mapOf(
+    "scan" to "A scan: you can read it, but not search inside",
+    "locked" to "Protected by a password: its text can't be searched",
+    "failed" to "Its text could not be read, so it can't be searched"
+)
 private val KIND_NAMES = mapOf("zim" to "Kiwix archive", "pdf" to "PDF", "epub" to "Book", "text" to "Text", "html" to "Web page", "image" to "Picture", "media" to "Audio or video")
 
 /** A download that waits for a yes, because it is large and the phone is on mobile data. */
@@ -413,8 +419,10 @@ private fun ItemCard(library: PhoneLibrary, i: LibraryItem, hubReady: Boolean, a
                     fun change(what: String) { if (i.onHub) act { library.hubAction(i.id, what); null } else if (what == "pause") library.pause(i.id) else library.resume(i.id) }
                     if (i.downloading) TextButton(onClick = { change("pause") }) { Text("Pause") } else TextButton(onClick = { change("resume") }) { Text(if (i.status == LibraryItem.ERROR) "Try again" else "Resume") }
                 }
-            } else if (i.fulltext == "working" || i.fulltext == "queued" || i.fulltext == "indexing") {
+            } else if (i.fulltext in PhoneLibrary.UNREAD || i.fulltext == "indexing") {
                 Text("Making its text searchable" + (i.progress?.let { " · ${(it * 100).toInt()}%" } ?: "…"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else if (!i.onHub && i.fulltext in NOT_SEARCHABLE) {
+                Text(NOT_SEARCHABLE.getValue(i.fulltext), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else if (i.error.isNotEmpty()) Text(i.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
     }

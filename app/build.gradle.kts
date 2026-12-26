@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.fieldstead.kpxmvr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 33
-    versionName = "33.0"
+    versionCode = 34
+    versionName = "34.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -129,6 +129,9 @@ dependencies {
   implementation(libs.okhttp)
   // Decompresses Kiwix archives. Later versions ask for compileSdk 37. The aar has the native code for phones, the plain jar the one for unit tests.
   implementation(libs.zstd.jni) { artifact { type = "aar" } }
+  // Reads the text of PDFs, for the search (Android itself can only draw them).
+  // BouncyCastle is only for PDFs encrypted for a certificate, and would add megabytes to the app.
+  implementation(libs.pdfbox.android) { exclude(group = "org.bouncycastle") }
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

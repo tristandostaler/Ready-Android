@@ -88,6 +88,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.drop
@@ -2992,6 +2993,9 @@ class FieldsteadRepository(
         }
     }
 
+    /** What the manuals, receipts and warranties saved on this phone say, for the search. */
+    val manualTexts: ManualTexts by lazy { ManualTexts(appContext, repoScope, hubFilesDir()) }
+
     /** Where a Hub file is kept for offline use (one copy per Hub file id). */
     fun hubFileCache(kind: String, fileId: Long, ext: String): java.io.File =
         java.io.File(hubFilesDir(), "${kind}_${fileId}.${ext.trimStart('.').ifBlank { "bin" }}")
@@ -3101,7 +3105,7 @@ class FieldsteadRepository(
                     .mapNotNull { d -> d.fileId?.let { id -> Triple("doc_$id", d.name to id, suspend { openEquipmentDocFile(d) }) } }
             val missing = todo.filter { it.first !in have }.distinctBy { it.first }
             var failed = 0
-            missing.forEachIndexed { i, (_, file, save) ->
+            try { missing.forEachIndexed { i, (_, file, save) ->
                 currentCoroutineContext().ensureActive()
                 onProgress(HubFilesProgress(i, missing.size, file.first))
                 if ((sizes[file.second] ?: 0L) + SPACE_TO_LEAVE > hubFilesDir().usableSpace) {
@@ -3113,7 +3117,7 @@ class FieldsteadRepository(
                     if (!hubSaidNo) throw e
                     failed++
                 }
-            }
+            } } finally { manualTexts.start() }
             Result.success(HubFilesResult(missing.size - failed, failed))
         } catch (e: CancellationException) {
             throw e
@@ -3131,7 +3135,7 @@ class FieldsteadRepository(
                 val cfg = requireHub()
                 val dest = hubFileCache("manual", fileId, "pdf")
                 withHubSession(cfg) { apiClient.downloadFile(it, saveCookie, "/api/manuals/${manual.id}/file", dest) }
-                dest
+                dest.also { manualTexts.start() }
             }
         }
     }
@@ -3144,26 +3148,60 @@ class FieldsteadRepository(
             storeHubRow(ReadyCollections.MANUALS, row)
             row?.optLong("file_id", -1L)?.takeIf { it > 0 }?.let { fid ->
                 hubFileCache("manual", fid, "pdf").writeBytes(bytes)
+                manualTexts.start()
             }
             if (res.optBoolean("duplicate", false)) "This PDF is already in your manuals" else "Manual uploaded — the Hub is reading it"
         }
     }
 
-    data class ManualHit(val manualId: Long, val manualName: String, val page: Int, val snippet: String)
+    /** A page of a manual ([manualId]), or of a receipt or warranty ([docId]). [page] is 0 when what was found is in the record, not in its file. */
+    data class ManualHit(val manualId: Long, val manualName: String, val page: Int, val snippet: String, val docId: Long? = null)
 
-    suspend fun searchManuals(query: String, manualId: Long? = null): Result<List<ManualHit>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val cfg = requireHub()
-            val q = java.net.URLEncoder.encode(query, "UTF-8")
-            val path = "/api/manuals/search?q=$q&limit=40" + (manualId?.let { "&manual_id=$it" } ?: "")
-            val arr = org.json.JSONArray(withHubSession(cfg) { apiClient.getText(it, saveCookie, path) })
-            (0 until arr.length()).mapNotNull { i ->
-                arr.optJSONObject(i)?.let {
-                    ManualHit(it.optLong("manual_id"), it.optString("manual"), it.optInt("page", 1), it.optString("snippet"))
-                }
-            }
+    /** [problem]: why the Hub's part is missing. */
+    data class ManualSearch(val hits: List<ManualHit>, val problem: String? = null)
+
+    /**
+     * Searches the manuals, receipts and warranties saved on this phone, then adds what the Hub finds in the manuals that are
+     * only there. The first answer needs no connection. [manualId] keeps to one manual.
+     */
+    fun searchManuals(query: String, manualId: Long? = null): kotlinx.coroutines.flow.Flow<ManualSearch> = kotlinx.coroutines.flow.flow {
+        suspend fun rows(collection: String) = recordDao.getAllForCollection(collection).filter { !it.isDeleted }
+        val manuals = rows(ReadyCollections.MANUALS).map(com.example.data.model.ReadyManual::fromRecord).filter { manualId == null || it.id == manualId }
+        val docs = if (manualId != null) emptyList() else rows(ReadyCollections.EQUIPMENT_DOCS).map(com.example.data.model.ReadyEquipmentDoc::fromRecord)
+        val words = com.example.data.local.LibraryPages.words(query)
+        if (words.isEmpty()) { emit(ManualSearch(emptyList())); return@flow }
+
+        val good = ArrayList<ManualHit>()
+        val loose = ArrayList<ManualHit>()
+        for (d in docs) {
+            // What was typed or read from a photo: a receipt is often a picture, with its text in the record.
+            val text = listOf(d.name, d.kind, d.store, d.orderNumber, d.serialNumber, d.warrantyProvider, d.coverage, d.claimContact, d.details, d.notes).filter { it.isNotBlank() }.joinToString("\n")
+            if (words.all { com.example.data.local.LibraryPages.stem(it) in text.lowercase() }) good.add(ManualHit(d.manualId ?: 0, d.name, 0, com.example.data.local.LibraryPages.excerpt(text, query), d.id))
         }
-    }
+        val byFile = manuals.filter { it.fileId != null }.groupBy { "manual_${it.fileId}" }
+        val docsByFile = docs.filter { it.fileId != null }.groupBy { "doc_${it.fileId}" }
+        val only = if (manualId != null) manuals.firstOrNull()?.fileId?.let { "manual_$it" } else null
+        if (manualId == null || only != null) for (h in manualTexts.search(query, only)) {
+            val part = com.example.data.local.LibraryPages.excerpt(h.body, query)
+            val to = if (h.loose) loose else good
+            byFile[h.name]?.forEach { m -> to.add(ManualHit(m.id, m.name, h.page, part)) }
+            docsByFile[h.name]?.forEach { d -> to.removeAll { it.docId == d.id && it.page == 0 }; to.add(ManualHit(d.manualId ?: 0, d.name, h.page, part, d.id)) }
+        }
+        emit(ManualSearch(good + loose))
+
+        // Only the Hub knows what is in the files that are not here, or that this phone could not read.
+        val elsewhere = manuals.filter { it.fileId != null && !manualTexts.searchable("manual_${it.fileId}") }.map { it.id }.toSet()
+        if (elsewhere.isEmpty() || !themePreferences.getServerConfigSnapshot().isConfigured || !_isNetworkOnline.value) return@flow
+        val hub = try {
+            val q = java.net.URLEncoder.encode(query, "UTF-8")
+            val arr = org.json.JSONArray(withHubSession(requireHub()) { apiClient.getText(it, saveCookie, "/api/manuals/search?q=$q&limit=40" + (manualId?.let { "&manual_id=$it" } ?: "")) })
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.map { ManualHit(it.optLong("manual_id"), it.optString("manual"), it.optInt("page", 1), it.optString("snippet")) }.filter { it.manualId in elsewhere }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            emit(ManualSearch(good + loose, e.message ?: "The Hub could not be searched"))
+            return@flow
+        }
+        if (hub.isNotEmpty()) emit(ManualSearch(good + hub + loose))
+    }.flowOn(Dispatchers.IO)
 
     data class HubFileInfo(val status: String, val size: Long)
 
@@ -3211,7 +3249,7 @@ class FieldsteadRepository(
                 }
                 val dest = hubFileCache("doc", fileId, ext)
                 if (!tmp.renameTo(dest)) { tmp.copyTo(dest, overwrite = true); tmp.delete() }
-                dest
+                dest.also { manualTexts.start() }
             }
         }
     }
@@ -3245,6 +3283,7 @@ class FieldsteadRepository(
             row?.optLong("file_id", -1L)?.takeIf { it > 0 }?.let { fid ->
                 hubFilesDir().listFiles()?.filter { it.name.startsWith("doc_${fid}.") }?.forEach { it.delete() }
                 hubFileCache("doc", fid, extFor(mimeType, fileName)).writeBytes(bytes)
+                manualTexts.start()
             }
             Unit
         }

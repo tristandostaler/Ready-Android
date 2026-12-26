@@ -1212,6 +1212,8 @@ fun FieldsteadApp(
                             val fileStatus by viewModel.manualFileStatus.collectAsStateWithLifecycle()
                             val online by viewModel.isOnline.collectAsStateWithLifecycle()
                             val saving by viewModel.hubFilesProgress.collectAsStateWithLifecycle()
+                            val phoneTexts by viewModel.manualTexts.states.collectAsStateWithLifecycle()
+                            val reading by viewModel.manualTexts.left.collectAsStateWithLifecycle()
                             val equipment = remember(inventoryItems, powerStations, generators, powerDevices, vehicles) {
                                 inventoryItems.map { EquipmentOption("inventory", it.id, it.name) } +
                                     powerStations.map { EquipmentOption("power_stations", it.id, it.name) } +
@@ -1229,7 +1231,9 @@ fun FieldsteadApp(
                                 fileStatus = fileStatus,
                                 openManual = { viewModel.openManualFile(it) },
                                 openDoc = { viewModel.openEquipmentDocFile(it) },
-                                searchManuals = { q, id -> viewModel.searchManuals(q, id) },
+                                searchManuals = viewModel::searchManuals,
+                                phoneTexts = phoneTexts,
+                                reading = reading,
                                 savedFiles = viewModel::savedHubFiles,
                                 saving = saving,
                                 onSaveAll = viewModel::saveAllHubFiles,

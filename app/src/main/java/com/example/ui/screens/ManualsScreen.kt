@@ -72,10 +72,12 @@ import com.example.data.model.EquipmentGroup
 import com.example.data.model.ReadyEquipmentDoc
 import com.example.data.model.ReadyManual
 import com.example.data.repository.FieldsteadRepository
+import com.example.data.repository.ManualTexts
 import com.example.ui.components.ReadyBadge
 import com.example.ui.components.ReadyCard
 import com.example.ui.components.ReadyTone
 import com.example.ui.components.readyAmbientBackground
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
@@ -149,7 +151,10 @@ fun ManualsScreen(
     fileStatus: Map<Long, FieldsteadRepository.HubFileInfo>,
     openManual: suspend (ReadyManual) -> Result<File>,
     openDoc: suspend (ReadyEquipmentDoc) -> Result<File>,
-    searchManuals: suspend (String, Long?) -> Result<List<FieldsteadRepository.ManualHit>>,
+    searchManuals: (String, Long?) -> Flow<FieldsteadRepository.ManualSearch>,
+    /** What this phone could read of its saved files, by "manual_12" or "doc_7", and how many are still to be read. */
+    phoneTexts: Map<String, ManualTexts.State>,
+    reading: Int,
     savedFiles: () -> Set<String>,
     saving: FieldsteadRepository.HubFilesProgress?,
     onSaveAll: () -> Unit,
@@ -171,6 +176,7 @@ fun ManualsScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<FieldsteadRepository.ManualHit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
     var expanded by rememberSaveable { mutableStateOf(setOf<String>()) }
     var viewing by remember { mutableStateOf<Triple<String, File, Int>?>(null) }
     var detailManual by remember { mutableStateOf<ReadyManual?>(null) }
@@ -180,12 +186,14 @@ fun ManualsScreen(
 
     LaunchedEffect(hubConnected, isOnline) { if (hubConnected && isOnline) onRefreshStatus() }
 
-    LaunchedEffect(query) {
+    // Asked again when the phone has read more files, or the Hub comes back.
+    LaunchedEffect(query, reading == 0, hubConnected && isOnline) {
         val q = query.trim()
-        if (q.length < 2 || !isOnline || !hubConnected) { hits = emptyList(); return@LaunchedEffect }
-        kotlinx.coroutines.delay(300)
+        problem = null
+        if (q.length < 2) { hits = emptyList(); searching = false; return@LaunchedEffect }
         searching = true
-        hits = searchManuals(q, null).getOrElse { onToast(it.message ?: "Search failed"); emptyList() }
+        kotlinx.coroutines.delay(300)
+        searchManuals(q, null).collect { hits = it.hits; problem = it.problem }
         searching = false
     }
 
@@ -241,12 +249,12 @@ fun ManualsScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!hubConnected) {
                             Text(
-                                "Manuals and receipt files live on your Ready Hub. Connect to it to upload, search and download them; files you've opened stay readable offline.",
+                                "Manuals and receipt files live on your Ready Hub. Connect to it to upload and download them. The ones saved on this phone can be read and searched offline.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else if (!isOnline) {
-                            Text("Offline: only files already opened on this device can be read.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Offline: the files saved on this phone can be read and searched.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { manualPicker.launch(arrayOf("application/pdf")) }, enabled = canUseHub) {
@@ -278,25 +286,37 @@ fun ManualsScreen(
                             value = query,
                             onValueChange = { query = it },
                             leadingIcon = { Icon(Icons.Filled.Search, null) },
-                            placeholder = { Text(if (canUseHub) "Search inside all manuals…" else "Search needs the Hub") },
-                            enabled = canUseHub,
+                            placeholder = { Text("Search inside manuals and receipts…") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().testTag("manuals_query")
                         )
+                        if (reading > 0) Text("Making $reading saved file${if (reading == 1) "" else "s"} searchable…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 if (query.trim().length >= 2) {
                     if (searching) item(key = "searching") { Text("Searching…", style = MaterialTheme.typography.bodySmall) }
                     else if (hits.isEmpty()) item(key = "nohits") { Text("No matches.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    items(hits, key = { "hit_${it.manualId}_${it.page}_${it.snippet.hashCode()}" }) { hit ->
+                    // What the search could not look into.
+                    val unseenManuals = if (canUseHub && problem == null) 0 else manuals.count { it.fileId != null && "manual_${it.fileId}" !in saved }
+                    val unseenDocs = docs.count { it.fileId != null && "doc_${it.fileId}" !in saved }
+                    if (!searching && unseenManuals + unseenDocs > 0) item(key = "unseen") {
+                        val what = listOfNotNull(
+                            if (unseenManuals > 0) "$unseenManuals manual${if (unseenManuals == 1) "" else "s"}" else null,
+                            if (unseenDocs > 0) "$unseenDocs receipt${if (unseenDocs == 1) "" else "s"} or warrant${if (unseenDocs == 1) "y" else "ies"}" else null
+                        ).joinToString(" and ")
+                        Text("Not searched, because not saved on this phone: $what." + (problem?.let { " The Hub did not answer: $it" } ?: ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    items(hits, key = { "hit_${it.manualId}_${it.docId}_${it.page}" }) { hit ->
                         ReadyCard(
                             onClick = {
-                                manuals.firstOrNull { it.id == hit.manualId }?.let { m -> open(m.name, hit.page) { openManual(m) } }
+                                val d = hit.docId?.let { id -> docs.firstOrNull { it.id == id } }
+                                if (d != null) { if (hit.page > 0) open(d.name, hit.page) { openDoc(d) } else editingDoc = d }
+                                else if (hit.docId == null) manuals.firstOrNull { it.id == hit.manualId }?.let { m -> open(m.name, hit.page) { openManual(m) } }
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(Modifier.padding(12.dp)) {
-                                Text("${hit.manualName} · page ${hit.page}", style = MaterialTheme.typography.titleSmall)
+                                Text((if (hit.docId != null) "🧾 " else "") + hit.manualName + if (hit.page > 0) " · page ${hit.page}" else "", style = MaterialTheme.typography.titleSmall)
                                 Text(boldStars(hit.snippet), style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -339,11 +359,11 @@ fun ManualsScreen(
                                         Spacer(Modifier.width(8.dp))
                                         Column(Modifier.weight(1f)) {
                                             Text(m.name, style = MaterialTheme.typography.bodyMedium)
-                                            val st = m.fileId?.let { fileStatus[it]?.status }
+                                            val st = manualStatus(m, fileStatus, phoneTexts)
                                             Text(
                                                 listOfNotNull(
                                                     if (m.fileId == null) "No PDF" else if ("manual_${m.fileId}" in saved) "Saved offline" else "On the Hub",
-                                                    when (st) { "indexing", "pending" -> "Hub is reading it"; "no_text" -> "Scan (not searchable)"; "error" -> "Couldn't read"; "missing" -> "File missing"; else -> null }
+                                                    when (st) { "indexing", "pending" -> "Hub is reading it"; "no_text" -> "Scan (not searchable)"; "locked" -> "Has a password (not searchable)"; "error" -> "Couldn't read"; "missing" -> "File missing"; else -> null }
                                                 ).joinToString(" · "),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -405,7 +425,8 @@ fun ManualsScreen(
             docs = docs.filter { it.manualId == m.id || (m.itemCollection != null && it.itemCollection == m.itemCollection && it.itemId == m.itemId) },
             equipment = equipment,
             canUseHub = canUseHub,
-            status = m.fileId?.let { fileStatus[it]?.status },
+            searchable = phoneTexts["manual_${m.fileId}"]?.status == "ready",
+            status = manualStatus(m, fileStatus, phoneTexts),
             searchManuals = searchManuals,
             onOpenPage = { page -> open(m.name, page) { openManual(m) } },
             onSave = { fields -> onSaveManual(m.id, fields) },
@@ -429,6 +450,18 @@ fun ManualsScreen(
             }) else null,
             onDismiss = { editingDoc = null }
         )
+    }
+}
+
+/** What to say about a manual's text: this phone's own reading comes first, then the Hub's. */
+private fun manualStatus(m: ReadyManual, hub: Map<Long, FieldsteadRepository.HubFileInfo>, phone: Map<String, ManualTexts.State>): String? {
+    val id = m.fileId ?: return null
+    val there = hub[id]?.status
+    return when (phone["manual_$id"]?.status) {
+        "ready" -> there.takeIf { it == "missing" }
+        "scan" -> there ?: "no_text"
+        "locked" -> there ?: "locked"
+        else -> there
     }
 }
 
@@ -474,8 +507,10 @@ private fun ManualDetailDialog(
     docs: List<ReadyEquipmentDoc>,
     equipment: List<EquipmentOption>,
     canUseHub: Boolean,
+    /** Its text is on this phone. */
+    searchable: Boolean,
     status: String?,
-    searchManuals: suspend (String, Long?) -> Result<List<FieldsteadRepository.ManualHit>>,
+    searchManuals: (String, Long?) -> Flow<FieldsteadRepository.ManualSearch>,
     onOpenPage: (Int) -> Unit,
     onSave: (JSONObject) -> Unit,
     onDelete: () -> Unit,
@@ -495,9 +530,9 @@ private fun ManualDetailDialog(
     var confirmDelete by remember { mutableStateOf(false) }
 
     LaunchedEffect(q) {
-        if (q.trim().length < 2 || !canUseHub) { hits = emptyList(); return@LaunchedEffect }
+        if (q.trim().length < 2) { hits = emptyList(); return@LaunchedEffect }
         kotlinx.coroutines.delay(300)
-        hits = searchManuals(q.trim(), manual.id).getOrDefault(emptyList())
+        searchManuals(q.trim(), manual.id).collect { hits = it.hits }
     }
 
     AlertDialog(
@@ -521,6 +556,7 @@ private fun ManualDetailDialog(
                     when (status) {
                         "indexing", "pending" -> Text("The Hub is still reading this manual.", style = MaterialTheme.typography.bodySmall)
                         "no_text" -> Text("This PDF is a scan: it can be read but not searched.", style = MaterialTheme.typography.bodySmall)
+                        "locked" -> Text("This PDF has a password: its text can't be searched.", style = MaterialTheme.typography.bodySmall)
                         "error" -> Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("The Hub couldn't read this PDF.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                             if (canUseHub) TextButton(onClick = onReindex) { Text("Try again") }
@@ -528,7 +564,7 @@ private fun ManualDetailDialog(
                         "missing" -> Text("The PDF file is missing on the Hub.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
                     if (manual.fileId != null) Button(onClick = { onOpenPage(1) }) { Text("Open PDF") }
-                    if (canUseHub && manual.fileId != null) {
+                    if (manual.fileId != null && (canUseHub || searchable)) {
                         OutlinedTextField(q, { q = it }, label = { Text("Search this manual") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         hits.forEach { h ->
                             Text(

@@ -2166,13 +2166,17 @@ class FieldsteadViewModel(
     }
 
     // Downloads and indexing go on where they stopped, also when the connection comes back.
-    init { viewModelScope.launch { isOnline.collect { library.start() } } }
+    init {
+        viewModelScope.launch { isOnline.collect { library.start() } }
+        repository.manualTexts.start() // files saved by versions that could not search them
+    }
 
     // ---------------- Manuals, receipts & warranties ----------------
 
     suspend fun openManualFile(m: com.example.data.model.ReadyManual) = repository.openManualFile(m)
     suspend fun openEquipmentDocFile(d: com.example.data.model.ReadyEquipmentDoc) = repository.openEquipmentDocFile(d)
-    suspend fun searchManuals(q: String, manualId: Long?) = repository.searchManuals(q, manualId)
+    fun searchManuals(q: String, manualId: Long?) = repository.searchManuals(q, manualId)
+    val manualTexts get() = repository.manualTexts
     fun savedHubFiles(): Set<String> = repository.savedHubFiles()
 
     private val _hubFilesProgress = MutableStateFlow<FieldsteadRepository.HubFilesProgress?>(null)

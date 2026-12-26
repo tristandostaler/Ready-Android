@@ -48,6 +48,8 @@ class LibraryIndex(private val dir: File) {
         SQLiteDatabase.deleteDatabase(indexFile(item))
     }
 
+    fun has(item: Long): Boolean = texts.rawQuery("SELECT 1 FROM texts WHERE item = ? LIMIT 1", arrayOf(item.toString())).use { it.moveToFirst() }
+
     fun page(item: Long, page: Int): String? =
         texts.rawQuery("SELECT body FROM texts WHERE item = ? AND page = ?", arrayOf(item.toString(), page.toString())).use { if (it.moveToFirst()) it.getString(0) else null }
 
