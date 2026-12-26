@@ -67,7 +67,9 @@ fun AlertsScreen(
     onOpenRoute: (String) -> Unit,
     /** Whether these alerts also notify. */
     notifies: Boolean = true,
-    onFollowPosition: (Boolean) -> Unit = {}
+    onFollowPosition: (Boolean) -> Unit = {},
+    /** Marks an alert, by its readKey, as read or unread. */
+    onRead: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Scaffold(
@@ -112,7 +114,7 @@ fun AlertsScreen(
                 item(key = "official_head") {
                     Text("Official alerts", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
                 }
-                items(alerts.official) { OfficialAlertCard(it, showPlace = alerts.here != null) }
+                items(alerts.official.sortedBy { alerts.isRead(it) }) { a -> OfficialAlertCard(a, showPlace = alerts.here != null, read = alerts.isRead(a)) { onRead(a.readKey, it) } }
                 item(key = "official_state") {
                     ReadyCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -150,9 +152,13 @@ fun AlertsScreen(
                 item(key = "sensors") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Home sensors", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
-                        alerts.sensors.forEach { a ->
-                            ReadyCard(modifier = Modifier.fillMaxWidth(), borderColor = levelColor(a.level)) {
-                                Text(a.text, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
+                        alerts.sensors.sortedBy { alerts.isRead(it) }.forEach { a ->
+                            val read = alerts.isRead(a)
+                            ReadyCard(modifier = Modifier.fillMaxWidth(), borderColor = levelColor(if (read) "read" else a.level)) {
+                                Column(Modifier.padding(14.dp)) {
+                                    Text(a.text, style = MaterialTheme.typography.bodyMedium, color = if (read) muted else MaterialTheme.colorScheme.onSurface)
+                                    ReadButton(read) { onRead(a.readKey, it) }
+                                }
                             }
                         }
                         ReadyCard(modifier = Modifier.fillMaxWidth()) {
@@ -280,11 +286,15 @@ private fun levelColor(level: String): Color = when (level) {
 }
 
 @Composable
-private fun OfficialAlertCard(alert: OfficialAlert, showPlace: Boolean) {
+private fun ReadButton(read: Boolean, onRead: (Boolean) -> Unit) =
+    TextButton(onClick = { onRead(!read) }) { Text(if (read) "Mark as unread" else "Mark as read") }
+
+@Composable
+private fun OfficialAlertCard(alert: OfficialAlert, showPlace: Boolean, read: Boolean, onRead: (Boolean) -> Unit) {
     var open by rememberSaveable(alert.id, alert.key) { mutableStateOf(false) }
-    ReadyCard(modifier = Modifier.fillMaxWidth(), borderColor = levelColor(alert.level), onClick = { open = !open }) {
+    ReadyCard(modifier = Modifier.fillMaxWidth(), borderColor = levelColor(if (read) "read" else alert.level), onClick = { open = !open }) {
         Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(alert.event, style = MaterialTheme.typography.titleSmall)
+            Text(alert.event, style = MaterialTheme.typography.titleSmall, color = if (read) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
             val where = listOfNotNull(alert.placeText.takeIf { showPlace }, alert.area.takeIf { it.isNotBlank() }, alert.endsAt?.let { "until ${HubAlerts.timeText(it)}" })
             if (where.isNotEmpty()) Text(where.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (open) {
@@ -292,8 +302,10 @@ private fun OfficialAlertCard(alert: OfficialAlert, showPlace: Boolean) {
                 if (alert.url.isNotBlank()) {
                     Text("Source: ${alert.url}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            } else {
-                TextButton(onClick = { open = true }, contentPadding = PaddingValues(0.dp)) { Text("Read it") }
+            }
+            Row {
+                if (!open) TextButton(onClick = { open = true }) { Text("Read it") }
+                ReadButton(read, onRead)
             }
         }
     }

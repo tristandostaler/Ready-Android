@@ -353,6 +353,7 @@ class ThemePreferences(private val context: Context) {
     private val keyRemindLowStock = booleanPreferencesKey("ready_remind_low_stock")
     private val keyInstantAlerts = booleanPreferencesKey("ready_instant_alerts")
     private val keyPositionAlerts = booleanPreferencesKey("ready_position_alerts")
+    private val keyReadAlerts = stringSetPreferencesKey("ready_read_alerts")
     private val keyRemindIntervalHours = intPreferencesKey("ready_remind_interval_hours")
     private val keyVaultLockEnabled = booleanPreferencesKey("ready_vault_lock_enabled")
     private val keyVaultLockFullApp = booleanPreferencesKey("ready_vault_lock_full_app")
@@ -533,6 +534,13 @@ class ThemePreferences(private val context: Context) {
             prefs[keyPositionAlerts] = settings.positionAlerts
             prefs[keyRemindIntervalHours] = settings.intervalHours.coerceIn(6, 168)
         }
+    }
+
+    /** Alerts marked as read on this phone, see HubAlerts.read. Not in the phone's export: they last as long as the alert. */
+    val readAlerts: Flow<Set<String>> = context.dataStore.data.map { it[keyReadAlerts] ?: emptySet() }
+
+    suspend fun changeReadAlerts(add: Set<String> = emptySet(), remove: Set<String> = emptySet()) {
+        context.dataStore.edit { it[keyReadAlerts] = it[keyReadAlerts].orEmpty() + add - remove }
     }
 
     suspend fun setPositionAlerts(on: Boolean) {

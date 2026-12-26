@@ -1,5 +1,7 @@
 package com.example
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
@@ -264,5 +266,40 @@ class PlaceAlertsTest {
         saveScreen(compose, "dashboard_alerts")
         compose.onNodeWithTag("dashboard_alerts").performClick()
         assertEquals("alerts", opened)
+    }
+
+    @Test
+    fun `a read alert no longer stands out on the dashboard`() {
+        var alerts by androidx.compose.runtime.mutableStateOf(HubAlerts().withPlaces(place(Triple("danger", "snowfall warning", "Québec")), null))
+        compose.setContent {
+            FieldsteadTheme {
+                DashboardScreen(
+                    householdSettings = HouseholdSettings(), metrics = ReadyDashboardMetrics.EMPTY.copy(alerts = alerts.dashboardAlerts(now)), syncStatus = SyncStatusSnapshot(),
+                    scenarios = emptyList(), onAskAssistant = {}, onAddShortfallsToShopping = {}, onOpenSyncSettings = {}, onSyncNow = {},
+                    onNavigateRoute = {}, onNavigateSupplies = { _, _ -> }, onOpenScenario = {}, onReadAlert = { alerts = alerts.copy(read = alerts.read + it) }
+                )
+            }
+        }
+        saveScreen(compose, "dashboard_unread")
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Mark as read: Snowfall warning · Québec")).performClick()
+        compose.onNodeWithText("Read, still on: Snowfall warning · Québec").assertIsDisplayed()
+        saveScreen(compose, "dashboard_read")
+    }
+
+    @Test
+    fun `alerts are marked as read and unread on their page`() {
+        var alerts by androidx.compose.runtime.mutableStateOf(HubAlerts().withPlaces(place(Triple("danger", "snowfall warning", "Québec")), null))
+        compose.setContent {
+            FieldsteadTheme {
+                AlertsScreen(
+                    alerts = alerts, source = "ca", hasHome = true, hasHub = false, checking = false, onBack = {}, onRefresh = {}, onChooseSource = {}, onOpenRoute = {},
+                    onRead = { key, read -> alerts = alerts.copy(read = if (read) alerts.read + key else alerts.read - key) }
+                )
+            }
+        }
+        compose.onNodeWithText("Mark as read").performClick()
+        saveScreen(compose, "alerts_read")
+        compose.onNodeWithText("Mark as unread").performClick()
+        assertTrue(alerts.read.isEmpty())
     }
 }

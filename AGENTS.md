@@ -121,6 +121,7 @@ Everything is under `app/src/main/java/com/example/`.
   seconds and syncs when it differs from the one of the last bootstrap.
 - **Hub alerts are not part of the plan revision**: `followHub` asks for them every minute, each sync and `HubAlertWorker` (15 min) too.
   They are a cached snapshot, never records. `hubAlerts` in the repository adds what the phone asked itself (`place_alerts`). Do not store Home Assistant addresses or entity ids.
+  "Mark as read" is per phone (`readAlerts` in the preferences) and forgotten once a check no longer finds the alert.
 - **The phone's position** goes only to the weather services, rounded to 2 decimals (about 1 km), and is stored rounded. Never send it to the Hub, log it or export it.
 - **Photos:** `photo_id` is negative until a sync has uploaded the picture; `HubPhotos` then rewrites it everywhere. Never send a
   negative one to the Hub. A photo in the vault (`photo_vault_id`) is not shown outside the vault page.

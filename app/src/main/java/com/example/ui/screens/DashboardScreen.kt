@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Radio
@@ -49,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -104,6 +106,8 @@ fun DashboardScreen(
     planSettings: ReadyPlanSettings = ReadyPlanSettings(),
     /** What to say of official alerts when there is none. Null while loading. */
     quietAlertsText: String? = null,
+    /** Marks an alert as read, by its readKey. */
+    onReadAlert: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val statusColors = LocalFieldsteadStatusColors.current
@@ -258,7 +262,7 @@ fun DashboardScreen(
 
             // Alerts: what is happening now. The rest of the list is about the plan, further down.
             if (customizeSettings.showDashAlerts && (liveAlerts.isNotEmpty() || quietAlertsText != null)) {
-                item(key = "live_alerts") { LiveAlertsCard(liveAlerts, quietAlertsText.orEmpty()) { onNavigateRoute("alerts") } }
+                item(key = "live_alerts") { LiveAlertsCard(liveAlerts, quietAlertsText.orEmpty(), onReadAlert) { onNavigateRoute("alerts") } }
             }
 
             // 2. Offline / Queued Mutations Strip (only shown when queued changes or sync error)
@@ -773,15 +777,21 @@ fun DashboardScreen(
     }
 }
 
-/** Official weather and emergency alerts and home sensors, worst first; one quiet line when there are none. */
+/** Official weather and emergency alerts and home sensors, worst first; one quiet line when there are none, or all were read. */
 @Composable
-private fun LiveAlertsCard(alerts: List<ReadyAlertItem>, quietText: String, onOpen: () -> Unit) {
+private fun LiveAlertsCard(all: List<ReadyAlertItem>, quietText: String, onRead: (String) -> Unit, onOpen: () -> Unit) {
     val colors = LocalFieldsteadStatusColors.current
     @Composable
     fun tint(severity: String?) = when (severity) {
         "red" -> colors.critical
         "yellow" -> colors.warning
         else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val (read, alerts) = all.partition { it.read }
+    val readText = when (read.size) {
+        0 -> null
+        1 -> "Read, still on: ${read[0].title}"
+        else -> "${read.size} read alerts are still on"
     }
     if (alerts.isEmpty()) {
         ReadyCard(modifier = Modifier.fillMaxWidth().testTag("dashboard_alerts"), cornerRadius = 14.dp, onClick = onOpen) {
@@ -790,7 +800,7 @@ private fun LiveAlertsCard(alerts: List<ReadyAlertItem>, quietText: String, onOp
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(Icons.Filled.Campaign, contentDescription = null, tint = tint(null), modifier = Modifier.size(18.dp))
-                Text(quietText, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(readText ?: quietText, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = tint(null), modifier = Modifier.size(18.dp))
             }
         }
@@ -814,8 +824,12 @@ private fun LiveAlertsCard(alerts: List<ReadyAlertItem>, quietText: String, onOp
                         Text(a.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(a.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
+                    if (a.readKey.isNotEmpty()) IconButton(onClick = { onRead(a.readKey) }) {
+                        Icon(Icons.Filled.Done, contentDescription = "Mark as read: ${a.title}", tint = tint(null), modifier = Modifier.size(20.dp))
+                    }
                 }
             }
+            if (readText != null) Text(readText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

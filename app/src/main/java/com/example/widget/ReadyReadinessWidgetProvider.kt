@@ -41,7 +41,7 @@ object ReadyWidgetUpdater {
             .putInt(KEY_SCORE, metrics.overallPercent.coerceIn(0, 100))
             .putFloat(KEY_WATER_DAYS, metrics.waterDaysCovered.toFloat())
             .putFloat(KEY_FOOD_DAYS, metrics.foodDaysCovered.toFloat())
-            .putInt(KEY_ALERTS, metrics.alerts.size)
+            .putInt(KEY_ALERTS, metrics.alerts.count { !it.read })
             .putString(KEY_ACTIVE_SCENARIO, activeScenarioName.orEmpty())
             .putLong(KEY_ACTIVE_SCENARIO_ID, activeScenarioId ?: 0L)
             .apply()

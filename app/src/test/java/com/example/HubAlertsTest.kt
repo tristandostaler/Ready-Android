@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FieldsteadDatabase
@@ -125,6 +126,24 @@ class HubAlertsTest {
     }
 
     @Test
+    fun `one marked as read steps back until it changes`() {
+        val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        ReadyReminderScheduler.notifyHubAlerts(context, emptyMap())
+        val squall = alerts().official.first { it.id == "a" }
+        val freezer = alerts().sensors.first { it.type == "ha-high" }
+        val a = alerts().current(now).copy(read = setOf(squall.readKey, freezer.readKey))
+        assertEquals(0, a.unread)
+        assertEquals("read ones come last", listOf(false, false, true, true), a.dashboardAlerts(now).map { it.read })
+        assertEquals("only the statement notifies", 1, ReadyReminderScheduler.notifyHubAlerts(context, a.notifiable(now), read = a.readNotices))
+        assertEquals("marked as unread again: no second notification", 0, ReadyReminderScheduler.notifyHubAlerts(context, a.notifiable(now)))
+        assertFalse(a.isRead(squall.copy(level = "danger")))
+        assertTrue(a.isRead(freezer.copy(text = freezer.text.replace("-9.5", "-7"))))
+        assertEquals(a.read, a.stillRead(now))
+        assertEquals("over: news again when it comes back", setOf(freezer.readKey), a.copy(official = emptyList()).stillRead(now))
+    }
+
+    @Test
     fun `the phone asks the hub, and an older hub has none`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -163,6 +182,10 @@ class HubAlertsTest {
             assertEquals(3, repo.hubAlerts.first().readings.size)
             repo.setOfficialAlerts("ca").getOrThrow()
             assertTrue("the setting is on the Hub before it asks the service", asked.indexOf("PATCH /api/settings") in 0 until asked.indexOf("POST /api/official-alerts/refresh"))
+            val squall = repo.hubAlerts.first().official.first { it.level != "info" }
+            repo.setAlertRead(squall.readKey, true)
+            repo.refreshHubAlerts().getOrThrow()
+            assertTrue("a look that still finds it keeps it read", repo.hubAlerts.first().isRead(squall))
             old = true
             repo.refreshHubAlerts().getOrThrow()
             val none = repo.hubAlerts.first()
@@ -185,11 +208,13 @@ class HubAlertsTest {
                 )
             }
         }
-        compose.onNodeWithText("Snow squall warning").performClick()
+        compose.onNodeWithText("Snow squall warning").assertIsDisplayed()
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Read it"))[0].performClick()
         compose.onNodeWithText("Zero visibility at times.").assertIsDisplayed()
-        compose.onNodeWithText("-9.5 °C").assertIsDisplayed()
         compose.onNodeWithText("United States").performClick()
         assertEquals("us", chosen)
+        compose.onNode(androidx.compose.ui.test.hasScrollToNodeAction()).performScrollToNode(androidx.compose.ui.test.hasText("-9.5 °C"))
+        compose.onNodeWithText("-9.5 °C").assertIsDisplayed()
         saveScreen(compose, "alerts")
     }
 }

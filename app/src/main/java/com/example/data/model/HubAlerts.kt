@@ -28,6 +28,9 @@ data class OfficialAlert(
 
     /** The same while the alert is, whoever passed it on. */
     val key: String get() = "$level:$event:$area"
+
+    /** What "Mark as read" remembers. A watch that becomes a warning is another alert. */
+    val readKey: String get() = "official:$key"
 }
 
 /** What a weather service told the phone itself about one place: home, or where the phone is. */
@@ -44,7 +47,13 @@ data class PlaceAlerts(
 )
 
 /** Something a Home Assistant sensor linked in the Hub reports: a warm freezer, falling pressure, no grid power. */
-data class SensorAlert(val type: String, val level: String, val text: String)
+data class SensorAlert(val type: String, val level: String, val text: String) {
+    /** The same while the situation is: its figures change. */
+    val key: String get() = "$type:${text.replace(Regex("[-−\\d.,:]+"), "#")}"
+
+    /** What "Mark as read" remembers. One that gets worse is unread again. */
+    val readKey: String get() = "$level:$key"
+}
 
 data class SensorReading(val label: String, val kind: String, val value: String, val ok: Boolean, val readAt: Long?)
 
@@ -66,8 +75,27 @@ data class HubAlerts(
     val sensors: List<SensorAlert> = emptyList(),
     val readings: List<SensorReading> = emptyList(),
     /** The alerts of where the phone is, when it follows them. They are in [official] too. */
-    val here: PlaceAlerts? = null
+    val here: PlaceAlerts? = null,
+    /** The [OfficialAlert.readKey] and [SensorAlert.readKey] that the user marked as read on this phone. */
+    val read: Set<String> = emptySet()
 ) {
+    fun isRead(a: OfficialAlert) = a.readKey in read
+    fun isRead(a: SensorAlert) = a.readKey in read
+
+    /** How many serious alerts are not marked as read. */
+    val unread: Int get() = official.count { it.level != "info" && !isRead(it) } + sensors.count { it.level != "info" && !isRead(it) }
+
+    /** The keys of [notifiable] that must stay quiet because they were read. */
+    val readNotices: Set<String> get() = (official.filter { isRead(it) }.map { "official:${it.key}" } + sensors.filter { isRead(it) }.map { it.key }).toSet()
+
+    /** What is still worth remembering as read: an alert that ended is news when it comes back. */
+    fun stillRead(now: Long = System.currentTimeMillis()): Set<String> {
+        val c = current(now)
+        val on = (c.official.map { it.readKey } + c.sensors.map { it.readKey }).toSet()
+        // A Hub that has just started has not asked the weather service yet.
+        return read.filter { it in on || (officialAt == null && it.startsWith("official:")) }.toSet()
+    }
+
     /**
      * Adds what the phone asked by itself. [home] counts when it is newer than what the Hub says, for example away from
      * home; an alert that covers both places is there once.
@@ -105,21 +133,21 @@ data class HubAlerts(
         )
     }
 
-    /** The dashboard's lines, worst first. */
+    /** The dashboard's lines, worst first, and those marked as read last. */
     fun dashboardAlerts(now: Long = System.currentTimeMillis()): List<ReadyAlertItem> {
         val c = current(now)
         fun age(at: Long) = if (now - at > OLD_AFTER_MS) " · as of ${ageText(now - at)} ago" else ""
         val lines = c.official.map { a ->
             a.level to ReadyAlertItem(
                 "official", severity(a.level), a.event + (if (a.area.isBlank()) "" else " · ${a.area}"),
-                (if (here == null) "" else "${a.placeText} · ") + (a.endsAt?.let { "Official alert until ${timeText(it)}" } ?: "Official alert") + age(a.askedAt), "alerts"
+                (if (here == null) "" else "${a.placeText} · ") + (a.endsAt?.let { "Official alert until ${timeText(it)}" } ?: "Official alert") + age(a.askedAt), "alerts", a.readKey, isRead(a)
             )
         } + c.sensors.map { s ->
             val title = s.text.substringBefore(": ")
             val rest = s.text.substringAfter(": ", "")
-            s.level to ReadyAlertItem(s.type, severity(s.level), title, rest.ifBlank { "Home sensor" }.replaceFirstChar { it.uppercase() } + age(fetchedAt), "alerts")
+            s.level to ReadyAlertItem(s.type, severity(s.level), title, rest.ifBlank { "Home sensor" }.replaceFirstChar { it.uppercase() } + age(fetchedAt), "alerts", s.readKey, isRead(s))
         }
-        return lines.sortedBy { LEVELS.indexOf(it.first) }.map { it.second }
+        return lines.sortedBy { LEVELS.indexOf(it.first) }.map { it.second }.sortedBy { it.read }
     }
 
     /** What deserves a notification, by a key that stays the same while the situation does (readings change, the alert does not). */
@@ -130,7 +158,7 @@ data class HubAlerts(
             if (weather) c.official.forEach {
                 put("official:${it.key}", it.event + (if (it.area.isBlank()) "" else " · ${it.area}") + (if (it.here && !it.home) " · where you are" else "") + (it.endsAt?.let { e -> " (until ${timeText(e)})" } ?: ""))
             }
-            if (sensors) c.sensors.filter { it.level != "info" }.forEach { put("${it.type}:${it.text.replace(Regex("[-−\\d.,:]+"), "#")}", it.text) }
+            if (sensors) c.sensors.filter { it.level != "info" }.forEach { put(it.key, it.text) }
         }
     }
 

@@ -61,7 +61,7 @@ class HubAlertService : Service() {
                 onWake = { wakeLock.acquire(30_000L) },
                 onAlerts = { alerts ->
                     val s = prefs.getReminderSettingsSnapshot()
-                    ReadyReminderScheduler.notifyHubAlerts(applicationContext, alerts.notifiable(weather = s.notifyHubAlerts, sensors = s.notifySensorAlerts))
+                    ReadyReminderScheduler.notifyHubAlerts(applicationContext, alerts.notifiable(weather = s.notifyHubAlerts, sensors = s.notifySensorAlerts), read = alerts.readNotices)
                 },
                 onIdle = { if (wakeLock.isHeld) wakeLock.release() }
             )

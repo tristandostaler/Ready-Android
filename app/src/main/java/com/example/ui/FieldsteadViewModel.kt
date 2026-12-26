@@ -310,6 +310,10 @@ class FieldsteadViewModel(
     /** Follows the official alerts of the place where the phone is, or stops to. */
     fun setPositionAlerts(on: Boolean) = askForAlerts { repository.setPositionAlerts(on); Result.success(Unit) }
 
+    fun setAlertRead(readKey: String, read: Boolean) {
+        viewModelScope.launch { repository.setAlertRead(readKey, read) }
+    }
+
     fun setOfficialAlerts(source: String) = askForAlerts { repository.setOfficialAlerts(source) }
 
     private fun askForAlerts(ask: suspend () -> Result<Unit>) {
@@ -394,7 +398,7 @@ class FieldsteadViewModel(
             crisisLog = c.crisisLog
         )
     }.combine(repository.hubAlerts.combine(everyMinute) { alerts, now -> alerts.dashboardAlerts(now) }.distinctUntilChanged()) { metrics, hub ->
-        val (notes, urgent) = hub.partition { it.severity == "info" }
+        val (notes, urgent) = hub.partition { it.severity == "info" || it.read }
         metrics.copy(alerts = urgent + metrics.alerts + notes)
     }.stateIn(
         scope = viewModelScope,

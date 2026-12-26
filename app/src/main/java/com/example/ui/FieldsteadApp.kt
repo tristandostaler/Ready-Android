@@ -451,7 +451,7 @@ fun FieldsteadApp(
         expiredSupplies = inventoryItems.count { it.status() == InventoryStatus.EXPIRED },
         documents = documents.size,
         cashStashes = cashStashes.size,
-        alerts = hubAlerts?.let { a -> a.official.count { it.level != "info" } + a.sensors.count { it.level != "info" } } ?: 0,
+        alerts = hubAlerts?.unread ?: 0,
         power = powerStations.size + generators.size + powerLoads.size + powerDevices.size,
         openTasks = tasks.count { !it.done },
         overdueTasks = tasks.count { it.isOverdue },
@@ -534,6 +534,7 @@ fun FieldsteadApp(
                             DashboardScreen(
                                 planSettings = planSettings,
                                 quietAlertsText = hubAlerts?.quietText(home = planSettings.officialAlerts != "off" && planSettings.homeLat != null && planSettings.homeLon != null),
+                                onReadAlert = { viewModel.setAlertRead(it, true) },
                                 householdSettings = householdSettings,
                                 customizeSettings = customizeSettings,
                                 metrics = dashboardMetrics,
@@ -1103,6 +1104,7 @@ fun FieldsteadApp(
                                 onChooseSource = viewModel::setOfficialAlerts,
                                 notifies = reminderSettings.enabled && reminderSettings.notifyHubAlerts,
                                 onFollowPosition = viewModel::setPositionAlerts,
+                                onRead = viewModel::setAlertRead,
                                 onOpenRoute = ::navigateByAreaRoute
                             )
                         }

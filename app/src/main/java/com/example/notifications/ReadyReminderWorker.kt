@@ -168,22 +168,23 @@ object ReadyReminderScheduler {
 
     /**
      * Notifies about the alerts in [current] (key to text) that were not there last time. Returns how many were
-     * told. [again]: also those told before.
+     * told. [again]: also those told before. [read]: those the user marked as read, never told.
      */
     @Synchronized
-    fun notifyHubAlerts(context: Context, current: Map<String, String>, again: Boolean = false): Int {
+    fun notifyHubAlerts(context: Context, current: Map<String, String>, again: Boolean = false, read: Set<String> = emptySet()): Int {
         // Not marked as seen until it can be shown.
         if (!hasNotificationPermission(context)) return 0
         val seen = context.getSharedPreferences("ready_hub_alerts_seen", Context.MODE_PRIVATE)
-        val fresh = if (again) current else current - seen.getStringSet("keys", emptySet()).orEmpty()
+        val unread = current - read
+        val fresh = if (again) unread else unread - seen.getStringSet("keys", emptySet()).orEmpty()
         // Only what is still going on is remembered, so the same trouble next week is news again.
         seen.edit().putStringSet("keys", current.keys.toSet()).apply()
-        if (current.isEmpty()) runCatching { NotificationManagerCompat.from(context).cancel(HUB_NOTIFICATION_ID) }
+        if (unread.isEmpty()) clearHubAlerts(context)
         if (fresh.isEmpty()) return 0
         ensureAlertChannels(context)
         // One notification for all: what is new first (the serious ones before statements), then what is still going on.
         val lines = fresh.entries.sortedBy { HubAlerts.isNote(it.key) }.map { it.value }
-        val text = lines + (current - fresh.keys).values.map { "Still: $it" }
+        val text = lines + (unread - fresh.keys).values.map { "Still: $it" }
         val quiet = fresh.keys.all { HubAlerts.isNote(it) }
         val title = when {
             lines.size > 1 -> "Ready: ${lines.size} ${if (again) "" else "new "}alerts"
@@ -193,6 +194,10 @@ object ReadyReminderScheduler {
         val notification = alertNotification(context, if (quiet) NOTE_CHANNEL_ID else HUB_CHANNEL_ID, title, lines.first(), text.joinToString("\n"))
         runCatching { NotificationManagerCompat.from(context).notify(HUB_NOTIFICATION_ID, notification) }
         return fresh.size
+    }
+
+    fun clearHubAlerts(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancel(HUB_NOTIFICATION_ID) }
     }
 
     fun syncSchedule(context: Context, settings: ReminderSettings) {
@@ -345,7 +350,7 @@ class HubAlertWorker(
         HubAlertService.sync(applicationContext, settings)
         // Nobody within reach: nothing new to tell, and the next run asks again.
         ReadyReminderScheduler.askForAlerts(FieldsteadRepository.get(applicationContext), settings)?.let {
-            ReadyReminderScheduler.notifyHubAlerts(applicationContext, it.notifiable(weather = settings.notifyHubAlerts, sensors = settings.notifySensorAlerts))
+            ReadyReminderScheduler.notifyHubAlerts(applicationContext, it.notifiable(weather = settings.notifyHubAlerts, sensors = settings.notifySensorAlerts), read = it.readNotices)
         }
         return Result.success()
     }

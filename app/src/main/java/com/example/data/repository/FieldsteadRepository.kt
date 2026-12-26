@@ -454,15 +454,28 @@ class FieldsteadRepository(
     /** Official alerts and Home Assistant sensors: as last heard from the Hub, with what the phone asked by itself. */
     val hubAlerts: Flow<HubAlerts> = combine(
         alertsOfHub, snapshotDao.observeSnapshot(PLACE_ALERTS), observePlanSettings(),
-        themePreferences.reminderSettings.map { it.positionAlerts }
-    ) { hub, places, plan, follow ->
+        themePreferences.reminderSettings.map { it.positionAlerts }, themePreferences.readAlerts
+    ) { hub, places, plan, follow, read ->
         val j = runCatching { JSONObject(places?.payloadJson ?: "{}") }.getOrDefault(JSONObject())
         val home = homeToWatch(ReadyPlanSettings.fromJson(plan))
         hub.withPlaces(
             home = HubAlerts.parsePlace(j.optJSONObject("home"))?.takeIf { it.key == home?.key },
             here = if (follow) HubAlerts.parsePlace(j.optJSONObject("here")) ?: PlaceAlerts() else null
-        )
+        ).copy(read = read)
     }.distinctUntilChanged()
+
+    /** Marks an alert as read on this phone, or as unread: a read one stays listed, but no longer stands out or notifies. */
+    suspend fun setAlertRead(readKey: String, read: Boolean) {
+        if (read) themePreferences.changeReadAlerts(add = setOf(readKey)) else themePreferences.changeReadAlerts(remove = setOf(readKey))
+        val alerts = hubAlerts.first()
+        if (read && (alerts.notifiable().keys - alerts.readNotices).isEmpty()) com.example.notifications.ReadyReminderScheduler.clearHubAlerts(appContext)
+    }
+
+    private suspend fun forgetEndedReadAlerts() {
+        val alerts = hubAlerts.first()
+        val ended = alerts.read - alerts.stillRead()
+        if (ended.isNotEmpty()) themePreferences.changeReadAlerts(remove = ended)
+    }
 
     val inventoryCategories: Flow<List<String>> =
         combine(snapshotDao.observeSnapshot("meta"), snapshotDao.observeSnapshot("settings")) { meta, settings ->
@@ -2824,6 +2837,7 @@ class FieldsteadRepository(
         val ha = ifKnown { JSONObject(apiClient.getText(cfg, saveCookie, "/api/ha")) }
         val dash = JSONObject(dashboard ?: apiClient.fetchDashboard(cfg, saveCookie))
         snapshotDao.upsert(CachedSnapshotEntity(HUB_ALERTS, HubAlerts.pack(official ?: JSONObject(), dash, ha).toString(), System.currentTimeMillis()))
+        forgetEndedReadAlerts()
     }
 
     /** Chooses whose official alerts the Hub follows ("off", "us" or "ca"), and gets them if the Hub is within reach. */
@@ -2892,6 +2906,7 @@ class FieldsteadRepository(
                 )
             }
             if (kept.toString() != before) snapshotDao.upsert(CachedSnapshotEntity(PLACE_ALERTS, kept.toString(), System.currentTimeMillis()))
+            if (answered) forgetEndedReadAlerts()
             answered
         }
     }

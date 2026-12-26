@@ -381,7 +381,10 @@ data class ReadyAlertItem(
     val severity: String, // "red", "yellow", or "info" for the Hub's notes
     val title: String,
     val subtitle: String,
-    val route: String
+    val route: String,
+    /** For alerts that can be marked as read: what to remember. */
+    val readKey: String = "",
+    val read: Boolean = false
 )
 
 data class ReadyDashboardMetrics(
