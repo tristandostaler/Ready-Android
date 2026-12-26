@@ -16,14 +16,14 @@ import com.github.luben.zstd.ZstdInputStreamNoFinalizer
 /** A book or archive that can't be read, with a message for the user. */
 class LibraryException(message: String) : IOException(message)
 
-/** Reads a file at any position, from several threads at once. */
-class FileBytes(private val channel: FileChannel, private val owner: Closeable? = null) : Closeable {
-    val size: Long = channel.size()
+/** Reads a file at any position, from several threads at once: one on the phone, or one on a web site ([RemoteFile]). */
+class FileBytes(val size: Long, private val readAt: (ByteBuffer, Long) -> Int, private val owner: Closeable? = null) : Closeable {
+    constructor(channel: FileChannel, owner: Closeable? = null) : this(channel.size(), { b, at -> channel.read(b, at) }, Closeable { runCatching { channel.close() }; owner?.close() })
 
     fun read(offset: Long, length: Int): ByteArray {
         val n = minOf(length.toLong(), size - offset).coerceAtLeast(0).toInt()
         val b = ByteBuffer.allocate(n)
-        while (b.hasRemaining()) if (channel.read(b, offset + b.position()) <= 0) break
+        while (b.hasRemaining()) if (readAt(b, offset + b.position()) <= 0) break
         return if (b.hasRemaining()) b.array().copyOf(b.position()) else b.array()
     }
 
@@ -35,7 +35,7 @@ class FileBytes(private val channel: FileChannel, private val owner: Closeable? 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (len == 0) return 0
             if (at >= end) return -1
-            val n = channel.read(ByteBuffer.wrap(b, off, minOf(len.toLong(), end - at).toInt()), at)
+            val n = readAt(ByteBuffer.wrap(b, off, minOf(len.toLong(), end - at).toInt()), at)
             if (n > 0) at += n
             return n
         }
@@ -43,7 +43,7 @@ class FileBytes(private val channel: FileChannel, private val owner: Closeable? 
         override fun available(): Int = (end - at).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
     }
 
-    override fun close() { runCatching { channel.close() }; runCatching { owner?.close() } }
+    override fun close() { runCatching { owner?.close() } }
 
     companion object {
         fun of(file: File): FileBytes { val f = RandomAccessFile(file, "r"); return FileBytes(f.channel, f) }
@@ -120,7 +120,7 @@ class ZimFile(private val bytes: FileBytes) : Closeable {
             val m = bytes.read(mimePtr, 64 * 1024)
             var p = 0
             while (p < m.size) { val e = m.zero(p); if (e <= p) break; mimes.add(String(m, p, e - p, Charsets.UTF_8)); p = e + 1 }
-            val first = lowerBound('C', "")
+            val first = if (count > 0 && entry(0).ns == 'C') 0 else lowerBound('C', "")
             val hasC = first < count && entry(first).ns == 'C'
             modern = hasC && (find('X', "listing/titleOrdered/v1") != null || (find('M', "Title") != null && lowerBound('A', "") == lowerBound('B', "")))
             ns = if (modern) 'C' else 'A'
@@ -159,13 +159,23 @@ class ZimFile(private val bytes: FileBytes) : Closeable {
     /** First entry at or after namespace + path. */
     fun lowerBound(ns: Char, path: String): Int {
         val key = path.toByteArray()
+        fun before(i: Int): Boolean { val e = entry(i); return (if (e.ns != ns) e.ns.compareTo(ns) else compareBytes(e.raw, key)) < 0 }
         var lo = 0
         var hi = count
+        // Details and lists are a handful of entries at the very end: looking from there reads one place instead of twenty,
+        // which matters when the archive is on a web site.
+        if (ns == 'M' || ns == 'W' || ns == 'X') {
+            var step = 1
+            while (hi > 0) {
+                val i = (hi - step).coerceAtLeast(0)
+                if (before(i)) { lo = i + 1; break }
+                hi = i
+                step *= 2
+            }
+        }
         while (lo < hi) {
             val mid = (lo + hi) ushr 1
-            val e = entry(mid)
-            val cmp = if (e.ns != ns) e.ns.compareTo(ns) else compareBytes(e.raw, key)
-            if (cmp < 0) lo = mid + 1 else hi = mid
+            if (before(mid)) lo = mid + 1 else hi = mid
         }
         return lo
     }
@@ -396,7 +406,7 @@ class ZimFile(private val bytes: FileBytes) : Closeable {
     }
 
     /** Throws when the archive's pages use a compression Ready does not read. */
-    fun checkReadable() {
+    fun checkReadable(samples: Int = 8) {
         val seen = HashSet<Int>()
         fun look(e: Entry?) {
             val r = e?.let(::resolve) ?: return
@@ -404,7 +414,7 @@ class ZimFile(private val bytes: FileBytes) : Closeable {
         }
         look(main)
         val n = titles.n
-        if (n > 0) for (k in 0 until 8) look(titles.at((k.toLong() * (n - 1) / 7).toInt()))
+        if (n > 0) for (k in 0 until samples) look(titles.at((k.toLong() * (n - 1) / 7).toInt()))
         if (seen.isEmpty()) throw LibraryException("This ZIM file has no pages")
     }
 

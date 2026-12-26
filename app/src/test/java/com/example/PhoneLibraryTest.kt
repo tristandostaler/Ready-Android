@@ -125,6 +125,72 @@ class PhoneLibraryTest {
         assertTrue(again.search("priming").isEmpty())
     }
 
+    /** Serves a file in the parts asked for, and counts what was sent. */
+    private fun serveParts(path: String, data: ByteArray, sent: java.util.concurrent.atomic.AtomicLong = java.util.concurrent.atomic.AtomicLong(), fail: () -> Boolean = { false }) = serve(path) { x ->
+        val (a, b) = Regex("bytes=(\\d+)-(\\d+)").find(x.requestHeaders.getFirst("Range"))!!.destructured
+        val end = minOf(b.toLong(), data.size - 1L)
+        if (fail()) x.sendResponseHeaders(503, -1) else {
+            x.responseHeaders.add("Content-Range", "bytes $a-$end/${data.size}")
+            val part = data.copyOfRange(a.toInt(), end.toInt() + 1)
+            sent.addAndGet(part.size.toLong())
+            x.send(part, code = 206)
+        }
+    }
+
+    @Test
+    fun looksInsideBeforeDownloading() = runBlocking {
+        val lib = library()
+        serveParts("/wiki.zim", file("sample.zim").readBytes())
+        val zim = lib.preview("$base/wiki.zim")
+        assertEquals("zim" to "Survival wiki", zim.kind to zim.title)
+        val s = zim.source!!
+        assertEquals("C/Water", s.home())
+        val r = libraryResponse(s, Uri.parse(LIBRARY_ORIGIN + "C/Water"), null, dark = false)
+        assertEquals(LibraryPages.POLICY, r.responseHeaders["Content-Security-Policy"])
+        assertTrue(r.data.readBytes().decodeToString().contains("Boiling kills germs"))
+        assertEquals("C/Water", s.search("water").first().path)
+        zim.close()
+
+        // A book with 4 MB of something else in it: only its own pieces are fetched, and a site that fails once is asked again.
+        val big = ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(big).use { out ->
+            val pad = ByteArray(4_000_000).also { java.util.Random(1).nextBytes(it) }
+            java.util.zip.ZipInputStream(file("book.epub").inputStream()).use { z ->
+                var first = true
+                while (true) {
+                    val e = z.nextEntry ?: break
+                    out.putNextEntry(java.util.zip.ZipEntry(e.name)); out.write(z.readBytes()); out.closeEntry()
+                    if (first) { out.putNextEntry(java.util.zip.ZipEntry("pad.bin")); out.write(pad); out.closeEntry() }
+                    first = false
+                }
+            }
+        }
+        val sent = java.util.concurrent.atomic.AtomicLong()
+        var asked = 0
+        serveParts("/book.epub", big.toByteArray(), sent) { ++asked == 2 }
+        val book = lib.preview("$base/book.epub")
+        assertEquals("epub", book.kind)
+        assertEquals(200, libraryResponse(book.source!!, Uri.parse(LIBRARY_ORIGIN + LibraryPages.encodePath(book.source.home())), null, false).statusCode)
+        assertTrue("$asked requests", asked > 2)
+        assertTrue("${sent.get()} bytes", sent.get() < 600_000)
+        book.close()
+
+        // Small files are copied to the cache until the preview is closed; this site sends them whole.
+        serve("/manual.pdf") { it.send(pdf("manual.pdf").readBytes(), "application/pdf") }
+        val manual = lib.preview("$base/manual.pdf", "Pump")
+        assertEquals("Pump" to "pdf", manual.title to manual.file!!.extension)
+        assertArrayEquals(pdf("manual.pdf").readBytes(), manual.file.readBytes())
+        manual.close()
+        serve("/well.txt") { it.send("Prime the pump".toByteArray(), "text/plain") }
+        lib.preview("$base/well.txt").use { p -> assertTrue(libraryResponse(p.source!!, Uri.parse(LIBRARY_ORIGIN + "page"), null, false).data.readBytes().decodeToString().contains("Prime the pump")) }
+
+        serveParts("/old.zim", file("xz.zim").readBytes())
+        serve("/page.pdf") { it.send("<html><body>Sign in</body></html>".toByteArray(), "text/html") }
+        for (bad in listOf("old.zim", "page.pdf", "gone.zim")) assertTrue(bad, runCatching { lib.preview("$base/$bad") }.exceptionOrNull() is LibraryException)
+        assertTrue("nothing was added", lib.items.value.isEmpty())
+        assertEquals("nothing is left in the cache", emptyList<File>(), lib.opened.listFiles().orEmpty().toList())
+    }
+
     private fun pdf(name: String) = File(javaClass.getResource("/pdf/$name")!!.toURI())
     private fun PhoneLibrary.read(id: Long) = item(id)!!.fulltext !in PhoneLibrary.UNREAD
 

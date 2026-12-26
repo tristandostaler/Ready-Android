@@ -30,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -42,9 +43,11 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +58,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.EpubBook
@@ -66,6 +71,7 @@ import com.example.data.local.LibrarySuggestions
 import com.example.data.model.LibraryHit
 import com.example.data.model.LibraryItem
 import com.example.data.repository.EpubSource
+import com.example.data.repository.LibraryPreview
 import com.example.data.repository.LibrarySource
 import com.example.data.repository.LibraryTarget
 import com.example.data.repository.PhoneLibrary
@@ -93,6 +99,9 @@ private val KIND_NAMES = mapOf("zim" to "Kiwix archive", "pdf" to "PDF", "epub" 
 
 /** A download that waits for a yes, because it is large and the phone is on mobile data. */
 private class Asked(val title: String, val size: Long, val go: () -> Unit)
+
+/** Something of the web to look inside before downloading it, and how to download it from there. */
+private class Look(val title: String, val open: suspend () -> LibraryPreview, val get: (title: String) -> Unit)
 
 /**
  * The Library: books, guides and offline sites to read without internet. It works without a Hub; with one, it also shows
@@ -123,6 +132,7 @@ fun LibraryScreen(
     var openWhenReady by rememberSaveable { mutableStateOf<Long?>(null) }
     var picked by remember { mutableStateOf<Triple<Uri, String, Long?>?>(null) }
     var asked by remember { mutableStateOf<Asked?>(null) }
+    var look by remember { mutableStateOf<Look?>(null) }
 
     LaunchedEffect(hubConnected, isOnline) { if (hubConnected && isOnline) runCatching { library.refreshHub() } }
     LaunchedEffect(startKey) { if (startKey != null) { openPath = null; openPage = null; openKey = startKey; onStarted() } }
@@ -183,7 +193,7 @@ fun LibraryScreen(
                     library, mine, hubItems.filter { library.copyOf(it) == null }, hubConnected && isOnline, act, ::open,
                     onAdd = { picker.launch(arrayOf("*/*")) }, onMore = { tab = 1 }, onCopy = { copyToPhone(it, open = false) }, onToast = onToast
                 )
-                else GetMore(library, mine, hubItems, hubConnected && isOnline, isOnline, act, ::large, onAdd = { picker.launch(arrayOf("*/*")) }, tryTo = ::tryTo)
+                else GetMore(library, mine, hubItems, hubConnected && isOnline, isOnline, act, ::large, onAdd = { picker.launch(arrayOf("*/*")) }, tryTo = ::tryTo, onLook = { look = it })
             }
         }
     }
@@ -207,6 +217,7 @@ fun LibraryScreen(
             confirmButton = { TextButton(onClick = { picked = null }) { Text("Cancel") } }
         )
     }
+    look?.let { l -> key(l) { PreviewItem(l, onToast) { look = null } } }
     asked?.let { a ->
         AlertDialog(
             onDismissRequest = { asked = null }, title = { Text("Use mobile data?") },
@@ -221,16 +232,24 @@ fun LibraryScreen(
 @Composable
 private fun OpenItem(library: PhoneLibrary, item: LibraryItem, path: String?, page: Int?, onPlace: (String) -> Unit, onPage: (Int) -> Unit, onToast: (String) -> Unit, onClose: () -> Unit) {
     var source by remember(item.key) { mutableStateOf<LibrarySource?>(null) }
-    var file by remember(item.key) { mutableStateOf<Pair<String, File>?>(null) }
-    var inner by remember(item.key) { mutableStateOf<LibrarySource?>(null) }
-    val scope = rememberCoroutineScope()
+    var file by remember(item.key) { mutableStateOf<File?>(null) }
     val ownViewer = item.kind == "pdf" || item.kind == "image"
 
     LaunchedEffect(item.key) {
         if (ownViewer) {
-            if (library.fileOf(item).isFile) file = item.title to library.fileOf(item) else { onToast("The file is no longer on this phone. Delete the item and add it again."); onClose() }
+            if (library.fileOf(item).isFile) file = library.fileOf(item) else { onToast("The file is no longer on this phone. Delete the item and add it again."); onClose() }
         } else try { source = withContext(Dispatchers.IO) { library.source(item) } } catch (e: CancellationException) { throw e } catch (e: Exception) { onToast(e.message ?: "It can't be opened"); onClose() }
     }
+    source?.let { s -> Pages(s, path, onPlace = { library.rememberPlace(item.key, it); onPlace(it) }, page = page, onToast = onToast, onClose = onClose) }
+    file?.let { f -> HubFileViewerDialog(item.title, f, initialPage = page ?: 1, onPage = { library.rememberPlace(item.key, it.toString()); onPage(it) }, onDismiss = onClose) }
+}
+
+/** An archive, book or page in the reader, and the files in it with their own viewer. */
+@Composable
+private fun Pages(source: LibrarySource, path: String?, onPlace: (String) -> Unit, page: Int? = null, onToast: (String) -> Unit, footer: @Composable () -> Unit = {}, onClose: () -> Unit) {
+    var file by remember(source) { mutableStateOf<Pair<String, File>?>(null) }
+    var inner by remember(source) { mutableStateOf<LibrarySource?>(null) }
+    val scope = rememberCoroutineScope()
     fun openDocument(from: LibrarySource, d: LibraryTarget.Document) {
         scope.launch {
             try {
@@ -243,11 +262,45 @@ private fun OpenItem(library: PhoneLibrary, item: LibraryItem, path: String?, pa
         }
     }
 
-    if (inner == null) source?.let { s -> LibraryReader(s, path, onPlace = { library.rememberPlace(item.key, it); onPlace(it) }, onDocument = { openDocument(s, it) }, onToast = onToast, onClose = onClose) }
-    inner?.let { s -> LibraryReader(s, null, onPlace = {}, onDocument = {}, onToast = onToast, onClose = { inner = null }) }
+    if (inner == null) LibraryReader(source, path, onPlace = onPlace, onDocument = { openDocument(source, it) }, onToast = onToast, footer = footer, onClose = onClose)
+    inner?.let { s -> LibraryReader(s, null, onPlace = {}, onDocument = {}, onToast = onToast, footer = footer, onClose = { inner = null }) }
     file?.let { (title, f) ->
         // The page of a file inside an archive found by a search is not known on the phone.
-        HubFileViewerDialog(title, f, initialPage = page ?: 1, onPage = { if (ownViewer) { library.rememberPlace(item.key, it.toString()); onPage(it) } }) { file = null; if (ownViewer) onClose() }
+        HubFileViewerDialog(title, f, initialPage = page ?: 1, footer = footer) { file = null }
+    }
+}
+
+/** An item of the web, before it is downloaded: in the same reader, with a way to get it. */
+@Composable
+private fun PreviewItem(look: Look, onToast: (String) -> Unit, onClose: () -> Unit) {
+    var preview by remember { mutableStateOf<LibraryPreview?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        try { preview = look.open() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "It can't be opened" }
+    }
+    DisposableEffect(Unit) { onDispose { preview?.close() } }
+    val footer: @Composable () -> Unit = {
+        HorizontalDivider()
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Preview from the internet, not saved" + (preview?.let { " · ${fileSize(it.size)}" } ?: ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            Button(onClick = { val title = preview?.title.orEmpty(); onClose(); look.get(title) }, modifier = Modifier.testTag("preview_get")) { Text("Get") }
+        }
+    }
+    val p = preview
+    when {
+        p?.source != null -> Pages(p.source, null, onPlace = {}, onToast = onToast, footer = footer, onClose = onClose)
+        p?.file != null -> HubFileViewerDialog(p.title, p.file, footer = footer, onDismiss = onClose)
+        else -> AlertDialog(
+            onDismissRequest = onClose, title = { Text(look.title) },
+            text = {
+                if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error)
+                else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Opening it on its site. A large archive can take a few seconds.")
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = { TextButton(onClick = onClose) { Text(if (error != null) "Close" else "Cancel") } }
+        )
     }
 }
 
@@ -432,7 +485,7 @@ private fun ItemCard(library: PhoneLibrary, i: LibraryItem, hubReady: Boolean, a
 @Composable
 private fun GetMore(
     library: PhoneLibrary, mine: List<LibraryItem>, hubItems: List<LibraryItem>, hubReady: Boolean, isOnline: Boolean, act: (suspend () -> String?) -> Unit,
-    large: (String, Long?, () -> Unit) -> Unit, onAdd: () -> Unit, tryTo: (() -> Unit) -> Unit
+    large: (String, Long?, () -> Unit) -> Unit, onAdd: () -> Unit, tryTo: (() -> Unit) -> Unit, onLook: (Look) -> Unit
 ) {
     var toHub by rememberSaveable { mutableStateOf(false) }
     var address by rememberSaveable { mutableStateOf("") }
@@ -475,11 +528,15 @@ private fun GetMore(
                 }
                 OutlinedButton(onClick = onAdd) { Icon(Icons.Filled.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Add a file from this phone") }
                 OutlinedTextField(address, { address = it }, label = { Text("Web address of a PDF, EPUB or .zim file") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                if (address.isNotBlank()) Button(enabled = isOnline, onClick = {
+                if (address.isNotBlank()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val a = address.trim()
-                    if (hub) act { library.hubDownload(a, ""); "The Hub is downloading it" } else tryTo { library.download(a) }
-                    address = ""
-                }) { Text("Download") }
+                    fun download(title: String = "") {
+                        if (hub) act { library.hubDownload(a, title); "The Hub is downloading it" } else tryTo { library.download(a, title) }
+                        address = ""
+                    }
+                    Button(enabled = isOnline, onClick = { download() }) { Text("Download") }
+                    OutlinedButton(enabled = isOnline, onClick = { onLook(Look("Preview", { library.preview(a) }) { download(it) }) }, modifier = Modifier.testTag("library_preview_address")) { Text("Preview") }
+                }
             }
         }
         item(key = "kiwix") {
@@ -495,21 +552,22 @@ private fun GetMore(
             }
         }
         items(searched?.second.orEmpty(), key = { "k" + it.url }) { a ->
-            Offer("🌐", a.title, a.about, listOfNotNull(a.lang.takeIf { it.isNotEmpty() }, a.flavour.takeIf { it.isNotEmpty() }, a.size?.let(::fileSize), a.articles?.let { "%,d articles".format(it) }, a.updated).joinToString(" · "), has(a.title) && shelf.any { it.sourceUrl == a.url }, isOnline) {
+            fun get() {
                 if (hub) act { library.hubDownload(a, ""); "The Hub is downloading it" }
                 else large(a.title, a.size) { tryTo { library.download(a.url, a.title, "", a.about, a.lang, a.size) } }
             }
+            Offer("🌐", a.title, a.about, listOfNotNull(a.lang.takeIf { it.isNotEmpty() }, a.flavour.takeIf { it.isNotEmpty() }, a.size?.let(::fileSize), a.articles?.let { "%,d articles".format(it) }, a.updated).joinToString(" · "), has(a.title) && shelf.any { it.sourceUrl == a.url }, isOnline, onLook = { onLook(Look(a.title, { library.preview(a.url, a.title) }) { get() }) }, onGet = ::get)
         }
         if ((searched?.second?.size ?: total) < total) item { TextButton(onClick = { search(true) }, enabled = !searching) { Text("Show more of $total") } }
         LibrarySuggestions.ALL.groupBy { it.category }.forEach { (category, list) ->
             item(key = "c$category") { Text(category, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp)) }
-            items(list, key = { "s" + it.key }) { s -> Offer(s.icon, s.title, s.about, s.mb?.let { fileSize(it * 1_000_000L) }.orEmpty(), has(s.title), isOnline && busy != s.key) { get(s) } }
+            items(list, key = { "s" + it.key }) { s -> Offer(s.icon, s.title, s.about, s.mb?.let { fileSize(it * 1_000_000L) }.orEmpty(), has(s.title), isOnline && busy != s.key, onLook = { onLook(Look(s.title, { library.preview(s) }) { get(s) }) }) { get(s) } }
         }
     }
 }
 
 @Composable
-private fun Offer(icon: String, title: String, about: String, details: String, have: Boolean, enabled: Boolean, onGet: () -> Unit) {
+private fun Offer(icon: String, title: String, about: String, details: String, have: Boolean, enabled: Boolean, onLook: () -> Unit, onGet: () -> Unit) {
     ReadyCard(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(icon, style = MaterialTheme.typography.headlineSmall)
@@ -520,7 +578,10 @@ private fun Offer(icon: String, title: String, about: String, details: String, h
                 Text(details, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.width(8.dp))
-            if (have) ReadyBadge("In library", ReadyTone.GREEN) else OutlinedButton(onClick = onGet, enabled = enabled) { Text("Get") }
+            if (have) ReadyBadge("In library", ReadyTone.GREEN) else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                OutlinedButton(onClick = onGet, enabled = enabled) { Text("Get") }
+                TextButton(onClick = onLook, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Preview $title" }) { Text("Preview") }
+            }
         }
     }
 }

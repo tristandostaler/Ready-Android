@@ -13,6 +13,7 @@ import com.example.data.local.LibraryIndex
 import com.example.data.local.LibraryPages
 import com.example.data.local.LibrarySuggestion
 import com.example.data.local.PdfText
+import com.example.data.local.RemoteFile
 import com.example.data.local.ZimFile
 import com.example.data.model.LibraryHit
 import com.example.data.model.LibraryItem
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -409,8 +411,7 @@ class PhoneLibrary(
                 if (item.size == null || before != item.size) fetchOnce(item)
                 if (item(id)?.status != DOWNLOADING) return true
                 val now = item(id)!!
-                val expected = WANT.find(item.sourceUrl.substringBefore('?').substringBefore('#'))?.groupValues?.get(1)?.lowercase()
-                try { settle(now, partOf(id), expected) } catch (e: Exception) {
+                try { settle(now, partOf(id), expected(item.sourceUrl)) } catch (e: Exception) {
                     partOf(id).delete() // the file itself is wrong: going on would not help
                     throw Final(e.message ?: "The file could not be opened")
                 }
@@ -527,12 +528,53 @@ class PhoneLibrary(
         LibraryCatalog.parse(xml)
     }
 
+    /** The newest edition of a suggestion in the Kiwix catalogue. */
+    private suspend fun newest(s: LibrarySuggestion): KiwixArchive =
+        kiwix(name = s.kiwix!!).second.filter { it.name == s.kiwix && (s.flavour == null || it.flavour == s.flavour) }.maxByOrNull { it.updated }
+            ?: throw LibraryException("The Kiwix catalogue no longer lists this one. Search the catalogue for it instead.")
+
     /** Starts one of the suggested downloads. Kiwix ones are looked up first, to get the newest edition. */
     suspend fun download(s: LibrarySuggestion): LibraryItem {
         if (s.url != null) return download(s.url, s.title, s.category, s.about, s.lang.orEmpty())
-        val best = kiwix(name = s.kiwix!!).second.filter { it.name == s.kiwix && (s.flavour == null || it.flavour == s.flavour) }.maxByOrNull { it.updated }
-            ?: throw LibraryException("The Kiwix catalogue no longer lists this one. Search the catalogue for it instead.")
+        val best = newest(s)
         return download(best.url, s.title, s.category, s.about, s.lang ?: best.lang, best.size)
+    }
+
+    // ---------------- Looking inside before downloading ----------------
+
+    suspend fun preview(s: LibrarySuggestion): LibraryPreview = preview(s.url ?: newest(s).url, s.title)
+
+    /** Opens a file of the web without adding it to the library. Close it when done. */
+    suspend fun preview(url: String, title: String = ""): LibraryPreview {
+        val u = url.trim().toHttpUrlOrNull() ?: throw LibraryException("Give the full web address of the file, starting with https://")
+        var opened: LibraryPreview? = null
+        return try { runInterruptible(Dispatchers.IO) {
+            val remote = RemoteFile(client, u.toString())
+            var file: File? = null
+            try {
+                val name = cleanName(remote.name)
+                val kind = kindOf(remote.head.copyOf(minOf(remote.head.size, 4096)), name)
+                checkClaim(kind, name, expected(u.toString()))
+                val key = "preview:${u}"
+                var called = title
+                val source = when (kind) {
+                    "zim" -> ZimFile(remote.bytes).let { z ->
+                        z.checkReadable(1)
+                        called = title.ifBlank { z.meta("Title") ?: titleOf(name) }
+                        ZimSource(this, z, key, called, preview = true)
+                    }
+                    "epub" -> EpubBook(remote.bytes).let { b -> called = title.ifBlank { b.title.ifBlank { titleOf(name) } }; EpubSource(b, key, called, null) }
+                    else -> {
+                        if (remote.size > MAX_PREVIEW) throw LibraryException("This file is too large to preview (${remote.size / 1_000_000} MB). Download it to open it.")
+                        called = title.ifBlank { titleOf(name) }
+                        val f = File(cacheFile(this.opened, "").path.removeSuffix("bin") + extension(kind, name)).also { file = it }
+                        remote.bytes.stream(0, remote.size).use { i -> f.outputStream().use { i.copyTo(it, 1 shl 20) } }
+                        if (kind == "pdf" || kind == "image") null else FileSource(f, key, called, kind)
+                    }
+                }
+                LibraryPreview(called, kind, remote.size, source, file, remote).also { opened = it }
+            } catch (e: Throwable) { remote.close(); file?.delete(); throw e }
+        } } catch (e: CancellationException) { opened?.close(); throw e }
     }
 
     // ---------------- The Hub's library ----------------
@@ -745,6 +787,7 @@ class PhoneLibrary(
 
     companion object {
         private const val SPARE = 200L * 1024 * 1024
+        private const val MAX_PREVIEW = 50L * 1024 * 1024
         private const val CHUNK = 8 * 1024 * 1024
         private const val PAGE_CHARS = 4000
         /** States of [LibraryItem.fulltext] with work left; "again" is a PDF on its second and last try. */
@@ -756,6 +799,8 @@ class PhoneLibrary(
         private val WANT = Regex("\\.(pdf|epub|zim|mp3|mp4|webm|ogg|jpe?g|png|txt)$", RegexOption.IGNORE_CASE)
         internal val FILE = Regex("\\d+\\.[a-z0-9]{1,5}")
 
+        /** What the address of a file says it is. */
+        private fun expected(url: String) = WANT.find(url.substringBefore('?').substringBefore('#'))?.groupValues?.get(1)?.lowercase()
         internal fun cleanName(s: String) = s.replace(Regex("[\\u0000-\\u001f/\\\\]"), " ").replace(Regex("\\s+"), " ").trim().take(160).ifEmpty { "file" }
         internal fun titleOf(name: String) = name.replace(Regex("\\.(epub3?\\.(no)?images|[a-z0-9]{2,5})$", RegexOption.IGNORE_CASE), "").replace(Regex("[_\\s]+"), " ").trim().ifEmpty { "Untitled" }
 
