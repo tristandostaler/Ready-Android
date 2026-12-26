@@ -130,6 +130,21 @@ class ManualSearchTest {
         assertEquals("the phone answers first", setOf("Honda EU2200i 3", "Generator invoice 3"), all.first().hits.map { "${it.manualName} ${it.page}" }.toSet())
         assertEquals(setOf("Honda EU2200i 3", "Generator invoice 3", "Water filter 8"), all.names())
         assertEquals(3, all.last().hits.size)
+        assertTrue("an older Hub only knows manuals", !all.last().hubDocs)
+    }
+
+    @Test
+    fun addsReceiptsOfTheHub() = runBlocking {
+        repo.manualTexts.update()
+        record(ReadyCollections.EQUIPMENT_DOCS, 8, "Filter invoice", 18)
+        record(ReadyCollections.EQUIPMENT_DOCS, 9, "Oil receipt", 19)
+        startHub("""{"hits":[{"doc_id":9,"doc":"Oil receipt","page":0,"snippet":"**Oil** receipt"},{"doc_id":15,"doc":"gone","page":1,"snippet":"x"},
+            {"doc_id":5,"doc":"Generator invoice","page":3,"snippet":"twice"},{"doc_id":8,"doc":"Filter invoice","page":2,"snippet":"**oil** seal","kind":"pdf"},
+            {"doc_id":9,"doc":"Oil receipt","page":1,"snippet":"5 L **oil**","kind":"pdf"},{"manual_id":2,"manual":"Water filter","page":8,"snippet":"**oil** seal"}]}""")
+        val last = search("oil").last()
+        assertTrue(last.hubDocs)
+        assertEquals(listOf("Filter invoice 2", "Generator invoice 3", "Honda EU2200i 3", "Oil receipt 1", "Water filter 8"), last.hits.map { "${it.manualName} ${it.page}" }.sorted())
+        assertEquals(8L, last.hits.first { it.manualName == "Filter invoice" }.docId)
     }
 
     @Test

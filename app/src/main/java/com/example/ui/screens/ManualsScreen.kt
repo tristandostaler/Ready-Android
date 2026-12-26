@@ -177,6 +177,7 @@ fun ManualsScreen(
     var hits by remember { mutableStateOf<List<FieldsteadRepository.ManualHit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    var hubDocs by remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(setOf<String>()) }
     var viewing by remember { mutableStateOf<Triple<String, File, Int>?>(null) }
     var detailManual by remember { mutableStateOf<ReadyManual?>(null) }
@@ -190,10 +191,11 @@ fun ManualsScreen(
     LaunchedEffect(query, reading == 0, hubConnected && isOnline) {
         val q = query.trim()
         problem = null
+        hubDocs = false
         if (q.length < 2) { hits = emptyList(); searching = false; return@LaunchedEffect }
         searching = true
         kotlinx.coroutines.delay(300)
-        searchManuals(q, null).collect { hits = it.hits; problem = it.problem }
+        searchManuals(q, null).collect { hits = it.hits; problem = it.problem; hubDocs = it.hubDocs }
         searching = false
     }
 
@@ -298,7 +300,7 @@ fun ManualsScreen(
                     else if (hits.isEmpty()) item(key = "nohits") { Text("No matches.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     // What the search could not look into.
                     val unseenManuals = if (canUseHub && problem == null) 0 else manuals.count { it.fileId != null && "manual_${it.fileId}" !in saved }
-                    val unseenDocs = docs.count { it.fileId != null && "doc_${it.fileId}" !in saved }
+                    val unseenDocs = if (hubDocs) 0 else docs.count { it.fileId != null && "doc_${it.fileId}" !in saved }
                     if (!searching && unseenManuals + unseenDocs > 0) item(key = "unseen") {
                         val what = listOfNotNull(
                             if (unseenManuals > 0) "$unseenManuals manual${if (unseenManuals == 1) "" else "s"}" else null,

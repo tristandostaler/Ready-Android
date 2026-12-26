@@ -3157,11 +3157,11 @@ class FieldsteadRepository(
     /** A page of a manual ([manualId]), or of a receipt or warranty ([docId]). [page] is 0 when what was found is in the record, not in its file. */
     data class ManualHit(val manualId: Long, val manualName: String, val page: Int, val snippet: String, val docId: Long? = null)
 
-    /** [problem]: why the Hub's part is missing. */
-    data class ManualSearch(val hits: List<ManualHit>, val problem: String? = null)
+    /** [problem]: why the Hub's part is missing. [hubDocs]: the Hub looked in the receipts and warranties too, which it does since 1.50. */
+    data class ManualSearch(val hits: List<ManualHit>, val problem: String? = null, val hubDocs: Boolean = false)
 
     /**
-     * Searches the manuals, receipts and warranties saved on this phone, then adds what the Hub finds in the manuals that are
+     * Searches the manuals, receipts and warranties saved on this phone, then adds what the Hub finds in those that are
      * only there. The first answer needs no connection. [manualId] keeps to one manual.
      */
     fun searchManuals(query: String, manualId: Long? = null): kotlinx.coroutines.flow.Flow<ManualSearch> = kotlinx.coroutines.flow.flow {
@@ -3191,16 +3191,28 @@ class FieldsteadRepository(
 
         // Only the Hub knows what is in the files that are not here, or that this phone could not read.
         val elsewhere = manuals.filter { it.fileId != null && !manualTexts.searchable("manual_${it.fileId}") }.map { it.id }.toSet()
-        if (elsewhere.isEmpty() || !themePreferences.getServerConfigSnapshot().isConfigured || !_isNetworkOnline.value) return@flow
+        val docsElsewhere = docs.filter { it.fileId != null && !manualTexts.searchable("doc_${it.fileId}") }.associateBy { it.id }
+        if (elsewhere.isEmpty() && docsElsewhere.isEmpty() || !themePreferences.getServerConfigSnapshot().isConfigured || !_isNetworkOnline.value) return@flow
+        var hubDocs = false
         val hub = try {
             val q = java.net.URLEncoder.encode(query, "UTF-8")
-            val arr = org.json.JSONArray(withHubSession(requireHub()) { apiClient.getText(it, saveCookie, "/api/manuals/search?q=$q&limit=40" + (manualId?.let { "&manual_id=$it" } ?: "")) })
-            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.map { ManualHit(it.optLong("manual_id"), it.optString("manual"), it.optInt("page", 1), it.optString("snippet")) }.filter { it.manualId in elsewhere }
+            val answer = withHubSession(requireHub()) { apiClient.getText(it, saveCookie, "/api/manuals/search?docs=1&q=$q&limit=40" + (manualId?.let { "&manual_id=$it" } ?: "")) }
+            // A Hub before 1.50 answers with a list, of manuals only.
+            hubDocs = answer.trimStart().startsWith("{")
+            val arr = if (hubDocs) JSONObject(answer).getJSONArray("hits") else JSONArray(answer)
+            val known = good.mapNotNull { h -> h.docId.takeIf { h.page == 0 } }.toSet()
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.mapNotNull { o ->
+                val page = o.optInt("page", 1)
+                if (o.has("doc_id")) docsElsewhere[o.optLong("doc_id")]?.takeIf { page > 0 || it.id !in known }?.let { ManualHit(it.manualId ?: 0, it.name, page, o.optString("snippet"), it.id) }
+                else ManualHit(o.optLong("manual_id"), o.optString("manual"), page, o.optString("snippet")).takeIf { it.manualId in elsewhere }
+            }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             emit(ManualSearch(good + loose, e.message ?: "The Hub could not be searched"))
             return@flow
         }
-        if (hub.isNotEmpty()) emit(ManualSearch(good + hub + loose))
+        // A receipt whose file has it is shown once, at the page.
+        val inFiles = hub.mapNotNull { h -> h.docId.takeIf { h.page > 0 } }.toSet()
+        emit(ManualSearch((good + hub).filter { it.page > 0 || it.docId !in inFiles } + loose, hubDocs = hubDocs))
     }.flowOn(Dispatchers.IO)
 
     data class HubFileInfo(val status: String, val size: Long)
