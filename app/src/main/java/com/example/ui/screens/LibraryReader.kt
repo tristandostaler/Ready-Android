@@ -113,6 +113,8 @@ fun LibraryReader(
     onDocument: (LibraryTarget.Document) -> Unit,
     onToast: (String) -> Unit,
     newWebView: (Context) -> WebView = ::WebView,
+    /** Shown under the page: what a preview says and offers. */
+    footer: @Composable () -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -234,7 +236,7 @@ fun LibraryReader(
                 }
             }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth()) else HorizontalDivider()
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
                 AndroidView(factory = { web }, modifier = Modifier.fillMaxSize())
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
                 when (panel) {
@@ -245,6 +247,7 @@ fun LibraryReader(
                     )
                 }
             }
+            footer()
         }
     }
     }

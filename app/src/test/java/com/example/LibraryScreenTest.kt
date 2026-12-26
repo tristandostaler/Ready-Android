@@ -107,6 +107,31 @@ class LibraryScreenTest {
     }
 
     @Test
+    fun anItemIsPreviewedThenDownloaded() {
+        val data = File(javaClass.getResource("/library/sample.zim")!!.toURI()).readBytes()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/wiki.zim") { x -> x.use { it.sendResponseHeaders(200, data.size.toLong()); it.responseBody.write(data) } }
+            start()
+        }
+        try {
+            show()
+            compose.onNodeWithTag("library_tab_more").performClick()
+            compose.onNodeWithTag("library_more_list").performScrollToNode(hasText("Web address", substring = true))
+            compose.onNode(hasText("Web address", substring = true) and androidx.compose.ui.test.hasSetTextAction()).performTextInput("http://127.0.0.1:${server.address.port}/wiki.zim")
+            compose.onNodeWithTag("library_more_list").performScrollToNode(hasTestTag("library_preview_address"))
+            saveScreen(compose, "library_address")
+            compose.onNodeWithTag("library_preview_address").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("preview_get")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Survival wiki").assertExists()
+            assertTrue("nothing is added by looking", library.items.value.isEmpty())
+            compose.onNodeWithTag("preview_get").performClick()
+            compose.waitUntil(10_000) { library.items.value.singleOrNull()?.isReady == true }
+            assertEquals("the title the preview showed is kept", "Survival wiki", library.items.value.single().title)
+            assertTrue(compose.onAllNodes(hasTestTag("preview_get")).fetchSemanticsNodes().isEmpty())
+        } finally { server.stop(0) }
+    }
+
+    @Test
     fun theReaderOpensPagesWithoutScripts() {
         val source = runBlocking { library.source(add("sample.zim")) }
         val places = ArrayList<String>()

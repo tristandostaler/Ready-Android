@@ -4,15 +4,19 @@ import android.net.Uri
 import com.example.data.local.EpubBook
 import com.example.data.local.LibraryException
 import com.example.data.local.LibraryPages
+import com.example.data.local.RemoteFile
 import com.example.data.local.TocEntry
 import com.example.data.local.ZimFile
 import com.example.data.model.LibraryHit
 import com.example.data.model.LibraryItem
 import com.example.data.remote.ReadyApiException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import okhttp3.Response
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.Closeable
 import java.io.File
 import java.io.InputStream
 import java.util.UUID
@@ -49,17 +53,14 @@ private val SHOWN = Regex("^(text|image|audio|video|font)/|^application/(x-)?(ja
 
 private fun html(s: String) = s.toByteArray().let { LibraryContent(HTML, ByteArrayInputStream(it), it.size.toLong()) }
 
-private fun cacheFile(dir: File, mime: String): File {
+internal fun cacheFile(dir: File, mime: String): File {
     dir.mkdirs()
     dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L }?.forEach { it.delete() }
     return File(dir, "${UUID.randomUUID()}.${if ("pdf" in mime) "pdf" else if ("epub" in mime) "epub" else "bin"}")
 }
 
-/** An archive on this phone. */
-class ZimSource(private val library: PhoneLibrary, private val item: LibraryItem) : LibrarySource {
-    private val zim = library.zim(item)
-    override val key = item.key
-    override val title = item.title
+/** An archive: on this phone, or a [preview] of one on its web site. */
+class ZimSource(private val library: PhoneLibrary, private val zim: ZimFile, override val key: String, override val title: String, private val preview: Boolean = false) : LibrarySource {
     override val kind = "zim"
 
     override suspend fun home() = zim.main?.full ?: zim.titles.takeIf { it.n > 0 }?.at(0)?.let { zim.resolve(it).full } ?: throw LibraryException("This archive has no pages")
@@ -91,7 +92,15 @@ class ZimSource(private val library: PhoneLibrary, private val item: LibraryItem
         ZimFile.TitlePage(docs.size, 0, null, all.map { ZimFile.PageRef(it.path, it.title) })
     } ?: zim.browse(from, offset)
 
-    override suspend fun search(query: String) = library.search(query, key)
+    override suspend fun search(query: String): List<LibraryHit> {
+        if (!preview) return library.search(query, key)
+        // Its text has no index before it is downloaded: titles only.
+        val words = LibraryPages.words(query)
+        return withContext(Dispatchers.IO) {
+            zim.documents?.filter { d -> words.all { it in "${d.title} ${d.about}".lowercase() } }?.map { LibraryHit(key, title, kind, it.title, it.about, it.path) }
+                ?: zim.suggest(query, 30).map { LibraryHit(key, title, kind, it.title, path = it.path) }
+        }
+    }
 }
 
 /** A book, from the library or from inside an archive. */
@@ -110,10 +119,7 @@ class EpubSource(private val book: EpubBook, override val key: String, override 
 }
 
 /** A web page, a text, a recording or a video: one file. */
-class FileSource(private val file: File, item: LibraryItem) : LibrarySource {
-    override val key = item.key
-    override val title = item.title
-    override val kind = item.kind
+class FileSource(private val file: File, override val key: String, override val title: String, override val kind: String) : LibrarySource {
     private val mime = when (file.extension) { "mp4", "m4v" -> "video/mp4"; "webm" -> "video/webm"; "ogg", "oga" -> "audio/ogg"; "wav" -> "audio/wav"; "m4a" -> "audio/mp4"; "flac" -> "audio/flac"; else -> "audio/mpeg" }
     override suspend fun home() = "page"
     override suspend fun find(path: String): LibraryTarget = if (path == "page") LibraryTarget.Page(path) else throw LibraryException("That page is not on this phone")
@@ -194,7 +200,15 @@ class HubSource(private val library: PhoneLibrary, private val item: LibraryItem
 /** Opens an item for the reader. PDFs and pictures have the file viewer instead: [PhoneLibrary.fileOf]. */
 suspend fun PhoneLibrary.source(item: LibraryItem): LibrarySource = when {
     item.onHub -> HubSource(this, item, hubGet("/api/library/${item.id}") { JSONObject(it.body!!.string()) })
-    item.kind == "zim" -> ZimSource(this, item)
+    item.kind == "zim" -> ZimSource(this, zim(item), item.key, item.title)
     item.kind == "epub" -> EpubSource(epub(item), item.key, item.title, this)
-    else -> FileSource(fileOf(item).takeIf { it.isFile } ?: throw LibraryException("The file is no longer on this phone. Delete the item and add it again."), item)
+    else -> FileSource(fileOf(item).takeIf { it.isFile } ?: throw LibraryException("The file is no longer on this phone. Delete the item and add it again."), item.key, item.title, item.kind)
+}
+
+/**
+ * An item of the web opened before it is downloaded: pages of an archive or a book are read from its site as they are
+ * shown ([source]); smaller things (a PDF, a picture, a text) are in the cache until it is closed ([file]).
+ */
+class LibraryPreview(val title: String, val kind: String, val size: Long, val source: LibrarySource?, val file: File?, private val remote: RemoteFile) : Closeable {
+    override fun close() { remote.close(); file?.delete() }
 }

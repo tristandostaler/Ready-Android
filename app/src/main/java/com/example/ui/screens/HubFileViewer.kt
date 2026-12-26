@@ -73,6 +73,8 @@ fun HubFileViewerDialog(
     initialPage: Int = 1,
     /** The page being read, to come back to it later. */
     onPage: (Int) -> Unit = {},
+    /** Shown under the page: what a preview says and offers. */
+    footer: @Composable () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val ext = file.extension.lowercase()
@@ -165,55 +167,58 @@ fun HubFileViewerDialog(
                         )
                     }
                 }
-                when {
-                    error != null -> Box(Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.TopCenter) {
-                        Text(error ?: "", color = MaterialTheme.colorScheme.error)
-                    }
-                    isPdf && pageCount > 0 -> HorizontalPager(
-                        state = pagerState,
-                        modifier = Modifier.fillMaxSize(),
-                        key = { it }
-                    ) { index ->
-                        val page by produceState<Bitmap?>(null, renderer, index) {
-                            val r = renderer ?: return@produceState
-                            value = withContext(Dispatchers.IO) {
-                                renderLock.withLock { runCatching { renderPdfPage(r, index) }.getOrNull() }
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    when {
+                        error != null -> Box(Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.TopCenter) {
+                            Text(error ?: "", color = MaterialTheme.colorScheme.error)
+                        }
+                        isPdf && pageCount > 0 -> HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxSize(),
+                            key = { it }
+                        ) { index ->
+                            val page by produceState<Bitmap?>(null, renderer, index) {
+                                val r = renderer ?: return@produceState
+                                value = withContext(Dispatchers.IO) {
+                                    renderLock.withLock { runCatching { renderPdfPage(r, index) }.getOrNull() }
+                                }
+                            }
+                            Box(
+                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
+                                contentAlignment = Alignment.TopCenter
+                            ) {
+                                val bmp = page
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "$title, page ${index + 1}",
+                                        contentScale = ContentScale.FillWidth,
+                                        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
+                                    )
+                                } else {
+                                    Text("Loading page ${index + 1}…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
-                        Box(
+                        else -> Box(
                             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
                             contentAlignment = Alignment.TopCenter
                         ) {
-                            val bmp = page
-                            if (bmp != null) {
-                                Image(
+                            val bmp = bitmap
+                            when {
+                                text != null -> Text(text ?: "", style = MaterialTheme.typography.bodySmall)
+                                bmp != null -> Image(
                                     bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "$title, page ${index + 1}",
+                                    contentDescription = title,
                                     contentScale = ContentScale.FillWidth,
                                     modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
                                 )
-                            } else {
-                                Text("Loading page ${index + 1}…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                else -> Text("Opening…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
-                    else -> Box(
-                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
-                        contentAlignment = Alignment.TopCenter
-                    ) {
-                        val bmp = bitmap
-                        when {
-                            text != null -> Text(text ?: "", style = MaterialTheme.typography.bodySmall)
-                            bmp != null -> Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = title,
-                                contentScale = ContentScale.FillWidth,
-                                modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
-                            )
-                            else -> Text("Opening…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
                 }
+                footer()
             }
         }
     }

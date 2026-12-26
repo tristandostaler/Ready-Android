@@ -14,7 +14,7 @@ planner (called the **Hub** in the app), to share one plan between devices.
 | **Alerts** | With a Hub: official weather and emergency alerts (US and Canada) and Home Assistant sensors such as a warm freezer or a power cut. The last ones received stay readable offline, with their age |
 | **Plan** | Scenarios, a stay-or-go plan, recovery and claims after an emergency, household members and medications, contacts and radio channels, vehicles and routes |
 | **Stock** | Supplies with photos and expiry dates, go-bags and checklists, documents and cash, manuals and warranties (searched inside with no internet once saved on the phone), power and batteries (how long stored power, solar and generator fuel last), shopping list with everything missing for your goal |
-| **Library** | Books, guides and offline sites to read without internet: PDF, EPUB, web pages and Kiwix archives (`.zim`: Wikipedia, medical and repair sites), opened by Ready itself. Download suggestions, search the Kiwix catalogue, add your own files, search inside them (PDFs too, with no Hub). With a Hub: read what it has, copy it to the phone, or send it yours |
+| **Library** | Books, guides and offline sites to read without internet: PDF, EPUB, web pages and Kiwix archives (`.zim`: Wikipedia, medical and repair sites), opened by Ready itself. Download suggestions, search the Kiwix catalogue, look inside an item before you download it, add your own files, search inside them (PDFs too, with no Hub). With a Hub: read what it has, copy it to the phone, or send it yours |
 | **Offline maps** | Every OpenStreetMap tile you view is saved. Also opens MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline |
 | **Field tools** | Calculators, reference cards and guides that work offline |
 | **Tasks & skills** | Recurring maintenance, drills and skills, with reminders on the phone. Choose what notifies in Settings → Reminders & notifications; **Instant alerts** passes on your Hub's weather and home sensor alerts (a water leak, smoke) within seconds |
@@ -52,7 +52,7 @@ Your plan is stored on the phone. The app contacts:
 
 - **your Hub**, if you connect one;
 - **OpenStreetMap**, for map tiles and address searches;
-- **the Kiwix catalogue**, and the site of each file you choose to download, if you use the library;
+- **the Kiwix catalogue**, and the site of each file you choose to preview or download, if you use the library;
 - **the AI service you choose**, if you use the assistant. It receives your messages and the parts of your plan needed to
   answer them.
 
