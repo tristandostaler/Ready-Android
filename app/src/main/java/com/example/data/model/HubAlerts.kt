@@ -6,6 +6,13 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
+/**
+ * What "Mark as read" remembers: the same while the alert's kind, level and wording are, whatever its figures. The Hub makes
+ * the same keys (shared/alertread.mjs): change both, and keep the cases of both tests the same.
+ */
+fun alertReadKey(type: String, level: String, text: String): String =
+    "$type:$level:${text.trim().replace(Regex("[-−\\d.,:]+"), "#")}".lowercase(Locale.ROOT)
+
 /** A weather or emergency alert from the National Weather Service or Environment Canada, as the Hub passes it on. */
 data class OfficialAlert(
     val id: String,
@@ -30,7 +37,7 @@ data class OfficialAlert(
     val key: String get() = "$level:$event:$area"
 
     /** What "Mark as read" remembers. A watch that becomes a warning is another alert. */
-    val readKey: String get() = "official:$key"
+    val readKey: String get() = alertReadKey("official", level, event + if (area.isBlank()) "" else " · $area")
 }
 
 /** What a weather service told the phone itself about one place: home, or where the phone is. */
@@ -52,7 +59,7 @@ data class SensorAlert(val type: String, val level: String, val text: String) {
     val key: String get() = "$type:${text.replace(Regex("[-−\\d.,:]+"), "#")}"
 
     /** What "Mark as read" remembers. One that gets worse is unread again. */
-    val readKey: String get() = "$level:$key"
+    val readKey: String get() = alertReadKey(type, level, text)
 }
 
 data class SensorReading(val label: String, val kind: String, val value: String, val ok: Boolean, val readAt: Long?)
@@ -76,7 +83,7 @@ data class HubAlerts(
     val readings: List<SensorReading> = emptyList(),
     /** The alerts of where the phone is, when it follows them. They are in [official] too. */
     val here: PlaceAlerts? = null,
-    /** The [OfficialAlert.readKey] and [SensorAlert.readKey] that the user marked as read on this phone. */
+    /** The [OfficialAlert.readKey] and [SensorAlert.readKey] marked as read, on this phone or anywhere else through the Hub. */
     val read: Set<String> = emptySet()
 ) {
     fun isRead(a: OfficialAlert) = a.readKey in read
@@ -88,8 +95,11 @@ data class HubAlerts(
     /** The keys of [notifiable] that must stay quiet because they were read. */
     val readNotices: Set<String> get() = (official.filter { isRead(it) }.map { "official:${it.key}" } + sensors.filter { isRead(it) }.map { it.key }).toSet()
 
-    /** What is still worth remembering as read: an alert that ended is news when it comes back. */
-    fun stillRead(now: Long = System.currentTimeMillis()): Set<String> {
+    /** Whether the Hub may know that this one was read. Not for an alert of only where the phone is: it would tell the Hub where that is. */
+    fun isShared(readKey: String) = sensors.any { it.readKey == readKey } || official.any { it.home && it.readKey == readKey }
+
+    /** What is still worth remembering of [read]: an alert that ended is news when it comes back. */
+    fun stillOn(read: Set<String> = this.read, now: Long = System.currentTimeMillis()): Set<String> {
         val c = current(now)
         val on = (c.official.map { it.readKey } + c.sensors.map { it.readKey }).toSet()
         // A Hub that has just started has not asked the weather service yet.

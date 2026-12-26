@@ -464,17 +464,37 @@ class FieldsteadRepository(
         ).copy(read = read)
     }.distinctUntilChanged()
 
-    /** Marks an alert as read on this phone, or as unread: a read one stays listed, but no longer stands out or notifies. */
+    /**
+     * Marks an alert as read, or as unread: a read one stays listed, but no longer stands out or notifies. The Hub passes it on
+     * to its browsers and to the other phones.
+     */
     suspend fun setAlertRead(readKey: String, read: Boolean) {
-        if (read) themePreferences.changeReadAlerts(add = setOf(readKey)) else themePreferences.changeReadAlerts(remove = setOf(readKey))
+        val tellHub = hubAlerts.first().isShared(readKey) && themePreferences.getServerConfigSnapshot().isConfigured
+        themePreferences.setAlertRead(readKey, read, tellHub)
+        clearReadNotification()
+        if (!tellHub) return
+        repoScope.launch {
+            val told = runCatching { withHubSession(requireHub()) { sendAlertRead(it, readKey, read) } }.isSuccess
+            // Weather alerts wait for the Hub. A sensor's does not: by then it could be about another leak.
+            if (!told && !readKey.startsWith("official:")) themePreferences.forgetUnsentRead(readKey, read)
+        }
+    }
+
+    private suspend fun sendAlertRead(cfg: ServerConfig, key: String, read: Boolean) {
+        apiClient.postJson(cfg, saveCookie, "/api/alerts/read", JSONObject().put("key", key).put("read", read))
+        themePreferences.forgetUnsentRead(key, read)
+    }
+
+    private suspend fun clearReadNotification() {
         val alerts = hubAlerts.first()
-        if (read && (alerts.notifiable().keys - alerts.readNotices).isEmpty()) com.example.notifications.ReadyReminderScheduler.clearHubAlerts(appContext)
+        if (alerts.read.isNotEmpty() && (alerts.notifiable().keys - alerts.readNotices).isEmpty()) com.example.notifications.ReadyReminderScheduler.clearHubAlerts(appContext)
     }
 
     private suspend fun forgetEndedReadAlerts() {
         val alerts = hubAlerts.first()
-        val ended = alerts.read - alerts.stillRead()
-        if (ended.isNotEmpty()) themePreferences.changeReadAlerts(remove = ended)
+        val marked = alerts.read + themePreferences.unsentReads().keys
+        val ended = marked - alerts.stillOn(marked)
+        if (ended.isNotEmpty()) themePreferences.forgetReadAlerts(ended)
     }
 
     val inventoryCategories: Flow<List<String>> =
@@ -2830,13 +2850,25 @@ class FieldsteadRepository(
         } catch (e: ReadyApiException) {
             if (e.statusCode == 404) null else throw e
         }
+        // Marked as read while the Hub was out of reach. A Hub older than 1.55 does not know of it: 404.
+        for ((key, read) in themePreferences.unsentReads()) if (key.startsWith("official:")) ifKnown { sendAlertRead(cfg, key, read); JSONObject() }
         val official = ifKnown {
             if (askService) JSONObject(apiClient.postJson(cfg, saveCookie, "/api/official-alerts/refresh", JSONObject()))
             else JSONObject(apiClient.getText(cfg, saveCookie, "/api/official-alerts"))
         }
         val ha = ifKnown { JSONObject(apiClient.getText(cfg, saveCookie, "/api/ha")) }
         val dash = JSONObject(dashboard ?: apiClient.fetchDashboard(cfg, saveCookie))
-        snapshotDao.upsert(CachedSnapshotEntity(HUB_ALERTS, HubAlerts.pack(official ?: JSONObject(), dash, ha).toString(), System.currentTimeMillis()))
+        val packed = HubAlerts.pack(official ?: JSONObject(), dash, ha).toString()
+        // First, so that one read elsewhere does not flash up here, or notify.
+        official?.optJSONArray("read")?.let { keys ->
+            val known = HubAlerts.parse(packed, System.currentTimeMillis())
+            themePreferences.adoptHubReads(
+                read = (0 until keys.length()).map { keys.optString(it) }.toSet(),
+                known = (known.official.map { it.readKey } + known.sensors.map { it.readKey }).toSet()
+            )
+        }
+        snapshotDao.upsert(CachedSnapshotEntity(HUB_ALERTS, packed, System.currentTimeMillis()))
+        clearReadNotification()
         forgetEndedReadAlerts()
     }
 

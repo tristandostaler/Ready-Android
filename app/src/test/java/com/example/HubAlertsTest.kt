@@ -139,8 +139,81 @@ class HubAlertsTest {
         assertEquals("marked as unread again: no second notification", 0, ReadyReminderScheduler.notifyHubAlerts(context, a.notifiable(now)))
         assertFalse(a.isRead(squall.copy(level = "danger")))
         assertTrue(a.isRead(freezer.copy(text = freezer.text.replace("-9.5", "-7"))))
-        assertEquals(a.read, a.stillRead(now))
-        assertEquals("over: news again when it comes back", setOf(freezer.readKey), a.copy(official = emptyList()).stillRead(now))
+        assertEquals(a.read, a.stillOn(now = now))
+        assertEquals("over: news again when it comes back", setOf(freezer.readKey), a.copy(official = emptyList()).stillOn(now = now))
+    }
+
+    @Test
+    fun `the keys are those of the hub`() {
+        // The same cases as in test/alertread.test.mjs of the Hub.
+        assertEquals("ha-high:danger:freezer is at # °c (above #)", com.example.data.model.SensorAlert("ha-high", "danger", "Freezer is at -9.5 °C (above -15)").readKey)
+        fun official(event: String, area: String, level: String) = com.example.data.model.OfficialAlert("1", event, "", area, level, null, "", "").readKey
+        assertEquals("official:warn:wind watch · lévis", official("Wind watch", "Lévis", "warn"))
+        assertEquals("official:danger:flood warning", official("Flood Warning", "", "danger"))
+    }
+
+    @Test
+    fun `read alerts are shared with the hub`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = ShadowNetworkCapabilities.newInstance()
+        shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+        val db = Room.inMemoryDatabaseBuilder(context, FieldsteadDatabase::class.java).build()
+        val prefs = ThemePreferences(context)
+        val read = Collections.synchronizedSet(linkedSetOf<String>())
+        var down = false
+        val hub = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { x ->
+                val sent = x.requestBody.readBytes().decodeToString()
+                val body = when (x.requestURI.path) {
+                    "/api/dashboard" -> dashboard
+                    "/api/official-alerts" -> JSONObject(official).put("read", org.json.JSONArray(read.toList())).toString()
+                    "/api/ha" -> ha
+                    "/api/alerts/read" -> if (down) "{}" else JSONObject(sent).let { if (it.getBoolean("read")) read += it.getString("key") else read -= it.getString("key"); "{}" }
+                    else -> "{}"
+                }.toByteArray()
+                x.sendResponseHeaders(if (down) 503 else 200, body.size.toLong())
+                x.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        suspend fun until(what: String, ok: suspend () -> Boolean) = kotlinx.coroutines.withTimeoutOrNull(5_000) { while (!ok()) kotlinx.coroutines.delay(20) } ?: throw AssertionError(what)
+        try {
+            prefs.saveServerConnection("http://127.0.0.1:${hub.address.port}", "", "", "", false)
+            val repo = FieldsteadRepository(
+                context, db, db.survivalGuideDao(), db.readyRecordDao(), db.pendingMutationDao(), db.syncConflictDao(),
+                db.cachedSnapshotDao(), db.readyAiDao(), db.recordHistoryDao(), db.documentAttachmentDao(), prefs
+            )
+            repo.refreshHubAlerts().getOrThrow()
+            val squall = repo.hubAlerts.first().official.first { it.id == "a" }
+            val freezer = repo.hubAlerts.first().sensors.first { it.type == "ha-high" }
+
+            repo.setAlertRead(squall.readKey, true)
+            assertTrue("at once on the phone", repo.hubAlerts.first().isRead(squall))
+            until("the hub is told") { squall.readKey in read && prefs.unsentReads().isEmpty() }
+
+            read.clear(); read += freezer.readKey
+            repo.refreshHubAlerts().getOrThrow()
+            assertTrue("read elsewhere", repo.hubAlerts.first().isRead(freezer))
+            assertFalse("marked as unread elsewhere", repo.hubAlerts.first().isRead(squall))
+
+            // The Hub does not answer: the weather alert waits, the sensor's does not.
+            down = true
+            repo.setAlertRead(squall.readKey, true)
+            repo.setAlertRead(freezer.readKey, false)
+            until("only the weather alert waits") { prefs.unsentReads() == mapOf(squall.readKey to true) }
+            down = false
+            repo.refreshHubAlerts().getOrThrow()
+            assertTrue(squall.readKey in read && prefs.unsentReads().isEmpty())
+            assertTrue(repo.hubAlerts.first().isRead(squall))
+            assertTrue("the hub still says so", repo.hubAlerts.first().isRead(freezer))
+        } finally {
+            prefs.forgetReadAlerts(prefs.readAlerts.first())
+            prefs.disconnectServer()
+            hub.stop(0)
+            db.close()
+        }
     }
 
     @Test

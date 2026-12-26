@@ -116,6 +116,7 @@ class PlaceAlertsTest {
         )
         assertEquals(listOf("Home and where you are", "Where you are"), all.official.map { it.placeText })
         assertEquals(listOf("Snowfall warning · Québec", "Flood watch · Lévis"), all.dashboardAlerts(now).map { it.title })
+        assertEquals("the Hub is not told where the phone is", listOf(true, false), all.official.map { all.isShared(it.readKey) })
         assertTrue(all.dashboardAlerts(now)[1].subtitle.startsWith("Where you are · Official alert until"))
         assertTrue(all.notifiable(now).values.any { it.startsWith("Flood watch · Lévis · where you are") })
         assertEquals("home first, then also here: not news again", all.notifiable(now).keys.first(), HubAlerts().withPlaces(place(Triple("danger", "snowfall warning", "Québec")), null).notifiable(now).keys.first())

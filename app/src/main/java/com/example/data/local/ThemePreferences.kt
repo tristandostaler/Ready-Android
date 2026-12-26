@@ -354,6 +354,7 @@ class ThemePreferences(private val context: Context) {
     private val keyInstantAlerts = booleanPreferencesKey("ready_instant_alerts")
     private val keyPositionAlerts = booleanPreferencesKey("ready_position_alerts")
     private val keyReadAlerts = stringSetPreferencesKey("ready_read_alerts")
+    private val keyUnsentReads = stringSetPreferencesKey("ready_unsent_read_alerts")
     private val keyRemindIntervalHours = intPreferencesKey("ready_remind_interval_hours")
     private val keyVaultLockEnabled = booleanPreferencesKey("ready_vault_lock_enabled")
     private val keyVaultLockFullApp = booleanPreferencesKey("ready_vault_lock_full_app")
@@ -536,11 +537,37 @@ class ThemePreferences(private val context: Context) {
         }
     }
 
-    /** Alerts marked as read on this phone, see HubAlerts.read. Not in the phone's export: they last as long as the alert. */
+    /** Alerts marked as read, see HubAlerts.read. Not in the phone's export: they last as long as the alert. */
     val readAlerts: Flow<Set<String>> = context.dataStore.data.map { it[keyReadAlerts] ?: emptySet() }
 
-    suspend fun changeReadAlerts(add: Set<String> = emptySet(), remove: Set<String> = emptySet()) {
-        context.dataStore.edit { it[keyReadAlerts] = it[keyReadAlerts].orEmpty() + add - remove }
+    /** Marks the Hub has not been told of yet, by key: read or unread. */
+    suspend fun unsentReads(): Map<String, Boolean> = context.dataStore.data.first()[keyUnsentReads].orEmpty().associate { it.drop(1) to (it[0] == '+') }
+
+    /** [tellHub]: keeps it in [unsentReads] until [forgetUnsentRead]. */
+    suspend fun setAlertRead(key: String, read: Boolean, tellHub: Boolean) {
+        context.dataStore.edit {
+            it[keyReadAlerts] = if (read) it[keyReadAlerts].orEmpty() + key else it[keyReadAlerts].orEmpty() - key
+            if (tellHub) it[keyUnsentReads] = it[keyUnsentReads].orEmpty() - "+$key" - "-$key" + (if (read) "+$key" else "-$key")
+        }
+    }
+
+    suspend fun forgetUnsentRead(key: String, read: Boolean) {
+        context.dataStore.edit { it[keyUnsentReads] = it[keyUnsentReads].orEmpty() - (if (read) "+$key" else "-$key") }
+    }
+
+    /** Takes over what the Hub says is [read] of the alerts it knows ([known]). What it was not told yet wins. */
+    suspend fun adoptHubReads(read: Set<String>, known: Set<String>) {
+        context.dataStore.edit {
+            val unsent = it[keyUnsentReads].orEmpty()
+            it[keyReadAlerts] = it[keyReadAlerts].orEmpty() - (known - read) + read + unsent.filter { u -> u[0] == '+' }.map { u -> u.drop(1) } - unsent.filter { u -> u[0] == '-' }.map { u -> u.drop(1) }.toSet()
+        }
+    }
+
+    suspend fun forgetReadAlerts(ended: Set<String>) {
+        context.dataStore.edit {
+            it[keyReadAlerts] = it[keyReadAlerts].orEmpty() - ended
+            it[keyUnsentReads] = it[keyUnsentReads].orEmpty().filter { u -> u.drop(1) !in ended }.toSet()
+        }
     }
 
     suspend fun setPositionAlerts(on: Boolean) {
@@ -771,6 +798,7 @@ class ThemePreferences(private val context: Context) {
             prefs[keyHaAddonName] = ""
             prefs[keyHaIngressPath] = ""
             prefs[keyHaIngressSession] = ""
+            prefs.remove(keyUnsentReads)
         }
     }
 }
