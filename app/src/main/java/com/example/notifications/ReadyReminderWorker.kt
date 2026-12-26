@@ -25,6 +25,7 @@ import com.example.data.local.ThemePreferences
 import com.example.data.model.ReadyAlertItem
 import com.example.data.repository.FieldsteadRepository
 import com.example.data.repository.ReadyReadinessCalculator
+import com.example.ui.ROUTE_RECOVERY
 import com.example.ui.ROUTE_ALERTS
 import com.example.ui.ROUTE_CHECKLISTS
 import com.example.ui.ROUTE_DASHBOARD
@@ -148,7 +149,7 @@ object ReadyReminderScheduler {
     private fun wanted(a: ReadyAlertItem, s: ReminderSettings): Boolean = when (a.type) {
         "expired", "expiring" -> if (a.route == "household") s.notifyMedications else s.notifyExpiringSupplies
         "med" -> s.notifyMedications
-        "overdue", "due" -> s.notifyOverdueTasks
+        "overdue", "due", "claim" -> s.notifyOverdueTasks
         "generator" -> s.notifyGeneratorExercise
         "station_low", "station_charge" -> s.notifyPowerStations
         "kit_check" -> s.notifyKits
@@ -165,7 +166,7 @@ object ReadyReminderScheduler {
             val text = when (a.type) {
                 "overdue" -> "Overdue: ${a.title}"
                 "due" -> "Due soon: ${a.title}"
-                "warranty" -> "${a.title}: ${a.subtitle}"
+                "warranty", "claim" -> "${a.title}: ${a.subtitle}"
                 else -> a.title
             }
             text + if (same.size > 1) " (+${same.size - 1} more)" else ""
@@ -176,7 +177,7 @@ object ReadyReminderScheduler {
         val r = FieldsteadRepository.get(context.applicationContext)
         val alerts = ReadyReadinessCalculator.planAlerts(
             r.householdSettings.first(), r.customizeSettings.first(), r.inventoryItems.first(), r.listsWithItems.first(), r.tasks.first(),
-            r.medications.first(), r.powerStations.first(), r.generators.first(), r.vehicles.first(), r.equipmentDocs.first(), tasksDueWithin = 3L
+            r.medications.first(), r.powerStations.first(), r.generators.first(), r.vehicles.first(), r.equipmentDocs.first(), tasksDueWithin = 3L, crisisLog = r.crisisLog.first()
         )
         val active = r.scenariosWithSteps.first().map { it.scenario }.filter { it.active }
         val lines = listOfNotNull(active.takeIf { it.isNotEmpty() }?.let { on -> "Active crisis: ${on.joinToString { it.name }}" }) + reminderLines(alerts, settings)
@@ -189,6 +190,7 @@ object ReadyReminderScheduler {
             "manuals" -> ROUTE_MANUALS
             "power" -> ROUTE_POWER
             "tasks" -> ROUTE_TASKS
+            "recovery" -> ROUTE_RECOVERY
             else -> ROUTE_DASHBOARD
         }
         return lines to route

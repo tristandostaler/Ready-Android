@@ -52,11 +52,11 @@ sealed interface PhoneTransferState {
     data class Failed(val export: Boolean, val message: String) : PhoneTransferState
 }
 
-private fun PhoneTransferResult.contents() = contents(maps, tiles, attachments, chats, bytes)
+private fun PhoneTransferResult.contents() = contents(maps, tiles, attachments, chats, library, bytes)
 
-private fun contents(maps: Int, tiles: Int, attachments: Int, chats: Int, bytes: Long): String {
+private fun contents(maps: Int, tiles: Int, attachments: Int, chats: Int, library: Int, bytes: Long): String {
     fun n(count: Int, one: String, many: String = one + "s") = "$count ${if (count == 1) one else many}"
-    return listOf(n(maps, "map file"), n(tiles, "saved map tile"), n(attachments, "attachment"), n(chats, "assistant chat")).joinToString(", ") +
+    return listOf(n(maps, "map file"), n(tiles, "saved map tile"), n(attachments, "attachment"), n(library, "library file"), n(chats, "assistant chat")).joinToString(", ") +
         " (${sizeLabel(bytes)})"
 }
 
@@ -105,7 +105,7 @@ fun PhoneTransferDialogs(
                 title = { Text("Export phone data") },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(contents(s.maps, s.tiles, s.attachments, s.chats, s.bytes), style = MaterialTheme.typography.bodyMedium)
+                        Text(contents(s.maps, s.tiles, s.attachments, s.chats, s.library, s.bytes), style = MaterialTheme.typography.bodyMedium)
                         if (warning != null) {
                             Text(warning, style = MaterialTheme.typography.bodySmall, color = LocalFieldsteadStatusColors.current.critical)
                             if (s.hubConnected) TextButton(onClick = { onDismiss(); onSync() }) { Text("Sync now") }

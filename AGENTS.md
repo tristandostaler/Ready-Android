@@ -87,6 +87,11 @@ Everything is under `app/src/main/java/com/example/`.
 | `data/remote/HomeAssistantAuthClient.kt` | Signing in to a Hub that runs behind Home Assistant ingress |
 | `data/remote/ReadyAiService.kt` | The assistant: through the Hub, or directly to an OpenAI-compatible server (Ollama, LM Studio, DeepSeek) |
 | `data/model/` | Typed views of records, parsed from their JSON. `ReadyModels.kt` has `ReadyCollections`, the list of synced collections |
+| `data/repository/PhoneLibrary.kt` | The library: files in `noBackupFilesDir/library` with their list in `index.json` (not Room), resumable downloads, archives read where they are, the Hub's shelf (`/api/library`), search, sending to the Hub. `notifications/LibraryWorker.kt` runs its queue in the background |
+| `data/repository/LibrarySources.kt`, `ui/screens/LibraryReader.kt`, `ui/screens/LibraryScreen.kt` | What the reader shows page by page (archive, book, file, or read from the Hub), the reader (a WebView that gets everything from `libraryResponse`), and the Library page |
+| `data/local/ZimFile.kt`, `EpubBook.kt`, `LibraryCatalog.kt` | Readers of Kiwix archives, EPUBs and the Kiwix catalogue. Ported from the Hub's `server/zim.mjs`, `server/epub.mjs` and `shared/library-catalog.mjs`: change both. The test archives come from the Hub's `test/lib/archives.mjs` |
+| `data/local/LibraryIndex.kt` | Full-text search of the library: FTS4 (Android has no FTS5 on every version), `texts.db` for books, a contentless `<id>.idx` for each archive |
+| `ui/screens/RecoveryScreen.kt` | Recovery & claims (from the crisis log), its entry form, and the stay-or-go plan |
 | `data/local/PictureRouter.kt` | Offline route planner: finds roads by colour in a picture of the map and searches a route over them; the saved format of a route's `shape`; GPX. Ported from the Hub's `shared/pictureroute.mjs`: change both, and keep both test files the same |
 | `ui/screens/MapRoutes.kt` | The planner on the map: draws the part of the map around a leg into a picture (tiles or GeoPDF), works out legs one by one, touch editing, the panel and the list of saved routes |
 | `data/local/` | Room database and DAOs, DataStore preferences (`ThemePreferences.kt`: Hub connection, AI, household and look), built-in templates and guides, calculators, map files, exports |
@@ -138,7 +143,11 @@ Everything is under `app/src/main/java/com/example/`.
   changes, change the other. Menus also follow the Hub's order.
 - **Category names are editable.** Never compare with a hard-coded category such as "Water"; use
   `ReadyChoices.current.countsAs(...)`.
-- **`ReadyHubTemplates.kt` is generated** from the Hub's `server/templates.mjs`. Regenerate it, don't edit it.
+- **`ReadyHubTemplates.kt`, `ReadyBuiltInReference.kt` and `LibrarySuggestions.kt` are generated** from the Hub. Regenerate them, don't edit
+  them: `node --experimental-strip-types scripts/gen-hub-content.mjs ../shtf-planner`.
+- **Library pages are untrusted.** The reader has JavaScript, file and content access off, and `libraryResponse` answers every request, with
+  `LibraryPages.POLICY`, or refuses it: a page must never reach the internet or the app's files. Keep it so.
+- **zstd-jni stays at 1.5.7-6** until `compileSdk` is 37 or later: newer ones ask for it.
 - **Maps** (`OfflineMapScreen.kt`) draw their own tiles; there is no map library. Sources are `osm`, `hub<id>`, `local<id>`
   (MBTiles file on the phone) and `pdf<id>` (GeoPDF). Every tile viewed is saved for offline use. A tile that is not on the
   phone is replaced by the closest coarser saved one, enlarged. OpenStreetMap forbids bulk downloads: keep the

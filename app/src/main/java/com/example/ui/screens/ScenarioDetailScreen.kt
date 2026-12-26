@@ -92,7 +92,6 @@ import com.example.ui.theme.LocalFieldsteadStatusColors
 import kotlin.math.roundToInt
 
 private val ScenarioPhases = ScenarioPhase.ORDERED
-private val CrisisLogKinds = listOf("note", "checkin", "decision", "radio", "supplies", "medical", "damage")
 // Same values as the Hub's scenarios schema (anything else makes the Hub reject the change).
 private val ScenarioCategories = listOf("natural", "infrastructure", "health", "economic", "security", "personal")
 private val ScenarioStrategies = listOf("shelter-in-place", "evacuate", "either")
@@ -110,8 +109,8 @@ fun ScenarioDetailScreen(
     onUpdateStep: (Long, String, String, String, String) -> Unit,
     onDeleteStep: (Long) -> Unit,
     onDeleteScenario: (Long) -> Unit,
-    onAddCrisisLog: (String, String, String, String, String) -> Unit,
-    onUpdateCrisisLog: (Long, String, String, String, String, String) -> Unit,
+    /** Adds an entry (null) or changes one. */
+    onSaveCrisisLog: (Long?, org.json.JSONObject) -> Unit,
     onDeleteCrisisLog: (Long) -> Unit,
     members: List<ReadyMember> = emptyList(),
     onCheckIn: (String) -> Unit = {},
@@ -664,7 +663,9 @@ fun ScenarioDetailScreen(
                                             val meta = listOfNotNull(
                                                 entry.who.takeIf { it.isNotBlank() }?.let { "Who: $it" },
                                                 entry.place.takeIf { it.isNotBlank() }?.let { "Where: $it" },
-                                                entry.channel.takeIf { it.isNotBlank() }?.let { "Ch: $it" }
+                                                entry.channel.takeIf { it.isNotBlank() }?.let { "Ch: $it" },
+                                                entry.amount?.let { recoveryNumber(it) },
+                                                entry.reference.takeIf { it.isNotBlank() }?.let { "#$it" }
                                             ).joinToString(" • ")
                                             if (meta.isNotBlank()) {
                                                 Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
@@ -864,47 +865,15 @@ fun ScenarioDetailScreen(
         )
     }
 
-    // Add / Edit Crisis Log Dialog
     if (showAddLog || editingLog != null) {
-        val target = editingLog
-        var kind by remember(target?.id) { mutableStateOf(target?.kind ?: "note") }
-        var text by remember(target?.id) { mutableStateOf(target?.text ?: "") }
-        var who by remember(target?.id) { mutableStateOf(target?.who ?: "") }
-        var place by remember(target?.id) { mutableStateOf(target?.place ?: "") }
-        var channel by remember(target?.id) { mutableStateOf(target?.channel ?: "") }
-        AlertDialog(
-            onDismissRequest = { showAddLog = false; editingLog = null },
-            title = { Text(if (target == null) "Log Crisis Event" else "Edit Crisis Event") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(CrisisLogKinds) { k ->
-                            FilterChip(selected = kind.equals(k, true), onClick = { kind = k }, label = { Text(k.uppercase()) })
-                        }
-                    }
-                    OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("What happened? *") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = who, onValueChange = { who = it }, label = { Text("Who (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = place, onValueChange = { place = it }, label = { Text("Location (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = channel, onValueChange = { channel = it }, label = { Text("Radio Channel (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    if (text.isNotBlank()) {
-                        if (target == null) {
-                            onAddCrisisLog(kind, text.trim(), who.trim(), place.trim(), channel.trim())
-                        } else {
-                            onUpdateCrisisLog(target.id, kind, text.trim(), who.trim(), place.trim(), channel.trim())
-                        }
-                        showAddLog = false
-                        editingLog = null
-                    }
-                }) { Text(if (target == null) "Log Offline" else "Save") }
-            },
-            dismissButton = { TextButton(onClick = { showAddLog = false; editingLog = null }) { Text("Cancel") } }
+        CrisisLogDialog(
+            entry = editingLog,
+            onDismiss = { showAddLog = false; editingLog = null },
+            onSave = { fields ->
+                onSaveCrisisLog(editingLog?.id, fields)
+                showAddLog = false
+                editingLog = null
+            }
         )
     }
 

@@ -1,7 +1,7 @@
 package com.example.data.local
 
 // GENERATED from shtf-planner/server/templates.mjs — same starter content as the web app.
-// Regenerate rather than editing by hand.
+// Regenerate rather than editing by hand: scripts/gen-hub-content.mjs
 
 object ReadyHubTemplates {
     val SCENARIOS: List<ScenarioTemplate> = listOf(
@@ -66,7 +66,8 @@ object ReadyHubTemplates {
                 ScenarioStepTemplate("during", "Avoid travel; if stranded, stay in the car and run engine 10 min/hour with window cracked", priority = "normal"),
                 ScenarioStepTemplate("after", "Check pipes for cracks before turning water back on", priority = "normal"),
                 ScenarioStepTemplate("after", "Clear vents and exhaust pipes of snow", priority = "high"),
-                ScenarioStepTemplate("after", "Check roof for snow load", priority = "normal")
+                ScenarioStepTemplate("after", "Check roof for snow load", priority = "normal"),
+                ScenarioStepTemplate("after", "Work through the \"Recovery after an emergency\" list; log damage, expenses and claims", priority = "high")
             )
         ),
         ScenarioTemplate(
@@ -99,7 +100,8 @@ object ReadyHubTemplates {
                 ScenarioStepTemplate("after", "Avoid floodwater — contamination and live wires", priority = "critical"),
                 ScenarioStepTemplate("after", "Document damage with photos before cleanup", priority = "normal"),
                 ScenarioStepTemplate("after", "Check on neighbors", priority = "normal"),
-                ScenarioStepTemplate("after", "Boil water until advisory lifted", priority = "normal")
+                ScenarioStepTemplate("after", "Boil water until advisory lifted", priority = "normal"),
+                ScenarioStepTemplate("after", "Work through the \"Recovery after an emergency\" list; log damage, expenses and claims", priority = "high")
             )
         ),
         ScenarioTemplate(
@@ -129,7 +131,8 @@ object ReadyHubTemplates {
                 ScenarioStepTemplate("during", "Text, do not call — keep lines free", priority = "normal"),
                 ScenarioStepTemplate("after", "Inspect home for structural damage before re-entering", priority = "normal"),
                 ScenarioStepTemplate("after", "Photograph damage", priority = "normal"),
-                ScenarioStepTemplate("after", "Purify water if supply is suspect", priority = "normal")
+                ScenarioStepTemplate("after", "Purify water if supply is suspect", priority = "normal"),
+                ScenarioStepTemplate("after", "Work through the \"Recovery after an emergency\" list; log damage, expenses and claims", priority = "high")
             )
         ),
         ScenarioTemplate(
@@ -159,7 +162,8 @@ object ReadyHubTemplates {
                 ScenarioStepTemplate("during", "Check in at the evacuation center / with out-of-area contact", priority = "normal"),
                 ScenarioStepTemplate("after", "Return only when officials say it is safe", priority = "normal"),
                 ScenarioStepTemplate("after", "Wear N95 and gloves during cleanup — ash is toxic", priority = "normal"),
-                ScenarioStepTemplate("after", "Contact insurer, document losses", priority = "normal")
+                ScenarioStepTemplate("after", "Contact insurer, document losses", priority = "normal"),
+                ScenarioStepTemplate("after", "Work through the \"Recovery after an emergency\" list; log damage, expenses and claims", priority = "high")
             )
         ),
         ScenarioTemplate(
@@ -186,7 +190,8 @@ object ReadyHubTemplates {
                 ScenarioStepTemplate("during", "Signal for help from the roof if trapped", priority = "normal"),
                 ScenarioStepTemplate("after", "Throw away food that touched floodwater", priority = "normal"),
                 ScenarioStepTemplate("after", "Boil or treat water until declared safe", priority = "high"),
-                ScenarioStepTemplate("after", "Dry out within 48h to prevent mold", priority = "normal")
+                ScenarioStepTemplate("after", "Dry out within 48h to prevent mold", priority = "normal"),
+                ScenarioStepTemplate("after", "Work through the \"Recovery after an emergency\" list; log damage, expenses and claims", priority = "high")
             )
         ),
         ScenarioTemplate(
@@ -304,6 +309,7 @@ object ReadyHubTemplates {
             likelihood = 1,
             impact = 5,
             durationDays = 90,
+            waterDays = 14,
             strategy = "either",
             triggers = "Region-wide outage > 72h with no restoration plan; fuel deliveries stop.",
             steps = listOf(
@@ -346,7 +352,8 @@ object ReadyHubTemplates {
                 ScenarioStepTemplate("during", "Meet at the designated spot outside", priority = "normal"),
                 ScenarioStepTemplate("during", "Never go back in for belongings or pets", priority = "normal"),
                 ScenarioStepTemplate("after", "Call insurer; arrange temporary housing", priority = "normal"),
-                ScenarioStepTemplate("after", "Replace documents using your off-site copies", priority = "normal")
+                ScenarioStepTemplate("after", "Replace documents using your off-site copies", priority = "normal"),
+                ScenarioStepTemplate("after", "Work through the \"Recovery after an emergency\" list; log damage, expenses and claims", priority = "high")
             )
         ),
         ScenarioTemplate(
@@ -371,6 +378,78 @@ object ReadyHubTemplates {
                 ScenarioStepTemplate("during", "Watch for heat exhaustion / heat stroke signs", priority = "critical"),
                 ScenarioStepTemplate("during", "Never leave kids or pets in cars", priority = "normal"),
                 ScenarioStepTemplate("after", "Restock electrolytes and water", priority = "normal")
+            )
+        ),
+        ScenarioTemplate(
+            id = "cyber",
+            title = "Cyberattack / payment outage",
+            icon = "💳",
+            severity = "medium",
+            summary = "Card payments, banking apps, phone networks or whole services down for days because of an attack or a failed update. Power and roads still work, but shops take cash only and pharmacies cannot see prescriptions.",
+            category = "infrastructure",
+            likelihood = 3,
+            impact = 3,
+            durationDays = 5,
+            waterDays = 2,
+            strategy = "shelter-in-place",
+            triggers = "Cards refused in several shops; your bank or phone network confirms an outage; an account of yours is taken over.",
+            steps = listOf(
+                ScenarioStepTemplate("prepare", "Keep a week of essential spending at home in small bills", priority = "critical"),
+                ScenarioStepTemplate("prepare", "Keep an account and card at a second bank, on another card network", priority = "high"),
+                ScenarioStepTemplate("prepare", "Print account numbers and the phone numbers of your banks and insurers", priority = "high"),
+                ScenarioStepTemplate("prepare", "Print recovery codes for email, bank and password manager; keep them in a safe", priority = "high"),
+                ScenarioStepTemplate("prepare", "Keep half a tank of fuel: pumps need the payment network", priority = "normal"),
+                ScenarioStepTemplate("prepare", "Refill prescriptions early and keep a printed list with doses", priority = "high"),
+                ScenarioStepTemplate("prepare", "Save offline maps and the documents you need on your phone", priority = "normal"),
+                ScenarioStepTemplate("prepare", "Back up important files to a drive that stays unplugged", priority = "normal"),
+                ScenarioStepTemplate("trigger", "Check another card, another shop and the news before assuming it is only you", priority = "normal"),
+                ScenarioStepTemplate("trigger", "Withdraw some cash early if machines still work; do not wait in a crowd for it", priority = "normal"),
+                ScenarioStepTemplate("trigger", "Pay for what you need now: medication, fuel, food for a few days", priority = "high"),
+                ScenarioStepTemplate("trigger", "Do not click links or call numbers in messages about the outage; use the number on your card", priority = "critical"),
+                ScenarioStepTemplate("during", "Spend cash slowly and ask for change; keep receipts", priority = "normal"),
+                ScenarioStepTemplate("during", "Note payments you could not make, with date and amount", priority = "normal"),
+                ScenarioStepTemplate("during", "Use the phone, radio or a visit instead of apps to reach family", priority = "normal"),
+                ScenarioStepTemplate("during", "Never give a code, password or remote access to someone who contacts you", priority = "critical"),
+                ScenarioStepTemplate("after", "Check bank and card statements line by line for two months", priority = "high"),
+                ScenarioStepTemplate("after", "Change passwords of affected accounts, starting with email", priority = "high"),
+                ScenarioStepTemplate("after", "Ask for late fees caused by the outage to be cancelled", priority = "normal"),
+                ScenarioStepTemplate("after", "Refill the cash you used", priority = "normal"),
+                ScenarioStepTemplate("after", "Write down what was missing for next time", priority = "normal")
+            )
+        ),
+        ScenarioTemplate(
+            id = "stranded",
+            title = "Stranded or lost",
+            icon = "🧭",
+            severity = "high",
+            summary = "Car stuck in snow or on an empty road, lost on a hike, or stuck far from home with no transport. Most people are found within a day or two if someone knows where to look.",
+            category = "personal",
+            likelihood = 3,
+            impact = 4,
+            durationDays = 2,
+            strategy = "shelter-in-place",
+            triggers = "You cannot continue safely, or you no longer know where you are.",
+            steps = listOf(
+                ScenarioStepTemplate("prepare", "Tell someone where you go, by which route and when to raise the alarm", priority = "critical"),
+                ScenarioStepTemplate("prepare", "Keep a winter / breakdown kit in the car all year", priority = "high"),
+                ScenarioStepTemplate("prepare", "On any hike carry water, a warm layer, a rain shell, a light, a whistle and a map", priority = "high"),
+                ScenarioStepTemplate("prepare", "Download the map of the area before you leave", priority = "normal"),
+                ScenarioStepTemplate("prepare", "Teach children: stay in one place, hug a tree, answer searchers", priority = "high"),
+                ScenarioStepTemplate("prepare", "Know how to send your position by text, or from your phone's satellite SOS if it has one", priority = "normal"),
+                ScenarioStepTemplate("trigger", "Stop. Sit down, drink, think about how you got here before you walk", priority = "critical"),
+                ScenarioStepTemplate("trigger", "Call or text for help with your coordinates while the battery lasts; a text can get through when a call cannot", priority = "critical"),
+                ScenarioStepTemplate("trigger", "Stay with the vehicle: it is shelter and far easier to find than a person", priority = "critical"),
+                ScenarioStepTemplate("trigger", "Put on dry, warm layers before you feel cold", priority = "high"),
+                ScenarioStepTemplate("during", "In snow: clear the exhaust pipe first, then run the engine about 10 minutes an hour with a window slightly open", priority = "critical"),
+                ScenarioStepTemplate("during", "Make yourself visible: hood up, bright cloth, light at night, three whistle blasts", priority = "high"),
+                ScenarioStepTemplate("during", "Insulate yourself from the ground; huddle together", priority = "normal"),
+                ScenarioStepTemplate("during", "Drink water; do not eat snow without melting it", priority = "normal"),
+                ScenarioStepTemplate("during", "Keep the phone warm and off between tries", priority = "normal"),
+                ScenarioStepTemplate("during", "If you must move, leave a note with the time and direction, and mark your way", priority = "normal"),
+                ScenarioStepTemplate("after", "Tell everyone who was looking that you are safe", priority = "high"),
+                ScenarioStepTemplate("after", "Get checked for frostbite, dehydration or injuries", priority = "normal"),
+                ScenarioStepTemplate("after", "Refill the car kit and pack", priority = "normal"),
+                ScenarioStepTemplate("after", "Write down what was missing for next time", priority = "normal")
             )
         )
     )
@@ -610,6 +689,152 @@ object ReadyHubTemplates {
                 KitItemTemplate("Glow sticks", 10.0, "", "", priority = "normal", notes = ""),
                 KitItemTemplate("List of what to unplug", 1.0, "", "", priority = "normal", notes = "")
             )
+        ),
+        KitTemplate(
+            id = "tonight",
+            name = "Tonight: 8 free things",
+            kind = "checklist",
+            description = "One evening, nothing to buy. Each takes 5 to 15 minutes.",
+            icon = "🌙",
+            items = listOf(
+                KitItemTemplate("Fill clean bottles and jugs with tap water: 4 L (1 gal) per person per day, for 3 days", 1.0, "", "", priority = "critical", notes = ""),
+                KitItemTemplate("Write the phone numbers you need on paper, one copy per wallet", 1.0, "", "", priority = "critical", notes = ""),
+                KitItemTemplate("Choose someone who lives far away as the contact everyone texts", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Agree on two meeting places: outside the home and outside the neighborhood", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Find the water, gas and electricity shut-offs; note where they are in Ready", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Press the test button on every smoke and CO alarm", 1.0, "", "", priority = "critical", notes = ""),
+                KitItemTemplate("Put shoes and a light beside every bed", 1.0, "", "", priority = "normal", notes = ""),
+                KitItemTemplate("Photograph each room, your ID and insurance papers; keep a copy off the phone", 1.0, "", "", priority = "high", notes = "")
+            )
+        ),
+        KitTemplate(
+            id = "recovery",
+            name = "Recovery after an emergency",
+            kind = "checklist",
+            description = "What to do after it passes, by phase. Log damage, expenses and claims under Recovery & claims on the Scenarios page.",
+            icon = "🏗️",
+            items = listOf(
+                KitItemTemplate("Everyone accounted for, injuries treated, family told", 1.0, "", "1. First 24 hours", priority = "critical", notes = ""),
+                KitItemTemplate("Do not enter until it is safe: check for gas smell, sagging ceilings, downed lines, water near outlets", 1.0, "", "1. First 24 hours", priority = "critical", notes = ""),
+                KitItemTemplate("Photograph and film all damage before you move or clean anything", 1.0, "", "1. First 24 hours", priority = "critical", notes = ""),
+                KitItemTemplate("Prevent further damage: cover openings, shut off water, move things to a dry place; keep the receipts", 1.0, "", "1. First 24 hours", priority = "high", notes = ""),
+                KitItemTemplate("Call your insurer and write down the claim number, the name and the time", 1.0, "", "1. First 24 hours", priority = "high", notes = ""),
+                KitItemTemplate("Throw out food that got warm or touched floodwater; use safe water only", 1.0, "", "1. First 24 hours", priority = "high", notes = ""),
+                KitItemTemplate("Start drying within 24 to 48 hours: mold grows fast", 1.0, "", "2. First week", priority = "high", notes = ""),
+                KitItemTemplate("List what was lost or damaged: item, age, price, photo", 1.0, "", "2. First week", priority = "high", notes = ""),
+                KitItemTemplate("Keep every receipt: lodging, meals, fuel, repairs, tools", 1.0, "", "2. First week", priority = "high", notes = ""),
+                KitItemTemplate("Apply for government and Red Cross help; note the deadlines", 1.0, "", "2. First week", priority = "high", notes = ""),
+                KitItemTemplate("Ask your bank, landlord and utilities to postpone payments before you miss one", 1.0, "", "2. First week", priority = "normal", notes = ""),
+                KitItemTemplate("Ask your insurer what it pays for living elsewhere", 1.0, "", "2. First week", priority = "normal", notes = ""),
+                KitItemTemplate("Replace lost medication, glasses and medical devices", 1.0, "", "2. First week", priority = "high", notes = ""),
+                KitItemTemplate("Beware of door-to-door contractors: no full payment up front, check license and insurance", 1.0, "", "2. First week", priority = "high", notes = ""),
+                KitItemTemplate("Get two or three written repair quotes", 1.0, "", "3. First month", priority = "normal", notes = ""),
+                KitItemTemplate("Read the insurer's offer line by line; dispute in writing what is missing", 1.0, "", "3. First month", priority = "high", notes = ""),
+                KitItemTemplate("Replace ID, titles and other lost documents", 1.0, "", "3. First month", priority = "normal", notes = ""),
+                KitItemTemplate("Check statements for fraud: scams follow disasters", 1.0, "", "3. First month", priority = "normal", notes = ""),
+                KitItemTemplate("Watch how everyone sleeps, eats and copes, children too; ask for help early", 1.0, "", "3. First month", priority = "high", notes = ""),
+                KitItemTemplate("Restock water, food, batteries, fuel and first aid", 1.0, "", "3. First month", priority = "high", notes = ""),
+                KitItemTemplate("Ask about tax relief for losses and keep the papers", 1.0, "", "4. First year", priority = "normal", notes = ""),
+                KitItemTemplate("Close the claims still open; note the legal deadline to contest", 1.0, "", "4. First year", priority = "high", notes = ""),
+                KitItemTemplate("Rebuild stronger: valves, vents, roof, drainage", 1.0, "", "4. First year", priority = "normal", notes = ""),
+                KitItemTemplate("Review insurance: was the cover enough? Was flood or earthquake included?", 1.0, "", "4. First year", priority = "high", notes = ""),
+                KitItemTemplate("Update the plan with what you learned and run a drill", 1.0, "", "4. First year", priority = "normal", notes = "")
+            )
+        ),
+        KitTemplate(
+            id = "digital",
+            name = "Digital hardening",
+            kind = "checklist",
+            description = "An hour that makes account takeover and identity theft much harder. All free.",
+            icon = "🔐",
+            items = listOf(
+                KitItemTemplate("Unique password and two-step sign-in on your main email: it resets everything else", 1.0, "", "", priority = "critical", notes = ""),
+                KitItemTemplate("Two-step sign-in on bank, phone company and social accounts; an app or key rather than SMS where offered", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Use a password manager; write its main password on paper in a safe place", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Print recovery codes and keep them with your documents", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Set a SIM PIN, and a port-out / number-transfer lock with your phone company", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Freeze your credit files, or set a fraud alert where a freeze does not exist", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Turn on alerts for every card and bank transaction", 1.0, "", "", priority = "normal", notes = ""),
+                KitItemTemplate("Turn on automatic updates for phones, computers and the router", 1.0, "", "", priority = "normal", notes = ""),
+                KitItemTemplate("Turn on \"find my device\" and remote erase", 1.0, "", "", priority = "normal", notes = ""),
+                KitItemTemplate("Back up photos and documents to a drive you unplug, and test one restore", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Choose who can reach your accounts if you cannot (legacy contact)", 1.0, "", "", priority = "normal", notes = ""),
+                KitItemTemplate("Agree on a family code word for calls or messages asking for money", 1.0, "", "", priority = "high", notes = "")
+            )
+        ),
+        KitTemplate(
+            id = "renter",
+            name = "Renter / apartment kit",
+            kind = "kit",
+            description = "For homes you do not own: little storage, no drilling, neighbors above and below.",
+            icon = "🏢",
+            items = listOf(
+                KitItemTemplate("Stackable water containers that fit in a closet or under the bed", 2.0, "", "Water", priority = "critical", notes = ""),
+                KitItemTemplate("Food that needs no cooking (3 days)", 1.0, "", "Food", priority = "high", notes = ""),
+                KitItemTemplate("Headlamp for dark stairwells", 1.0, "", "Light", priority = "high", notes = ""),
+                KitItemTemplate("Lanterns instead of candles", 2.0, "", "Light", priority = "normal", notes = ""),
+                KitItemTemplate("Battery smoke and CO alarms you can take with you", 1.0, "", "Safety", priority = "critical", notes = ""),
+                KitItemTemplate("Small fire extinguisher (ABC)", 1.0, "", "Safety", priority = "high", notes = ""),
+                KitItemTemplate("Two stairwell routes walked and known; never the elevator in a fire", 1.0, "", "Safety", priority = "critical", notes = ""),
+                KitItemTemplate("Removable straps or putty for tall furniture", 1.0, "", "Safety", priority = "normal", notes = ""),
+                KitItemTemplate("Bucket toilet, bags and litter (no water means no flush)", 1.0, "", "Sanitation", priority = "high", notes = ""),
+                KitItemTemplate("Doorstop alarm or door wedge", 1.0, "", "Security", priority = "normal", notes = ""),
+                KitItemTemplate("Power bank instead of a generator", 1.0, "", "Power", priority = "high", notes = ""),
+                KitItemTemplate("Tenant insurance: the landlord's does not cover your things", 1.0, "", "Documents", priority = "high", notes = ""),
+                KitItemTemplate("Copy of the lease, landlord and superintendent numbers", 1.0, "", "Documents", priority = "normal", notes = ""),
+                KitItemTemplate("Move-in photos of every room", 1.0, "", "Documents", priority = "normal", notes = ""),
+                KitItemTemplate("Names of two neighbors you can count on", 1.0, "", "People", priority = "high", notes = "")
+            )
+        ),
+        KitTemplate(
+            id = "access",
+            name = "Disability & medical needs kit",
+            kind = "kit",
+            description = "For anyone who depends on equipment, medication, power or another person. Delete what does not apply.",
+            icon = "♿",
+            items = listOf(
+                KitItemTemplate("Two weeks of medication and a printed list with doses", 1.0, "", "Medical", priority = "critical", notes = ""),
+                KitItemTemplate("Spare supplies: catheters, dressings, test strips, tubing", 1.0, "", "Medical", priority = "critical", notes = ""),
+                KitItemTemplate("Cool pouch for medication that must stay cold", 1.0, "", "Medical", priority = "high", notes = ""),
+                KitItemTemplate("Medical alert bracelet or card", 1.0, "", "Medical", priority = "high", notes = ""),
+                KitItemTemplate("Backup battery for each powered device, tested for hours", 1.0, "", "Power", priority = "critical", notes = ""),
+                KitItemTemplate("Registered as a medical-priority customer with the power company", 1.0, "", "Power", priority = "high", notes = ""),
+                KitItemTemplate("Written plan of where to go if power is out longer than the battery", 1.0, "", "Power", priority = "critical", notes = ""),
+                KitItemTemplate("Manual wheelchair, cane or walker as a backup", 1.0, "", "Mobility", priority = "high", notes = ""),
+                KitItemTemplate("Tire patch kit, gloves, tools for the chair", 1.0, "", "Mobility", priority = "normal", notes = ""),
+                KitItemTemplate("Evacuation chair or carrying method practiced", 1.0, "", "Mobility", priority = "high", notes = ""),
+                KitItemTemplate("Spare hearing-aid batteries, glasses, magnifier", 1.0, "", "Communication", priority = "high", notes = ""),
+                KitItemTemplate("Picture or text board, pen and paper", 1.0, "", "Communication", priority = "normal", notes = ""),
+                KitItemTemplate("Alerts that flash or vibrate", 1.0, "", "Communication", priority = "normal", notes = ""),
+                KitItemTemplate("Card explaining how to help me", 1.0, "", "Communication", priority = "high", notes = ""),
+                KitItemTemplate("Three helpers with a key who know the equipment", 1.0, "", "People", priority = "critical", notes = ""),
+                KitItemTemplate("Registered with the local list for evacuation help, if there is one", 1.0, "", "People", priority = "normal", notes = ""),
+                KitItemTemplate("Food, leash and papers for the service animal", 1.0, "", "People", priority = "normal", notes = "")
+            )
+        ),
+        KitTemplate(
+            id = "senior_alone",
+            name = "Older adult living alone",
+            kind = "checklist",
+            description = "Fill it in together during one visit.",
+            icon = "👵",
+            items = listOf(
+                KitItemTemplate("A daily check-in: who calls, at what time, and what happens with no answer", 1.0, "", "", priority = "critical", notes = ""),
+                KitItemTemplate("Two people nearby have a key", 1.0, "", "", priority = "critical", notes = ""),
+                KitItemTemplate("Large-print contact list by the phone and on the fridge", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Medication list on the fridge, two weeks in reserve", 1.0, "", "", priority = "critical", notes = ""),
+                KitItemTemplate("Way to call for help from the floor: pendant, watch or phone in a pocket", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("A phone that works in an outage", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Lights that turn on by themselves in the hall, stairs and bathroom", 1.0, "", "", priority = "normal", notes = ""),
+                KitItemTemplate("Loose rugs removed, grab bars in the bathroom", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Smoke and CO alarms tested, loud enough to wake them", 1.0, "", "", priority = "critical", notes = ""),
+                KitItemTemplate("Safe heating, and somewhere cool to go in a heat wave", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Water in small bottles they can lift", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Food they can open and prepare without power", 1.0, "", "", priority = "normal", notes = ""),
+                KitItemTemplate("Go-bag by the door: glasses, hearing aids, medication, papers", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Scam rule: hang up, then call family on the usual number", 1.0, "", "", priority = "high", notes = ""),
+                KitItemTemplate("Who drives them if they must leave", 1.0, "", "", priority = "critical", notes = "")
+            )
         )
     )
 
@@ -649,5 +874,26 @@ object ReadyHubTemplates {
         listOf("Password / account recovery list (secured)", "Financial", "normal", "Regain access to accounts; store securely."),
         listOf("School / daycare release forms", "Family & Pets", "normal", "Authorize who can pick up children."),
         listOf("Professional licenses & diplomas", "Identity", "low", "Work in a new location after displacement.")
+    )
+
+    /** Recurring maintenance and drills. */
+    val TASKS: List<TaskTemplate> = listOf(
+        TaskTemplate("Rotate stored water", "Water", 180, "high"),
+        TaskTemplate("Check food expiry dates & rotate (FIFO)", "Food", 90, "high"),
+        TaskTemplate("Test smoke & CO alarms", "Safety", 30, "critical"),
+        TaskTemplate("Replace smoke alarm batteries", "Safety", 365, "high"),
+        TaskTemplate("Inspect go-bags; update clothes for season", "Kits", 180, "high"),
+        TaskTemplate("Check battery stock & test flashlights/radio", "Power", 90, "normal"),
+        TaskTemplate("Run generator under load for 20 min", "Power", 30, "normal"),
+        TaskTemplate("Stabilize / rotate stored fuel", "Fuel", 180, "normal"),
+        TaskTemplate("Refresh printed contact list & documents", "Documents", 180, "normal"),
+        TaskTemplate("Family emergency drill (fire / evacuation)", "Drills", 180, "high"),
+        TaskTemplate("Check fire extinguisher pressure", "Safety", 90, "normal"),
+        TaskTemplate("Review and update meds & first aid kit", "Medical", 90, "high"),
+        TaskTemplate("Recharge power banks", "Power", 60, "normal"),
+        TaskTemplate("Test radios / comms check with family", "Comms", 90, "normal"),
+        TaskTemplate("Review insurance coverage", "Financial", 365, "normal"),
+        TaskTemplate("Offline drill: internet off, find 3 answers in Ready, the binder and the library", "Drills", 90, "normal"),
+        TaskTemplate("Digital check-up: recovery codes, SIM PIN, credit freeze, backup restore", "Security", 365, "high")
     )
 }

@@ -159,6 +159,23 @@ class PhoneTransferTest {
     }
 
     @Test
+    fun theLibraryMovesToo() = runBlocking {
+        val lib = repo.library
+        val wiki = lib.import(Uri.fromFile(File(javaClass.getResource("/library/sample.zim")!!.toURI())), false)
+        val note = lib.import(Uri.fromFile(File(context.cacheDir, "well.txt").apply { writeText("The pump needs priming") }), false)
+        lib.update(wiki.id, "Our wiki", "Survival")
+        val out = repo.phoneTransfer.export(Uri.fromFile(saved), "correct horse", none)
+        assertEquals(2, out.library)
+        listOf(wiki, note).forEach { lib.delete(it.id) }
+        repeat(2) { repo.importPhoneData(Uri.fromFile(saved), "correct horse", none) }
+        val got = lib.items.value.associateBy { it.kind }
+        assertEquals("nothing twice", 2, lib.items.value.size)
+        assertEquals("Our wiki" to "Survival", got["zim"]!!.let { it.title to it.category })
+        assertTrue(lib.fileOf(got["zim"]!!).isFile)
+        assertEquals(listOf(got["text"]!!.key), lib.search("priming").map { it.key })
+    }
+
+    @Test
     fun aNewerTileIsKept() = runBlocking {
         file("map_tiles/osm-v2/1/1/1.tile", byteArrayOf(1), modified = 1_000_000)
         repo.phoneTransfer.export(Uri.fromFile(saved), "correct horse", none)

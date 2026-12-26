@@ -44,6 +44,7 @@ import com.example.data.model.ReadyCashStash
 import com.example.data.model.ReadyCollections
 import com.example.data.model.ReadyContact
 import com.example.data.model.ReadyCrisisLogEntry
+import com.example.data.model.ReadyGoPlan
 import com.example.data.model.ReadyDashboardMetrics
 import com.example.data.model.ReadyDateUtil
 import com.example.data.model.ReadyDocument
@@ -266,6 +267,9 @@ class FieldsteadRepository(
         val caps = cm.getNetworkCapabilities(active) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
+
+    /** On mobile data, or on a connection with a limit: large downloads ask first. */
+    fun isMetered(): Boolean = runCatching { (appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered }.getOrDefault(false)
 
     private fun registerConnectivityMonitor() {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -1391,6 +1395,7 @@ class FieldsteadRepository(
             mutationDao.clearAll()
             conflictDao.clearAll()
             snapshotDao.clearAll()
+            library.forgetHub()
             if (recordDao.countAll() == 0) {
                 recordDao.upsertAll(ReadySeedData.starterRecords())
             }
@@ -1879,6 +1884,9 @@ class FieldsteadRepository(
                     }
                 }
 
+                // Meeting points that were just created now have an id the Hub knows.
+                runCatching { pushPendingPlanSettings(activeConfig, onNewCookie) }
+
                 // Phase 3: Refresh latest Hub bootstrap (if we pushed anything) and make Hub the source of truth
                 _syncMessage.value = "Updating from Ready Hub…"
                 val finalBootstrap = if (pushedCount > 0) {
@@ -2082,6 +2090,10 @@ class FieldsteadRepository(
                 val mapped = idRemap[ReadyCollections.MEMBERS to oldMemberId]
                 if (mapped != null) obj.put("member_id", mapped)
             }
+            ReadyCollections.CRISIS_LOG -> {
+                val mapped = idRemap[ReadyCollections.SCENARIOS to obj.optLong("scenario_id", 0L)]
+                if (mapped != null) obj.put("scenario_id", mapped)
+            }
         }
         return obj.toString()
     }
@@ -2091,13 +2103,14 @@ class FieldsteadRepository(
         oldParentId: Long,
         newParentId: Long
     ) {
-        val (childCollection, fkField) = when (parentCollection) {
-            ReadyCollections.LISTS -> ReadyCollections.LIST_ITEMS to "list_id"
-            ReadyCollections.SCENARIOS -> ReadyCollections.SCENARIO_STEPS to "scenario_id"
-            ReadyCollections.MEMBERS -> ReadyCollections.MEDICATIONS to "member_id"
+        if (parentCollection == ReadyCollections.MEETING_POINTS) return remapGoPoints(oldParentId, newParentId)
+        val (childCollections, fkField) = when (parentCollection) {
+            ReadyCollections.LISTS -> listOf(ReadyCollections.LIST_ITEMS) to "list_id"
+            ReadyCollections.SCENARIOS -> listOf(ReadyCollections.SCENARIO_STEPS, ReadyCollections.CRISIS_LOG) to "scenario_id"
+            ReadyCollections.MEMBERS -> listOf(ReadyCollections.MEDICATIONS) to "member_id"
             else -> return
         }
-        val children = recordDao.getAllForCollection(childCollection)
+        val children = childCollections.flatMap { recordDao.getAllForCollection(it) }
         children.forEach { child ->
             val j = runCatching { JSONObject(child.payloadJson) }.getOrNull() ?: return@forEach
             if (j.optLong(fkField, 0L) == oldParentId) {
@@ -2458,6 +2471,17 @@ class FieldsteadRepository(
                                 "Updated goals" to JSONObject().put("ok", true).put("target_days", updated.targetDays).toString()
                             }
 
+                            "search_library" -> {
+                                val q = args.optString("query", "").trim()
+                                val res = library.forAssistant(q)
+                                (if (q.isEmpty()) "Library" else "Library: $q") to res.toString()
+                            }
+
+                            "read_library" -> {
+                                val res = library.readForAssistant(args.optLong("id"), args.optString("path", ""), args.optInt("page", 0), args.optInt("part", 1))
+                                "Read ${res.optString("title")}" to res.toString()
+                            }
+
                             "list_sync_conflicts" -> {
                                 val conflicts = conflictDao.getAll()
                                 val arr = JSONArray()
@@ -2778,10 +2802,32 @@ class FieldsteadRepository(
             .fold({ refreshHubAlerts(askService = source != "off") }, { Result.failure(it) })
     }
 
+    /** The stay-or-go plan points at meeting points: gives it the id the Hub chose for one made on the phone. */
+    private suspend fun remapGoPoints(oldId: Long, newId: Long) {
+        for (key in listOf("settings", "settings_pending")) {
+            val j = runCatching { JSONObject(snapshotDao.getSnapshot(key)?.payloadJson ?: "{}") }.getOrDefault(JSONObject())
+            val mine = ReadyGoPlan.POINT_KEYS.filter { j.optLong(it, 0L) == oldId }
+            if (mine.isEmpty()) continue
+            mine.forEach { j.put(it, newId) }
+            snapshotDao.upsert(CachedSnapshotEntity(key, j.toString(), System.currentTimeMillis()))
+        }
+    }
+
     private suspend fun pushPendingPlanSettings(cfg: ServerConfig, onNewCookie: suspend (String) -> Unit) {
         val pending = pendingPlanSettings()
+        // A meeting point the Hub does not have yet: sent once it does.
+        ReadyGoPlan.POINT_KEYS.forEach { if (pending.optLong(it, 0L) < 0L) pending.remove(it) }
         if (pending.length() == 0) return
-        apiClient.updateSettings(cfg, onNewCookie, pending.toString())
+        try {
+            apiClient.updateSettings(cfg, onNewCookie, pending.toString())
+        } catch (e: ReadyApiException) {
+            // A Hub older than 1.49 refuses everything because of the stay-or-go settings: they wait for its update.
+            val had = ReadyGoPlan.KEYS.filter { pending.has(it) }
+            if (e.statusCode != 400 || had.isEmpty()) throw e
+            had.forEach { pending.remove(it) }
+            if (pending.length() == 0) return
+            apiClient.updateSettings(cfg, onNewCookie, pending.toString())
+        }
         // Only clear what was sent; anything edited meanwhile stays queued.
         val after = pendingPlanSettings()
         val sent = pending.keys()
@@ -2990,13 +3036,18 @@ class FieldsteadRepository(
         request(fresh)
     }
 
+    private val hubAccess = object : HubVault.Hub {
+        override suspend fun reachable() = _isNetworkOnline.value && themePreferences.getServerConfigSnapshot().isConfigured
+        override suspend fun <T> call(request: suspend (ServerConfig) -> T): T = withHubSession(requireHub(), request)
+        override suspend fun saveCookie(cookie: String) = themePreferences.saveSessionCookie(cookie)
+    }
+
     /** The Hub's document vault: files opened with the vault password, and the copies kept on this phone. */
-    val vault: HubVault by lazy {
-        HubVault(appContext, repoScope, apiClient, object : HubVault.Hub {
-            override suspend fun reachable() = _isNetworkOnline.value && themePreferences.getServerConfigSnapshot().isConfigured
-            override suspend fun <T> call(request: suspend (ServerConfig) -> T): T = withHubSession(requireHub(), request)
-            override suspend fun saveCookie(cookie: String) = themePreferences.saveSessionCookie(cookie)
-        })
+    val vault: HubVault by lazy { HubVault(appContext, repoScope, apiClient, hubAccess) }
+
+    /** Books, guides and Kiwix archives: on this phone, and the way to the Hub's. */
+    val library: PhoneLibrary by lazy {
+        PhoneLibrary(appContext, repoScope, apiClient, hubAccess, schedule = { online -> com.example.notifications.LibraryWorker.enqueue(appContext, online) })
     }
 
     private val saveCookie: suspend (String) -> Unit = { c -> themePreferences.saveSessionCookie(c) }
@@ -3339,7 +3390,7 @@ class FieldsteadRepository(
     }.getOrDefault(emptyList())
 
     private val localMapStore by lazy { com.example.data.local.LocalMapStore(appContext) }
-    val phoneTransfer by lazy { PhoneTransfer(appContext, database, themePreferences, localMapStore) }
+    val phoneTransfer by lazy { PhoneTransfer(appContext, database, themePreferences, localMapStore, library) }
 
     /** Reads a file made by [PhoneTransfer], then gets the plan from the Hub if one is connected. */
     suspend fun importPhoneData(from: android.net.Uri, password: String, onProgress: (String, Float) -> Unit): PhoneTransferResult {

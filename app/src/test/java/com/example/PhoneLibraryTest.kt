@@ -1,0 +1,271 @@
+package com.example
+
+import android.content.Context
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.LibraryException
+import com.example.data.local.LibraryPages
+import com.example.data.local.ServerConfig
+import com.example.data.model.LibraryItem
+import com.example.data.remote.ReadyApiClient
+import com.example.data.repository.HubVault
+import com.example.data.repository.LibraryTarget
+import com.example.data.repository.PhoneLibrary
+import com.example.data.repository.source
+import com.example.ui.screens.LIBRARY_ORIGIN
+import com.example.ui.screens.libraryResponse
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.InetSocketAddress
+import java.util.concurrent.Executors
+
+/** The library on the phone: adding, downloading, searching and reading, with and without a Hub. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class PhoneLibraryTest {
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val dir = File(context.noBackupFilesDir, "library")
+    private var server: HttpServer? = null
+    private val answers = HashMap<String, (HttpExchange) -> Unit>()
+
+    private fun file(name: String) = File(javaClass.getResource("/library/$name")!!.toURI())
+    private fun uri(f: File) = Uri.fromFile(f)
+    private val base get() = "http://127.0.0.1:${server!!.address.port}"
+
+    private inner class FakeHub(val url: String?) : HubVault.Hub {
+        override suspend fun reachable() = url != null
+        override suspend fun <T> call(request: suspend (ServerConfig) -> T): T = if (url == null) throw IllegalStateException("No Hub") else request(ServerConfig(serverUrl = url))
+        override suspend fun saveCookie(cookie: String) {}
+    }
+    private fun library(hub: String? = null, catalog: String = "http://127.0.0.1:1") = PhoneLibrary(context, scope, ReadyApiClient(), FakeHub(hub), dir, catalog, retryMs = listOf(10, 10))
+
+    private fun serve(path: String, answer: (HttpExchange) -> Unit) {
+        answers[path] = answer
+        if (server == null) server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = Executors.newCachedThreadPool()
+            createContext("/") { x -> x.use { (answers[x.requestURI.path] ?: { it.sendResponseHeaders(404, -1) })(x) } }
+            start()
+        }
+    }
+    private fun HttpExchange.send(data: ByteArray, type: String = "application/octet-stream", code: Int = 200) { responseHeaders.add("Content-Type", type); sendResponseHeaders(code, data.size.toLong()); responseBody.write(data) }
+
+    private fun until(what: String, check: () -> Boolean) {
+        val end = System.currentTimeMillis() + 15_000
+        while (!check()) { if (System.currentTimeMillis() > end) throw AssertionError("Timed out: $what ${dir.resolve("index.json").takeIf { it.exists() }?.readText()}"); Thread.sleep(10) }
+    }
+
+    @After fun tearDown() { scope.cancel(); server?.stop(0) }
+
+    @Test
+    fun addsSearchesAndReadsFilesOfThePhone() = runBlocking {
+        val lib = library()
+        val zim = lib.import(uri(file("sample.zim")), inPlace = false)
+        val book = lib.import(uri(file("book.epub")), inPlace = false)
+        val note = lib.import(uri(File(context.cacheDir, "well.txt").apply { writeText("The hand pump needs priming in winter <b>") }), inPlace = false)
+        assertEquals("zim" to "Survival wiki", zim.kind to zim.title)
+        assertEquals("epub", book.kind)
+        assertFalse(book.title.isBlank())
+        until("indexing") { lib.item(zim.id)!!.fulltext == "ready" }
+
+        val germs = lib.search("germs").first { it.kind == "zim" }
+        assertEquals("C/Water", germs.path)
+        assertTrue(germs.snippet, germs.snippet.contains("**germs**"))
+        assertEquals("note", note.key, lib.search("priming").single().key)
+        assertTrue(lib.search("zzzz").isEmpty())
+        assertEquals("only in one item", listOf(zim.key), lib.search("water", zim.key).map { it.key }.distinct())
+
+        val s = lib.source(zim)
+        assertEquals("C/Water", s.home())
+        assertEquals("a redirect leads to the page's own address", LibraryTarget.Page("C/Water"), s.find("C/H2O"))
+        val r = libraryResponse(s, Uri.parse(LIBRARY_ORIGIN + "C/Water"), null, dark = false)
+        assertEquals(200, r.statusCode)
+        assertEquals("text/html", r.mimeType)
+        assertEquals(LibraryPages.POLICY, r.responseHeaders["Content-Security-Policy"])
+        assertTrue(r.data.readBytes().decodeToString().contains("Boiling kills germs"))
+        val part = libraryResponse(s, Uri.parse(LIBRARY_ORIGIN + "C/v.mp4"), "bytes=3-5", dark = false)
+        assertEquals(206 to "345", part.statusCode to part.data.readBytes().decodeToString())
+        assertEquals(404, libraryResponse(s, Uri.parse(LIBRARY_ORIGIN + "C/Nope"), null, false).statusCode)
+        assertEquals("nothing outside the library is asked for", 403, libraryResponse(s, Uri.parse("https://example.com/a.png"), null, false).statusCode)
+        assertEquals("an address that only starts alike", 403, libraryResponse(s, Uri.parse("https://library.ready.invalid.example.com/"), null, false).statusCode)
+
+        val e = lib.source(book)
+        assertTrue(e.spine.isNotEmpty() && e.home() == e.spine.first())
+        assertEquals(200, libraryResponse(e, Uri.parse(LIBRARY_ORIGIN + LibraryPages.encodePath(e.home())), null, true).statusCode)
+        val t = libraryResponse(lib.source(note), Uri.parse(LIBRARY_ORIGIN + "page"), null, false).data.readBytes().decodeToString()
+        assertTrue(t, t.contains("winter &#60;b&#62;"))
+
+        // The list survives a restart; deleting removes the file and its text.
+        lib.rememberPlace(zim.key, "C/Salt")
+        val again = library()
+        assertEquals("C/Salt", again.item(zim.id)!!.place)
+        again.delete(note.id)
+        assertNull(again.item(note.id))
+        until("file deleted") { !again.fileOf(note).exists() }
+        assertTrue(again.search("priming").isEmpty())
+    }
+
+    @Test
+    fun refusesWhatItCannotRead() = runBlocking {
+        val lib = library()
+        fun refused(name: String, data: ByteArray) = runCatching { runBlocking { lib.import(uri(File(context.cacheDir, name).apply { writeBytes(data) }), false) } }.exceptionOrNull()?.message.orEmpty()
+        assertTrue(refused("a.zip", byteArrayOf(0x50, 0x4b, 3, 4, 0, 0, 0, 0)).contains("can't show"))
+        assertTrue(refused("a.epub", "hello".toByteArray()).contains("EPUB"))
+        assertTrue(refused("cut.zim", file("sample.zim").readBytes().copyOf(700)).isNotEmpty())
+        assertTrue(lib.items.value.isEmpty())
+        assertTrue("nothing left behind", dir.listFiles().orEmpty().none { it.name.endsWith(".zim") || it.name.endsWith(".part") })
+    }
+
+    @Test
+    fun aDownloadGoesOnWhereItWasCut() = runBlocking {
+        val data = file("sample.zim").readBytes()
+        val ranges = ArrayList<String?>()
+        serve("/w.zim") { x ->
+            ranges.add(x.requestHeaders.getFirst("Range"))
+            x.responseHeaders.add("ETag", "\"1\"")
+            if (ranges.size == 1) { x.sendResponseHeaders(200, data.size.toLong()); x.responseBody.write(data, 0, 500); x.responseBody.flush(); runCatching { x.close() } }
+            else {
+                val from = Regex("\\d+").find(ranges.last()!!)!!.value.toInt()
+                x.responseHeaders.add("Content-Range", "bytes $from-${data.size - 1}/${data.size}")
+                x.send(data.copyOfRange(from, data.size), code = 206)
+            }
+        }
+        val lib = library()
+        val d = lib.download("$base/w.zim", category = "Survival")
+        until("download") { lib.item(d.id)!!.status == LibraryItem.READY }
+        assertNull(ranges[0])
+        assertTrue("$ranges", ranges[1]!!.startsWith("bytes=") && ranges.size == 2)
+        assertArrayEquals(data, lib.fileOf(lib.item(d.id)!!).readBytes())
+        assertEquals("Survival", lib.item(d.id)!!.category)
+        assertTrue("the same address is not downloaded twice", runCatching { lib.download("$base/w.zim") }.exceptionOrNull()!!.message!!.contains("already in the library"))
+    }
+
+    @Test
+    fun saysWhyADownloadFailed() {
+        serve("/page.pdf") { it.send("<!doctype html><html><body>Moved</body></html>".toByteArray(), "text/html") }
+        serve("/busy.pdf") { it.sendResponseHeaders(503, -1) }
+        val lib = library()
+        val gone = lib.download("$base/gone.epub")
+        val page = lib.download("$base/page.pdf")
+        val busy = lib.download("$base/busy.pdf")
+        until("answers") { listOf(gone, page).all { lib.item(it.id)!!.status == LibraryItem.ERROR } && lib.item(busy.id)!!.let { it.status == LibraryItem.QUEUED && it.error.isNotEmpty() } }
+        assertTrue(lib.item(gone.id)!!.error.contains("404"))
+        assertTrue(lib.item(page.id)!!.error, lib.item(page.id)!!.error.contains("web page instead"))
+        assertTrue(runCatching { lib.download("nonsense") }.exceptionOrNull() is LibraryException)
+        lib.pause(busy.id)
+        assertEquals(LibraryItem.PAUSED, lib.item(busy.id)!!.status)
+    }
+
+    @Test
+    fun listsCopiesAndFillsTheHubsLibrary() = runBlocking {
+        val data = file("sample.zim").readBytes()
+        val shelf = JSONArray().put(JSONObject().put("id", 4).put("title", "Hub wiki").put("kind", "zim").put("size", data.size).put("status", "ready").put("fulltext", "ready"))
+        val sent = ByteArrayOutputStream()
+        var renamed = ""
+        serve("/api/library") { it.send(JSONObject().put("items", shelf).toString().toByteArray(), "application/json") }
+        serve("/api/library/4/file") { it.send(data) }
+        serve("/api/library/uploads") { it.send("""{"id":"u1"}""".toByteArray(), "application/json") }
+        serve("/api/library/uploads/u1") { assertEquals("offset=${sent.size()}", it.requestURI.query); sent.write(it.requestBody.readBytes()); it.send("{}".toByteArray(), "application/json") }
+        serve("/api/library/uploads/u1/finish") { shelf.put(JSONObject().put("id", 5).put("title", "x").put("kind", "epub").put("size", sent.size()).put("status", "ready")); it.send("{}".toByteArray(), "application/json") }
+        serve("/api/library/5") { renamed = it.requestBody.readBytes().decodeToString(); it.send("{}".toByteArray(), "application/json") }
+
+        val lib = library(base)
+        lib.refreshHub()
+        val h = lib.hubItems.value.single()
+        assertEquals("hub:4" to true, h.key to h.onHub)
+        val copy = lib.saveFromHub(h)
+        until("copy") { lib.item(copy.id)!!.isReady }
+        assertArrayEquals(data, lib.fileOf(lib.item(copy.id)!!).readBytes())
+        assertEquals(copy.id, lib.copyOf(h)!!.id)
+
+        val book = lib.import(uri(file("book.epub")), false)
+        lib.update(book.id, "Our book", "Medical")
+        lib.sendToHub(book.id)
+        assertArrayEquals(file("book.epub").readBytes(), sent.toByteArray())
+        assertEquals(5L, lib.item(book.id)!!.hubId)
+        assertEquals("Our book" to "Medical", JSONObject(renamed).let { it.getString("title") to it.getString("category") })
+        assertNull(lib.transfer.value)
+
+        // Out of reach: the list stays. No longer connected: it goes.
+        val offline = library(null)
+        offline.refreshHub()
+        assertEquals(2, offline.hubItems.value.size)
+        offline.forgetHub()
+        assertTrue(library(null).hubItems.value.isEmpty())
+        assertEquals(2, offline.items.value.size)
+    }
+
+    /** Against a real Hub: `READY_HUB=http://127.0.0.1:8787` started with an empty DATA_DIR. */
+    @Test
+    fun worksWithARealHub() = runBlocking {
+        val url = System.getenv("READY_HUB")
+        assumeTrue(url != null)
+        val lib = library(url)
+        val mine = lib.import(uri(file("sample.zim")), false)
+        lib.sendToHub(mine.id)
+        lib.upload(uri(file("files.zim")))
+        lib.upload(uri(file("book2.epub")))
+        lib.delete(mine.id)
+        until("the Hub's index") { runBlocking { lib.refreshHub() }; lib.hubItems.value.all { it.fulltext in setOf("ready", "") && it.status == "ready" } }
+        val wiki = lib.hubItems.value.first { it.title == "Survival wiki" }
+        val s = lib.source(wiki)
+        assertEquals("C/Water", s.home())
+        assertEquals(LibraryTarget.Page("C/Water"), s.find("C/H2O"))
+        val r = libraryResponse(s, Uri.parse(LIBRARY_ORIGIN + "C/Water"), null, false)
+        assertTrue(r.data.readBytes().decodeToString().contains("Boiling kills germs"))
+        assertEquals("345", libraryResponse(s, Uri.parse(LIBRARY_ORIGIN + "C/v.mp4"), "bytes=3-5", false).also { assertEquals(206, it.statusCode) }.data.readBytes().decodeToString())
+        assertEquals(404, libraryResponse(s, Uri.parse(LIBRARY_ORIGIN + "C/Nope"), null, false).statusCode)
+        assertTrue(s.titles("S", null).items.any { it.title == "Salt" })
+        assertTrue(s.search("germs").any { it.path == "C/Water" })
+        assertTrue(lib.search("germs").any { it.key == wiki.key })
+        val files = lib.source(lib.hubItems.value.first { it.docs != null })
+        val doc = files.find("C/files/bow line.pdf") as LibraryTarget.Document
+        assertEquals("application/pdf", doc.mime)
+        assertTrue(files.extract(doc).length() > 0)
+        val book = lib.source(lib.hubItems.value.first { it.kind == "epub" })
+        assertTrue(book.spine.isNotEmpty())
+        assertEquals(200, libraryResponse(book, Uri.parse(LIBRARY_ORIGIN + LibraryPages.encodePath(book.home())), null, false).statusCode)
+        lib.hubUpdate(wiki.id, JSONObject().put("favorite", true))
+        assertTrue(lib.hubItems.value.first { it.id == wiki.id }.favorite)
+        lib.hubDelete(wiki.id)
+        assertTrue(lib.hubItems.value.none { it.id == wiki.id })
+    }
+
+    /** How long real archives take to become searchable: READY_ZIMS names a folder with some. */
+    @Test
+    fun indexesRealArchives() = runBlocking {
+        val from = System.getenv("READY_ZIMS")
+        assumeTrue(from != null)
+        val lib = library()
+        for ((name, query) in listOf("vikidia" to "volcan éruption", "nhs" to "ibuprofen children dose", "zimgit-water" to "water")) {
+            val f = File(from!!).listFiles { x -> x.name.startsWith(name) }!!.single()
+            val t = System.nanoTime()
+            val i = lib.import(uri(f), false)
+            while (lib.item(i.id)!!.fulltext.let { it == "queued" || it == "working" }) Thread.sleep(50)
+            val done = System.nanoTime()
+            val hits = lib.search(query, i.key)
+            println("PERF $name ${i.pages} pages, docs ${i.docs}, ${lib.item(i.id)!!.fulltext} in ${(done - t) / 1_000_000} ms, index ${lib.index.indexFile(i.id).length() / 1_000_000} MB, search ${(System.nanoTime() - done) / 1_000_000} ms: ${hits.take(4).map { it.title + " / " + it.snippet.take(60) }}")
+            assertTrue(name, hits.isNotEmpty())
+        }
+    }
+}

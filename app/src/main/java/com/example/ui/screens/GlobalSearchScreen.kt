@@ -114,6 +114,8 @@ fun GlobalSearchScreen(
     referenceCards: List<ReadyReferenceCard>,
     guides: List<SurvivalGuideEntity>,
     onBack: () -> Unit,
+    library: List<com.example.data.model.LibraryItem> = emptyList(),
+    onOpenLibrary: (String) -> Unit = {},
     onOpenSupplies: () -> Unit,
     onOpenList: (Long) -> Unit,
     onOpenScenario: (Long) -> Unit,
@@ -134,7 +136,7 @@ fun GlobalSearchScreen(
     val allHits = remember(
         query, inventory, lists, scenarios, tasks, contacts, meetingPoints, radioChannels,
         members, medications, documents, cashStashes, powerStations, generators, powerLoads,
-        powerDevices, vehicles, waypoints, skills, referenceCards, guides
+        powerDevices, vehicles, waypoints, skills, referenceCards, guides, library
     ) {
         val q = query.trim().lowercase(Locale.US)
         if (q.isEmpty()) return@remember emptyList<SearchHit>()
@@ -397,6 +399,19 @@ fun GlobalSearchScreen(
                         icon = Icons.Filled.Book,
                         tone = ReadyTone.BLUE,
                         onOpen = onOpenGuidesTab
+                    )
+                )
+            }
+            library.filter { matches(it.title, it.description, it.author, it.category) }.forEach { l ->
+                add(
+                    SearchHit(
+                        key = "lib_${l.key}",
+                        category = "Library",
+                        title = l.title,
+                        subtitle = listOf(l.category, if (l.onHub) "On the Hub" else "On this phone").filter { it.isNotBlank() }.joinToString(" · "),
+                        icon = Icons.Filled.Book,
+                        tone = ReadyTone.GREEN,
+                        onOpen = { onOpenLibrary(l.key) }
                     )
                 )
             }

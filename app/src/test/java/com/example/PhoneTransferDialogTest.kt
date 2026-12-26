@@ -28,7 +28,7 @@ class PhoneTransferDialogTest {
     @Test
     fun unsyncedChangesMustBeAcceptedAndPasswordsMatch() {
         var password: String? = null
-        val state = mutableStateOf<PhoneTransferState>(PhoneTransferState.AskExport(PhoneDataSummary(1, 2, 0, 0, 5_000_000, hubConnected = true, unsynced = 2)))
+        val state = mutableStateOf<PhoneTransferState>(PhoneTransferState.AskExport(PhoneDataSummary(1, 2, 0, 0, 5_000_000, library = 1, hubConnected = true, unsynced = 2)))
         rule.setContent {
             FieldsteadTheme {
                 PhoneTransferDialogs(state.value, onExport = { password = it }, onImport = {}, onSync = {}, onCancel = {}, onDismiss = {})

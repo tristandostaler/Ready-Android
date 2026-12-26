@@ -94,6 +94,9 @@ fun ChecklistsScreen(
     kitTemplates: List<KitTemplate> = ReadyTemplates.KITS,
     scenarioTemplates: List<ScenarioTemplate> = ReadyTemplates.SCENARIOS,
     initialTab: Int = 0,
+    onOpenRecovery: () -> Unit = {},
+    /** The stay-or-go plan, under the scenarios. */
+    stayOrGo: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab) }
@@ -228,6 +231,22 @@ fun ChecklistsScreen(
                             }
                         }
 
+                        val tonight = kitTemplates.firstOrNull { it.id == "tonight" }
+                        if (tonight != null && lists.none { it.list.name.startsWith("Tonight", true) }) item(key = "tonight") {
+                            Surface(
+                                onClick = { onApplyKitTemplate(tonight) },
+                                modifier = Modifier.fillMaxWidth().testTag("tonight_card"),
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("🌙 Start tonight", style = MaterialTheme.typography.titleMedium)
+                                    Text("Eight things that cost nothing and take one evening. Tap to add them as a checklist.", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+
                         if (lists.isEmpty()) {
                             item {
                                 FieldEmptyState(
@@ -266,6 +285,12 @@ fun ChecklistsScreen(
                             }
                         }
 
+                        item(key = "recovery_button") {
+                            OutlinedButton(onClick = onOpenRecovery, modifier = Modifier.fillMaxWidth().testTag("recovery_button")) {
+                                Text("🧾 Recovery & claims")
+                            }
+                        }
+
                         if (scenarios.isEmpty()) {
                             item {
                                 FieldEmptyState(
@@ -288,6 +313,7 @@ fun ChecklistsScreen(
                                 )
                             }
                         }
+                        item(key = "stay_or_go") { stayOrGo() }
                     }
                 }
             }

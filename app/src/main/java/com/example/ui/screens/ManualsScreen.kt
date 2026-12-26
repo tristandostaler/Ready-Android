@@ -133,7 +133,7 @@ private fun readPicked(context: Context, uri: Uri): Triple<ByteArray, String, St
 }.getOrNull()
 
 /** Snippets come back with matches wrapped in **…**. */
-private fun boldStars(text: String): AnnotatedString = buildAnnotatedString {
+internal fun boldStars(text: String): AnnotatedString = buildAnnotatedString {
     val parts = text.split("**")
     parts.forEachIndexed { i, p -> if (i % 2 == 1) withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(p) } else append(p) }
 }

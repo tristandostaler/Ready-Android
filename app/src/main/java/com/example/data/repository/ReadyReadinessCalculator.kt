@@ -49,7 +49,8 @@ object ReadyReadinessCalculator {
         generators: List<ReadyGenerator>,
         vehicles: List<ReadyVehicle>,
         equipmentDocs: List<com.example.data.model.ReadyEquipmentDoc>,
-        tasksDueWithin: Long = 7L
+        tasksDueWithin: Long = 7L,
+        crisisLog: List<com.example.data.model.ReadyCrisisLogEntry> = emptyList()
     ): List<ReadyAlertItem> {
         val warnDays = settings.expiryWarnDays.toLong().coerceAtLeast(1L)
 
@@ -135,6 +136,14 @@ object ReadyReadinessCalculator {
                     }
                 }
             }
+            // Claims and other follow-ups, from 3 days before, as on the Hub.
+            crisisLog.filter { !it.resolved && it.followUp != null }.sortedBy { it.followUp }.forEach { e ->
+                val d = ReadyDateUtil.daysUntilIsoDate(e.followUp) ?: return@forEach
+                if (d <= 3L) {
+                    val what = e.text.replace(Regex("\\s+"), " ").trim()
+                    add(ReadyAlertItem("claim", if (d <= 0L) "yellow" else "info", "Follow up ${e.followUp}", if (what.length > 80) what.take(79) + "…" else what, "recovery"))
+                }
+            }
             if (customize.isModuleVisible("vehicles")) {
                 vehicles.forEach { v ->
                     if (v.fuelPct < 25) {
@@ -186,7 +195,8 @@ object ReadyReadinessCalculator {
         vehicles: List<ReadyVehicle> = emptyList(),
         equipmentDocs: List<com.example.data.model.ReadyEquipmentDoc> = emptyList(),
         powerLoads: List<com.example.data.model.ReadyPowerLoad> = emptyList(),
-        powerSettings: ReadyNeeds.PowerSettings = ReadyNeeds.PowerSettings()
+        powerSettings: ReadyNeeds.PowerSettings = ReadyNeeds.PowerSettings(),
+        crisisLog: List<com.example.data.model.ReadyCrisisLogEntry> = emptyList()
     ): ReadyDashboardMetrics {
         val targetDays = settings.targetDays.coerceAtLeast(1)
         val petKinds = setOf("dog", "cat", "other_pet")
@@ -317,7 +327,7 @@ object ReadyReadinessCalculator {
             localOverall
         }
 
-        val alerts = planAlerts(settings, customize, inventory, lists, tasks, medications, powerStations, generators, vehicles, equipmentDocs)
+        val alerts = planAlerts(settings, customize, inventory, lists, tasks, medications, powerStations, generators, vehicles, equipmentDocs, crisisLog = crisisLog)
 
         return ReadyDashboardMetrics(
             overallScore = overall,
@@ -380,6 +390,7 @@ object ReadyReadinessCalculator {
         sb.appendLine("You have full-app tools to inspect (list_records), create (create_record), edit (update_record), and delete (delete_record) ANY Ready record across ALL 22 collections (inventory, lists, list_items, scenarios, scenario_steps, tasks, contacts, meeting_points, radio_channels, members, medications, documents, cash_stashes, reference_cards, crisis_log, skills, power_stations, power_devices, generators, power_loads, vehicles, waypoints), apply built-in templates (apply_scenario_template, apply_kit_template), update household goals (update_household_settings), and inspect/resolve sync conflicts (list_sync_conflicts, resolve_sync_conflict).")
         sb.appendLine("Before modifying or deleting existing records, call list_records first if you need their exact numeric id. When the user sends a photo, inspect it and offer or apply relevant inventory/plan updates.")
         sb.appendLine("Today is ${ReadyDateUtil.todayIso()}. Preferred units: ${settings.units}.")
+        sb.appendLine("After an emergency, log insurance or aid claims, expenses and damage in crisis_log (kind claim, expense or damage, with amount, reference and follow_up YYYY-MM-DD); the Recovery & claims page totals them.")
         if (settings.location.isNotBlank()) {
             sb.appendLine("Location / Region: ${settings.location} (climate: ${settings.climate}).")
         }

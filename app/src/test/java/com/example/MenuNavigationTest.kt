@@ -21,6 +21,7 @@ import com.example.ui.ROUTE_ALERTS
 import com.example.ui.ROUTE_CHECKLISTS
 import com.example.ui.ROUTE_DASHBOARD
 import com.example.ui.ROUTE_INVENTORY
+import com.example.ui.ROUTE_LIBRARY
 import com.example.ui.ROUTE_SCENARIOS
 import com.example.ui.ROUTE_SKILLS
 import com.example.ui.ROUTE_TASKS
@@ -97,6 +98,14 @@ class MenuNavigationTest {
         runBlocking { db.syncConflictDao().upsert(SyncConflictEntity(collection = "tasks", recordId = 1, recordTitle = "Rotate water", mutationId = 1, localOp = "UPDATE")) }
         sidebar(ROUTE_DASHBOARD)
         compose.onNodeWithTag("dashboard_conflicts_banner").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h1000dp")
+    fun theLibraryHasItsPage() {
+        sidebar(ROUTE_LIBRARY)
+        compose.onNodeWithTag("library_query").assertIsDisplayed()
+        sidebar(ROUTE_DASHBOARD)
     }
 
     @Test

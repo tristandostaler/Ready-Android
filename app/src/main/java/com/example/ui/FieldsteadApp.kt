@@ -93,6 +93,7 @@ import com.example.ui.components.ReadyTone
 import com.example.ui.components.SyncStatusBadge
 import com.example.ui.screens.ActivityHistoryScreen
 import com.example.ui.screens.EquipmentOption
+import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.ManualsScreen
 import com.example.ui.screens.CustomizeDataScreen
 import com.example.ui.screens.AssistantScreen
@@ -149,9 +150,11 @@ const val ROUTE_SKILLS = "skills"
 const val ROUTE_SHOPPING = "shopping"
 const val ROUTE_FIELD_TOOLS = "field_tools"
 const val ROUTE_MANUALS = "manuals"
+const val ROUTE_LIBRARY = "library"
 const val ROUTE_VAULT = "vault"
 const val ROUTE_ALERTS = "alerts"
 const val ROUTE_MAPS = "maps"
+const val ROUTE_RECOVERY = "recovery"
 const val ROUTE_CUSTOMIZE_DATA = "customize_data"
 
 private val PrimaryTabRoutes = setOf(
@@ -257,6 +260,7 @@ fun FieldsteadApp(
     }
 
     var pendingAssistantPrompt by remember { mutableStateOf<String?>(null) }
+    var libraryKey by remember { mutableStateOf<String?>(null) }
     var isVaultUnlocked by remember { mutableStateOf(false) }
     // The Hub's vault has its own lock, so opening it needs no other check. This one is for returning while it is still open.
     var hubVaultChecked by remember { mutableStateOf(false) }
@@ -416,6 +420,8 @@ fun FieldsteadApp(
             "shopping" -> navController.navigate(ROUTE_SHOPPING) { launchSingleTop = true }
             "tools" -> navController.navigate(ROUTE_FIELD_TOOLS) { launchSingleTop = true }
             "manuals" -> navController.navigate(ROUTE_MANUALS) { launchSingleTop = true }
+            "library" -> navController.navigate(ROUTE_LIBRARY) { launchSingleTop = true }
+            "recovery" -> navController.navigate(ROUTE_RECOVERY) { launchSingleTop = true }
             "vault" -> navController.navigate(ROUTE_VAULT) { launchSingleTop = true }
             "maps" -> navController.navigate(ROUTE_MAPS) { launchSingleTop = true }
             "alerts" -> navController.navigate(ROUTE_ALERTS) { launchSingleTop = true }
@@ -597,6 +603,8 @@ fun FieldsteadApp(
                                         navController.navigate("scenario_detail/$newId")
                                     }
                                 },
+                                onOpenRecovery = { navController.navigate(ROUTE_RECOVERY) { launchSingleTop = true } },
+                                stayOrGo = { com.example.ui.screens.StayOrGoCard(planSettings.go, meetingPoints, onSave = { viewModel.savePlanSettings(it) }, onOpenComms = { navController.navigate(ROUTE_COMMS) { launchSingleTop = true } }) },
                                 initialTab = 0,
                                 kitTemplates = com.example.data.local.ReadyTemplateCatalog.visibleKits(customTemplates),
                                 scenarioTemplates = com.example.data.local.ReadyTemplateCatalog.visibleScenarios(customTemplates)
@@ -635,6 +643,8 @@ fun FieldsteadApp(
                                 },
                                 kitTemplates = com.example.data.local.ReadyTemplateCatalog.visibleKits(customTemplates),
                                 scenarioTemplates = com.example.data.local.ReadyTemplateCatalog.visibleScenarios(customTemplates),
+                                onOpenRecovery = { navController.navigate(ROUTE_RECOVERY) { launchSingleTop = true } },
+                                stayOrGo = { com.example.ui.screens.StayOrGoCard(planSettings.go, meetingPoints, onSave = { viewModel.savePlanSettings(it) }, onOpenComms = { navController.navigate(ROUTE_COMMS) { launchSingleTop = true } }) },
                                 initialTab = 1
                             )
                         }
@@ -750,10 +760,7 @@ fun FieldsteadApp(
                                 onUpdateStep = viewModel::updateScenarioStep,
                                 onDeleteStep = viewModel::deleteScenarioStep,
                                 onDeleteScenario = viewModel::deleteScenario,
-                                onAddCrisisLog = { kind, text, who, place, channel ->
-                                    viewModel.addCrisisLogEntry(kind, text, who, place, channel, scenarioId)
-                                },
-                                onUpdateCrisisLog = viewModel::updateCrisisLogEntry,
+                                onSaveCrisisLog = { id, fields -> viewModel.saveCrisisLogEntry(id, fields, scenarioId) },
                                 onDeleteCrisisLog = viewModel::deleteCrisisLogEntry,
                                 members = members,
                                 onCheckIn = { name ->
@@ -842,6 +849,24 @@ fun FieldsteadApp(
                             )
                         }
 
+                        composable(ROUTE_RECOVERY) {
+                            com.example.ui.screens.RecoveryScreen(
+                                log = crisisLog,
+                                currency = householdSettings.currency,
+                                hasChecklist = lists.any { it.list.name.startsWith("Recovery after", true) },
+                                onBack = { navController.popBackStack() },
+                                onSave = { id, fields -> viewModel.saveCrisisLogEntry(id, fields, scenarios.firstOrNull { it.scenario.active }?.scenario?.id) },
+                                onDelete = viewModel::deleteCrisisLogEntry,
+                                onOpenChecklist = {
+                                    val mine = lists.firstOrNull { it.list.name.startsWith("Recovery after", true) }
+                                    if (mine != null) navController.navigate("checklist_detail/${mine.list.id}")
+                                    else com.example.data.local.ReadyTemplates.KITS.firstOrNull { it.id == "recovery" }?.let { tpl ->
+                                        viewModel.applyKitTemplate(tpl) { id -> navController.navigate("checklist_detail/$id") }
+                                    }
+                                }
+                            )
+                        }
+
                         composable(ROUTE_TASKS) {
                             TasksScreen(
                                 tasks = tasks,
@@ -849,7 +874,8 @@ fun FieldsteadApp(
                                 onToggleTask = viewModel::toggleTask,
                                 onCreateTask = viewModel::createTask,
                                 onUpdateTask = viewModel::updateTask,
-                                onDeleteTask = viewModel::deleteTask
+                                onDeleteTask = viewModel::deleteTask,
+                                onAddSuggested = viewModel::addSuggestedTasks
                             )
                         }
 
@@ -1003,7 +1029,11 @@ fun FieldsteadApp(
                         }
 
                         composable(ROUTE_GLOBAL_SEARCH) {
+                            val books by viewModel.library.items.collectAsStateWithLifecycle()
+                            val hubBooks by viewModel.library.hubItems.collectAsStateWithLifecycle()
                             GlobalSearchScreen(
+                                library = remember(books, hubBooks) { books.filter { it.isReady } + hubBooks.filter { it.isReady && viewModel.library.copyOf(it) == null } },
+                                onOpenLibrary = { key -> libraryKey = key; navController.navigate(ROUTE_LIBRARY) },
                                 inventory = inventoryItems,
                                 lists = lists,
                                 scenarios = scenarios,
@@ -1158,6 +1188,21 @@ fun FieldsteadApp(
                                 onSetDefault = viewModel::setFieldDefault,
                                 onSetTemplateHidden = viewModel::setTemplateHidden,
                                 onDeleteCustomTemplate = viewModel::deleteCustomTemplate
+                            )
+                        }
+
+                        composable(ROUTE_LIBRARY) {
+                            val online by viewModel.isOnline.collectAsStateWithLifecycle()
+                            LibraryScreen(
+                                library = viewModel.library,
+                                hubConnected = serverConfig.isConfigured,
+                                isOnline = online,
+                                onMobileData = viewModel::isMetered,
+                                act = viewModel::libraryAction,
+                                onToast = viewModel::postToast,
+                                onBack = { navController.popBackStack() },
+                                startKey = libraryKey,
+                                onStarted = { libraryKey = null }
                             )
                         }
 

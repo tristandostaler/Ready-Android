@@ -49,6 +49,33 @@ data class ReadyCheckin(
     }
 }
 
+/** The stay-or-go plan, decided in advance (the Hub's go_* and shelter_room settings). */
+data class ReadyGoPlan(
+    val trigger: String = "",
+    val shelterRoom: String = "",
+    val decider: String = "",
+    val phrase: String = "",
+    val primaryPoint: Long? = null,
+    val backupPoint: Long? = null,
+    val routeDriven: String? = null
+) {
+    /** The plan as label and value, for the binder. */
+    fun rows(points: List<ReadyMeetingPoint>): List<Pair<String, String>> {
+        fun name(id: Long?) = points.firstOrNull { it.id == id }?.let { p -> listOf(p.name, p.address).filter { it.isNotBlank() }.joinToString(", ") } ?: ""
+        return listOf(
+            "We leave when" to trigger, "Otherwise we stay in" to shelterRoom, "Who decides" to decider, "Phrase for \"leave now\"" to phrase,
+            "We go to" to name(primaryPoint), "If that is out of reach" to name(backupPoint),
+            "Route" to (points.firstOrNull { it.id == primaryPoint }?.route ?: ""), "Route last driven" to (routeDriven ?: "")
+        )
+    }
+
+    companion object {
+        /** Settings a Hub older than 1.49 refuses. */
+        val KEYS = setOf("go_trigger", "shelter_room", "go_decider", "go_phrase", "go_primary_point", "go_backup_point", "go_route_driven")
+        val POINT_KEYS = listOf("go_primary_point", "go_backup_point")
+    }
+}
+
 /** The Hub settings that belong to the plan itself rather than to this phone. */
 data class ReadyPlanSettings(
     val pacePrimary: String = "Cell phone call / SMS",
@@ -72,6 +99,7 @@ data class ReadyPlanSettings(
     val cardContactsAll: List<Long> = emptyList(),
     /** Whose official alerts the Hub follows: "off", "us" or "ca". */
     val officialAlerts: String = "off",
+    val go: ReadyGoPlan = ReadyGoPlan(),
     /** The Hub's default map: "" = automatic, "online", or a Hub map id (as text). */
     val defaultMap: String = "",
     /** Sun hours and generator fuel use, for the figures on Power & batteries. */
@@ -119,6 +147,13 @@ data class ReadyPlanSettings(
                     (0 until arr.length()).mapNotNull { arr.optLong(it).takeIf { v -> v > 0 } }
                 }.getOrDefault(emptyList()),
                 officialAlerts = s("official_alerts", "off"),
+                go = ReadyGoPlan(
+                    trigger = s("go_trigger", ""), shelterRoom = s("shelter_room", ""), decider = s("go_decider", ""), phrase = s("go_phrase", ""),
+                    // Below zero: a meeting point made on this phone that the Hub does not have yet.
+                    primaryPoint = if (j.isNull("go_primary_point")) null else j.optLong("go_primary_point").takeIf { it != 0L },
+                    backupPoint = if (j.isNull("go_backup_point")) null else j.optLong("go_backup_point").takeIf { it != 0L },
+                    routeDriven = s("go_route_driven", "").ifBlank { null }
+                ),
                 defaultMap = s("default_map", ""),
                 power = d.power.copy(
                     sunHours = dOrNull("solar_sun_hours") ?: d.power.sunHours,

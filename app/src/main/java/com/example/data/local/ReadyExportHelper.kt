@@ -294,6 +294,10 @@ object ReadyExportHelper {
             }
         }
 
+        // Stay or go: what was decided in advance, with room to write what was not.
+        writer.drawSectionHeader("Stay-or-go plan")
+        payload.plan.go.rows(payload.meetingPoints).forEach { (label, value) -> writer.drawItem(label, value.ifBlank { "______________________________" }) }
+
         // 5. Emergency Plans & Action Steps
         writer.drawSectionHeader("5. Emergency Scenarios & Action Plans (${payload.scenarios.size})")
         if (payload.scenarios.isEmpty()) {
@@ -470,7 +474,7 @@ object ReadyExportHelper {
             listOf(
                 r.at.replace('T', ' ').take(16),
                 r.who,
-                r.text,
+                r.text + (r.amount?.let { " (${String.format(Locale.US, "%.2f", it)} ${payload.household.currency})" } ?: "") + (r.reference.takeIf { it.isNotBlank() }?.let { " #$it" } ?: ""),
                 listOf(r.place, r.channel).filter { it.isNotBlank() }.joinToString(" · ")
             )
         }

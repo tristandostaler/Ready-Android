@@ -282,7 +282,8 @@ class FieldsteadViewModel(
         val generators: List<ReadyGenerator>,
         val vehicles: List<ReadyVehicle>,
         val equipmentDocs: List<com.example.data.model.ReadyEquipmentDoc>,
-        val powerLoads: List<ReadyPowerLoad>
+        val powerLoads: List<ReadyPowerLoad>,
+        val crisisLog: List<ReadyCrisisLogEntry>
     )
 
     /** The time, each minute: alerts from the Hub end or grow old while the screen stays open. */
@@ -339,8 +340,8 @@ class FieldsteadViewModel(
             repository.documents,
             repository.cashStashes,
             repository.skills,
-            combine(repository.powerDevices, repository.powerStations, repository.generators, repository.vehicles, combine(repository.equipmentDocs, repository.powerLoads) { e, l -> e to l }) { d, s, g, v, el ->
-                listOf(d, s, g, v, el.first, el.second)
+            combine(repository.powerDevices, repository.powerStations, repository.generators, repository.vehicles, combine(repository.equipmentDocs, repository.powerLoads, repository.crisisLog) { e, l, c -> Triple(e, l, c) }) { d, s, g, v, el ->
+                listOf(d, s, g, v, el.first, el.second, el.third)
             }
         ) { meds, docs, cash, sk, powerAndVehicles ->
             @Suppress("UNCHECKED_CAST")
@@ -354,7 +355,8 @@ class FieldsteadViewModel(
                 generators = powerAndVehicles[2] as List<ReadyGenerator>,
                 vehicles = powerAndVehicles[3] as List<ReadyVehicle>,
                 equipmentDocs = powerAndVehicles[4] as List<com.example.data.model.ReadyEquipmentDoc>,
-                powerLoads = powerAndVehicles[5] as List<ReadyPowerLoad>
+                powerLoads = powerAndVehicles[5] as List<ReadyPowerLoad>,
+                crisisLog = powerAndVehicles[6] as List<ReadyCrisisLogEntry>
             )
         }
     ) { a, b, c ->
@@ -380,7 +382,8 @@ class FieldsteadViewModel(
             vehicles = c.vehicles,
             equipmentDocs = c.equipmentDocs,
             powerLoads = c.powerLoads,
-            powerSettings = a.plan.power
+            powerSettings = a.plan.power,
+            crisisLog = c.crisisLog
         )
     }.combine(repository.hubAlerts.combine(everyMinute) { alerts, now -> alerts.dashboardAlerts(now) }.distinctUntilChanged()) { metrics, hub ->
         val (notes, urgent) = hub.partition { it.severity == "info" }
@@ -813,17 +816,17 @@ class FieldsteadViewModel(
         }
     }
 
-    fun updateCrisisLogEntry(id: Long, kind: String, text: String, who: String, place: String, channel: String) {
+    /** Adds a log entry ([id] null) or changes one. */
+    fun saveCrisisLogEntry(id: Long?, fields: JSONObject, scenarioId: Long? = null) {
         viewModelScope.launch {
-            repository.patchRecordOfflineFirst(
+            if (id != null) repository.patchRecordOfflineFirst(ReadyCollections.CRISIS_LOG, id, fields)
+            else repository.createRecordOfflineFirst(
                 ReadyCollections.CRISIS_LOG,
-                id,
-                JSONObject().apply {
-                    put("kind", kind)
-                    put("text", text.trim())
-                    put("who", who.trim())
-                    put("place", place.trim())
-                    put("channel", channel.trim())
+                fields.apply {
+                    put("at", ReadyDateUtil.nowIsoUtc())
+                    if (scenarioId != null) put("scenario_id", scenarioId)
+                    // A new record has no fields to clear.
+                    keys().asSequence().toList().filter { isNull(it) || opt(it) == "" }.forEach { remove(it) }
                 }
             )
         }
@@ -854,6 +857,22 @@ class FieldsteadViewModel(
                 }
             }
             repository.patchRecordOfflineFirst(ReadyCollections.TASKS, task.id, patch)
+        }
+    }
+
+    /** Adds the chosen suggested tasks, first due over the coming weeks (as on the Hub). */
+    fun addSuggestedTasks(chosen: List<com.example.data.local.TaskTemplate>) {
+        viewModelScope.launch {
+            chosen.forEachIndexed { i, t ->
+                val inDays = (7 + i * 3).coerceAtMost(t.intervalDays ?: Int.MAX_VALUE)
+                repository.createRecordOfflineFirst(
+                    ReadyCollections.TASKS,
+                    JSONObject().put("title", t.title).put("category", t.category).put("priority", t.priority).put("done", false)
+                        .put("due_date", ReadyDateUtil.millisToIsoDate(System.currentTimeMillis() + inDays * 86_400_000L))
+                        .apply { t.intervalDays?.let { put("interval_days", it) } }
+                )
+            }
+            _syncToast.value = "Added ${chosen.size} tasks"
         }
     }
 
@@ -2133,6 +2152,21 @@ class FieldsteadViewModel(
             return FieldsteadViewModel(repository, themePreferences) as T
         }
     }
+
+    // ---------------- Library ----------------
+
+    val library get() = repository.library
+    fun isMetered() = repository.isMetered()
+
+    /** Here rather than in the page, so that leaving it does not interrupt a copy. The result, or what went wrong, is shown. */
+    fun libraryAction(block: suspend () -> String?) {
+        viewModelScope.launch {
+            try { block()?.let(::postToast) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { postToast(e.message ?: "That did not work") }
+        }
+    }
+
+    // Downloads and indexing go on where they stopped, also when the connection comes back.
+    init { viewModelScope.launch { isOnline.collect { library.start() } } }
 
     // ---------------- Manuals, receipts & warranties ----------------
 

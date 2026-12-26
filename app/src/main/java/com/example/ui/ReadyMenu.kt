@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MenuBook
@@ -89,6 +90,7 @@ fun readyMenuGroups(
             }
             if (shown("documents")) add(ReadyMenuItem(ROUTE_VAULT, "Document vault", "Protected files from your Hub", Icons.Filled.Lock, ReadyTone.ACCENT))
             add(ReadyMenuItem(ROUTE_MANUALS, "Manuals & warranties", "Equipment manuals, receipts & warranties", Icons.Filled.MenuBook, ReadyTone.BLUE))
+            add(ReadyMenuItem(ROUTE_LIBRARY, "Library", "Books, guides & offline sites", Icons.Filled.LocalLibrary, ReadyTone.GREEN))
             if (shown("power")) add(ReadyMenuItem(ROUTE_POWER, "Power & batteries", "${counts.power} tracked · generators & loads", Icons.Filled.BatteryChargingFull, ReadyTone.YELLOW))
             if (shown("shopping")) add(ReadyMenuItem(ROUTE_SHOPPING, "Shopping", "Shortfalls & restock list", Icons.Filled.ShoppingCart, ReadyTone.ACCENT))
         },

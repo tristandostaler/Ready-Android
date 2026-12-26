@@ -44,11 +44,15 @@ data class KitTemplate(
     val icon: String = ""
 )
 
+/** A recurring maintenance task or drill. */
+data class TaskTemplate(val title: String, val category: String, val intervalDays: Int?, val priority: String = "normal")
+
 object ReadyTemplates {
     /** The web app's starter content, so both apps offer the same templates. */
     val SCENARIOS: List<ScenarioTemplate> get() = ReadyHubTemplates.SCENARIOS
     val KITS: List<KitTemplate> get() = ReadyHubTemplates.KITS
     val DOCUMENTS: List<List<String>> get() = ReadyHubTemplates.DOCUMENTS
+    val TASKS: List<TaskTemplate> get() = ReadyHubTemplates.TASKS
 
     /** Earlier Android-only starter content, kept for reference. */
     val LEGACY_SCENARIOS: List<ScenarioTemplate> = listOf(

@@ -507,9 +507,23 @@ data class ReadyCrisisLogEntry(
     val place: String,
     val channel: String,
     val isDirty: Boolean,
-    val scenarioId: Long? = null
+    val scenarioId: Long? = null,
+    /** Claimed, spent, or the estimated cost of the damage. */
+    val amount: Double? = null,
+    /** Claim, file or receipt number. */
+    val reference: String = "",
+    /** When to call back, or the deadline. */
+    val followUp: String? = null,
+    val resolved: Boolean = false
 ) {
+    /** What the Recovery & claims page follows. */
+    val isRecovery: Boolean get() = kind in RECOVERY_KINDS || followUp != null
+
     companion object {
+        /** The Hub's kinds, in its order. */
+        val KINDS = listOf("note", "decision", "checkin", "radio", "supplies", "medical", "damage", "claim", "expense", "other")
+        val RECOVERY_KINDS = listOf("claim", "expense", "damage")
+
         fun fromRecord(rec: ReadyRecordEntity): ReadyCrisisLogEntry {
             val j = runCatching { JSONObject(rec.payloadJson) }.getOrDefault(JSONObject())
             return ReadyCrisisLogEntry(
@@ -521,7 +535,11 @@ data class ReadyCrisisLogEntry(
                 place = j.str("place", ""),
                 channel = j.str("channel", ""),
                 isDirty = rec.isDirty,
-                scenarioId = j.lngOrNull("scenario_id")
+                scenarioId = j.lngOrNull("scenario_id"),
+                amount = if (j.isNull("amount")) null else j.optDouble("amount").takeIf { !it.isNaN() },
+                reference = j.str("reference", ""),
+                followUp = j.str("follow_up", "").ifBlank { null },
+                resolved = j.optBoolean("resolved", false)
             )
         }
     }

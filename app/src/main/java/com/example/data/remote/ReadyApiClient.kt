@@ -22,7 +22,9 @@ class ReadyApiException(
     message: String,
     val statusCode: Int = 0,
     val errorCode: String? = null,
-    val isNetworkError: Boolean = false
+    val isNetworkError: Boolean = false,
+    /** Where a redirect leads. They are not followed: behind a proxy one may be its sign-in page. */
+    val location: String? = null
 ) : IOException(message)
 
 data class SessionStatus(
@@ -336,7 +338,7 @@ class ReadyApiClient {
                         return@use null
                     }
                     val msg = parsed?.optString("error")?.takeIf { it.isNotBlank() } ?: "Server error (HTTP ${r.code})"
-                    throw ReadyApiException(msg, statusCode = r.code, errorCode = parsed?.optString("code"))
+                    throw ReadyApiException(msg, statusCode = r.code, errorCode = parsed?.optString("code"), location = r.header("Location"))
                 }
                 handle(r)
             }?.let { return@withContext it }
@@ -522,6 +524,21 @@ class ReadyApiClient {
             })
             r.header("Content-Type").orEmpty()
         }
+    }
+
+    /** Any request to the Hub whose answer [use] reads itself: parts of files, pages of the library, pieces of an upload. */
+    suspend fun <T : Any> request(
+        config: ServerConfig,
+        onNewCookie: suspend (String) -> Unit,
+        path: String,
+        method: String = "GET",
+        headers: Map<String, String> = emptyMap(),
+        body: okhttp3.RequestBody? = null,
+        use: (okhttp3.Response) -> T
+    ): T = executeRaw(config, onNewCookie, { base, cookie ->
+        Request.Builder().url("$base$path").headers(headers.toHeaders()).header("Cookie", cookie).method(method, body).build()
+    }) { r ->
+        try { use(r) } catch (e: java.net.ProtocolException) { throw ReadyApiException("The connection was lost. Try again.", isNetworkError = true) }
     }
 
     /** Downloads a Hub file to [dest] (written atomically). Returns the Content-Type. */

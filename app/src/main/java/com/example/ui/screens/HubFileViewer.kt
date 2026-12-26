@@ -70,6 +70,8 @@ fun HubFileViewerDialog(
     title: String,
     file: File,
     initialPage: Int = 1,
+    /** The page being read, to come back to it later. */
+    onPage: (Int) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val ext = file.extension.lowercase()
@@ -109,6 +111,8 @@ fun HubFileViewerDialog(
     LaunchedEffect(pageCount) {
         if (pageCount > 0 && pagerState.currentPage > pageCount - 1) pagerState.scrollToPage(pageCount - 1)
     }
+
+    LaunchedEffect(pagerState.settledPage, pageCount) { if (pageCount > 0) onPage(pagerState.settledPage + 1) }
 
     LaunchedEffect(file) {
         if (isPdf) return@LaunchedEffect

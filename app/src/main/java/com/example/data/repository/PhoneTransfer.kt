@@ -35,12 +35,13 @@ data class PhoneDataSummary(
     val attachments: Int,
     val chats: Int,
     val bytes: Long,
+    val library: Int,
     val hubConnected: Boolean,
     /** Changes the Hub does not have yet; they are not in the file. */
     val unsynced: Int
 )
 
-data class PhoneTransferResult(val maps: Int, val tiles: Int, val attachments: Int, val chats: Int, val bytes: Long, val skipped: List<String>)
+data class PhoneTransferResult(val maps: Int, val tiles: Int, val attachments: Int, val chats: Int, val bytes: Long, val skipped: List<String>, val library: Int = 0)
 
 /**
  * Moves what only this phone has to another install of the app: map files, saved map tiles, attachments, assistant
@@ -53,7 +54,8 @@ class PhoneTransfer(
     private val context: Context,
     private val db: FieldsteadDatabase,
     private val prefs: ThemePreferences,
-    private val localMaps: LocalMapStore
+    private val localMaps: LocalMapStore,
+    private val library: PhoneLibrary
 ) {
     private val files: File = context.filesDir
     private val tilesDir = File(files, "map_tiles")
@@ -67,6 +69,8 @@ class PhoneTransfer(
     private fun sources(maps: List<LocalMap>, attachments: List<DocumentAttachmentEntity>): List<Source> = buildList {
         maps.forEach { add(Source("local_maps/${it.file}", File(mapsDir, it.file))) }
         attachments.forEach { add(Source("doc_vault/${it.localFileName}", File(docsDir, it.localFileName))) }
+        // Library files no site and no Hub has; the others are listed, and download again.
+        library.forTransfer().filter(library::onlyHere).forEach { add(Source("library/${it.file}", library.fileOf(it))) }
         hubFilesDir.listFiles().orEmpty().forEach { add(Source("hub_files/${it.name}", it)) }
         // Tiles under "osm" come from old builds and are thrown away by the map; "osm-v2" are the good ones.
         tilesDir.listFiles().orEmpty().filter { it.name != "osm" }.forEach { source ->
@@ -84,6 +88,7 @@ class PhoneTransfer(
             attachments = src.count { it.name.startsWith("doc_vault/") },
             chats = db.readyAiDao().getAllChats().size,
             bytes = src.sumOf { it.file.length() },
+            library = src.count { it.name.startsWith("library/") },
             hubConnected = prefs.getServerConfigSnapshot().isConfigured,
             unsynced = db.pendingMutationDao().getAllOrdered().size + db.syncConflictDao().getAll().size + pendingSettings
         )
@@ -133,6 +138,7 @@ class PhoneTransfer(
                 JSONObject().put("documentId", a.documentId).put("displayName", a.displayName).put("mimeType", a.mimeType)
                     .put("localFileName", a.localFileName).put("sizeBytes", a.sizeBytes).put("createdAtMillis", a.createdAtMillis)
             }))
+            put("library", JSONArray(library.forTransfer().map { it.toJson() }))
             put("settings", prefs.exportPhoneSettings())
             put("roadColors", JSONObject(roadColors.all.filterValues { it is String }))
             put("guides", JSONArray(db.survivalGuideDao().getMarked().map { g ->
@@ -213,7 +219,7 @@ class PhoneTransfer(
     }
 
     private fun saveFile(e: PhoneDataFile.Entry, onBytes: (Int) -> Unit) {
-        val dest = File(files, e.name)
+        val dest = if (e.name.startsWith("library/")) File(library.dir, e.name.removePrefix("library/")) else File(files, e.name)
         // Never replace a newer tile, or a file that is already here.
         val keep = dest.isFile && if (e.name.startsWith("map_tiles/")) dest.lastModified() >= e.modified else dest.length() == e.length
         if (keep) { drain(e.content, onBytes); return }
@@ -233,6 +239,8 @@ class PhoneTransfer(
 
     private suspend fun apply(data: JSONObject) {
         localMaps.adopt(data.objects("maps").map(LocalMap::fromJson).filter { allowed("local_maps/${it.file}") })
+
+        library.adopt(data.objects("library").map { com.example.data.model.LibraryItem.fromJson(it) })
 
         val attachmentDao = db.documentAttachmentDao()
         val have = attachmentDao.getAll().map { it.localFileName }.toSet()
@@ -333,7 +341,7 @@ class PhoneTransfer(
 
     private fun result(names: List<String>, chats: Int, bytes: Long, skipped: List<String>) = PhoneTransferResult(
         maps = names.count(::isMap), tiles = names.count { it.startsWith("map_tiles/") },
-        attachments = names.count { it.startsWith("doc_vault/") }, chats = chats, bytes = bytes, skipped = skipped
+        attachments = names.count { it.startsWith("doc_vault/") }, chats = chats, bytes = bytes, skipped = skipped, library = names.count { it.startsWith("library/") }
     )
 
     companion object {
@@ -345,7 +353,7 @@ class PhoneTransfer(
         // receipts download again.
         private val PLACES = listOf(
             Regex("map_tiles/[A-Za-z0-9-]+/\\d+/\\d+/\\d+\\.tile"), Regex("local_maps/\\d+\\.mbtiles"),
-            Regex("doc_vault/[A-Za-z0-9_-]+\\.[A-Za-z0-9]+"), Regex("hub_files/map_\\d+\\.pdf"),
+            Regex("doc_vault/[A-Za-z0-9_-]+\\.[A-Za-z0-9]+"), Regex("library/\\d+\\.[a-z0-9]{1,5}"), Regex("hub_files/map_\\d+\\.pdf"),
             // Photos no Hub has yet; the others download again.
             Regex("hub_files/photo_-\\d+\\.jpg")
         )

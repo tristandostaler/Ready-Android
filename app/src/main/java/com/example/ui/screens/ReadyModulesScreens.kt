@@ -128,8 +128,11 @@ fun TasksScreen(
     onCreateTask: (String, String, String?, Int?, String, String) -> Unit,
     onUpdateTask: (Long, String, String, String?, Int?, String, String) -> Unit,
     onDeleteTask: (Long) -> Unit,
+    onAddSuggested: (List<com.example.data.local.TaskTemplate>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val suggested = remember(tasks) { com.example.data.local.ReadyTemplates.TASKS.filter { t -> tasks.none { it.title.equals(t.title, true) } } }
+    var showSuggested by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<ReadyTask?>(null) }
     val statusColors = LocalFieldsteadStatusColors.current
@@ -168,6 +171,11 @@ fun TasksScreen(
                     .statusBarsPadding()
             ) {
                 ModuleTopBar("Tasks & Maintenance", onBack)
+                if (suggested.isNotEmpty()) {
+                    TextButton(onClick = { showSuggested = true }, modifier = Modifier.padding(horizontal = 8.dp).testTag("tasks_suggested")) {
+                        Text("Suggested tasks & drills (${suggested.size})")
+                    }
+                }
                 if (sorted.isEmpty()) {
                     Box(modifier = Modifier.padding(16.dp)) {
                         FieldEmptyState(
@@ -278,6 +286,32 @@ fun TasksScreen(
                 }
             }
         }
+    }
+
+    if (showSuggested) {
+        var chosen by remember { mutableStateOf(emptySet<String>()) }
+        AlertDialog(
+            onDismissRequest = { showSuggested = false },
+            title = { Text("Suggested tasks & drills") },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                    items(suggested, key = { it.title }) { t ->
+                        fun flip() { chosen = if (t.title in chosen) chosen - t.title else chosen + t.title }
+                        Row(Modifier.fillMaxWidth().clickable { flip() }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = t.title in chosen, onCheckedChange = { flip() })
+                            Column {
+                                Text(t.title, style = MaterialTheme.typography.bodyMedium)
+                                Text("${t.category} · every ${t.intervalDays} days", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(enabled = chosen.isNotEmpty(), onClick = { onAddSuggested(suggested.filter { it.title in chosen }); showSuggested = false }) { Text("Add ${chosen.size}") }
+            },
+            dismissButton = { TextButton(onClick = { showSuggested = false }) { Text("Cancel") } }
+        )
     }
 
     if (showAdd || editingTask != null) {
