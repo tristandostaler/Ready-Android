@@ -300,7 +300,15 @@ class FieldsteadViewModel(
     private val _checkingAlerts = MutableStateFlow(false)
     val checkingAlerts: StateFlow<Boolean> = _checkingAlerts.asStateFlow()
 
-    fun refreshHubAlerts() = askForAlerts { repository.refreshHubAlerts(askService = true) }
+    /** From the Hub when there is one, and from the weather services for what the phone follows itself. */
+    fun refreshHubAlerts() = askForAlerts {
+        val hub = if (themePreferences.getServerConfigSnapshot().isConfigured) repository.refreshHubAlerts(askService = true) else Result.success(Unit)
+        repository.refreshPlaceAlerts()
+        hub
+    }
+
+    /** Follows the official alerts of the place where the phone is, or stops to. */
+    fun setPositionAlerts(on: Boolean) = askForAlerts { repository.setPositionAlerts(on); Result.success(Unit) }
 
     fun setOfficialAlerts(source: String) = askForAlerts { repository.setOfficialAlerts(source) }
 

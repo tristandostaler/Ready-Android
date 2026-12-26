@@ -26,7 +26,10 @@ import com.example.data.local.SurvivalGuideDao
 import com.example.data.local.SyncConflictDao
 import com.example.data.local.ThemePreferences
 import com.example.data.model.AiChatEntity
+import com.example.data.local.PhonePosition
 import com.example.data.model.HubAlerts
+import com.example.data.model.PlaceAlerts
+import com.example.data.model.ReadyPlanSettings
 import com.example.data.model.AiConflictMergeProposal
 import com.example.data.model.AiImageAttachment
 import com.example.data.model.AiMessageEntity
@@ -97,6 +100,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -162,10 +166,19 @@ class FieldsteadRepository(
     private val themePreferences: ThemePreferences,
     private val apiClient: ReadyApiClient = ReadyApiClient(),
     private val aiService: ReadyAiService = ReadyAiService(),
-    private val haAuthClient: HomeAssistantAuthClient = HomeAssistantAuthClient()
+    private val haAuthClient: HomeAssistantAuthClient = HomeAssistantAuthClient(),
+    private val alertClient: com.example.data.remote.OfficialAlertClient = com.example.data.remote.OfficialAlertClient(),
+    private val locate: suspend (Context) -> PhonePosition.Fix? = PhonePosition::current
 ) {
     companion object {
         private const val HUB_ALERTS = "hub_alerts"
+
+        /** What the phone asked the weather services itself: {"home": …, "here": …}, see HubAlerts.parsePlace. */
+        private const val PLACE_ALERTS = "place_alerts"
+        private const val PLACE_CHECK_MS = 10 * 60_000L
+
+        /** How long the Hub's word on home is good enough. It asks every 10 minutes. */
+        private const val HUB_ALERTS_GOOD_MS = 30 * 60_000L
 
         @Volatile private var shared: FieldsteadRepository? = null
 
@@ -435,9 +448,21 @@ class FieldsteadRepository(
             ServerDashboardCache.parse(snap?.payloadJson)
         }
 
-    /** Official weather alerts and Home Assistant sensors, as last heard from the Hub. */
-    val hubAlerts: Flow<HubAlerts> = snapshotDao.observeSnapshot(HUB_ALERTS)
+    private val alertsOfHub: Flow<HubAlerts> = snapshotDao.observeSnapshot(HUB_ALERTS)
         .map { HubAlerts.parse(it?.payloadJson, it?.updatedAtMillis ?: 0L) }
+
+    /** Official alerts and Home Assistant sensors: as last heard from the Hub, with what the phone asked by itself. */
+    val hubAlerts: Flow<HubAlerts> = combine(
+        alertsOfHub, snapshotDao.observeSnapshot(PLACE_ALERTS), observePlanSettings(),
+        themePreferences.reminderSettings.map { it.positionAlerts }
+    ) { hub, places, plan, follow ->
+        val j = runCatching { JSONObject(places?.payloadJson ?: "{}") }.getOrDefault(JSONObject())
+        val home = homeToWatch(ReadyPlanSettings.fromJson(plan))
+        hub.withPlaces(
+            home = HubAlerts.parsePlace(j.optJSONObject("home"))?.takeIf { it.key == home?.key },
+            here = if (follow) HubAlerts.parsePlace(j.optJSONObject("here")) ?: PlaceAlerts() else null
+        )
+    }.distinctUntilChanged()
 
     val inventoryCategories: Flow<List<String>> =
         combine(snapshotDao.observeSnapshot("meta"), snapshotDao.observeSnapshot("settings")) { meta, settings ->
@@ -1123,6 +1148,11 @@ class FieldsteadRepository(
                 if (rev != null) first = false
                 // The plan revision does not change with alerts and sensors, so they need a look of their own.
                 if (rev != null && System.currentTimeMillis() - hubAlertsAskedAt >= 60_000L) refreshHubAlerts()
+            }
+            if (_isNetworkOnline.value && System.currentTimeMillis() - placesAskedAt >= PLACE_CHECK_MS) {
+                placesAskedAt = System.currentTimeMillis()
+                // On its own: finding the position can take a while.
+                repoScope.launch { refreshPlaceAlerts() }
             }
             kotlinx.coroutines.delay(if (ok) checkEveryMillis else retryAfterMillis)
         }
@@ -2774,7 +2804,7 @@ class FieldsteadRepository(
             }
             // Sooner when the network comes back, or when something else in the app reached the Hub.
             kotlinx.coroutines.withTimeoutOrNull(wait) {
-                merge(_isNetworkOnline.drop(1).filter { it }.map { }, hubAlerts.drop(1).filter { !tooOld }.map { }).first()
+                merge(_isNetworkOnline.drop(1).filter { it }.map { }, alertsOfHub.drop(1).filter { !tooOld }.map { }).first()
             }
         }
     }
@@ -2799,9 +2829,81 @@ class FieldsteadRepository(
     /** Chooses whose official alerts the Hub follows ("off", "us" or "ca"), and gets them if the Hub is within reach. */
     suspend fun setOfficialAlerts(source: String): Result<Unit> = withContext(Dispatchers.IO) {
         savePlanSettings(JSONObject().put("official_alerts", source))
-        runCatching { withHubSession(requireHub()) { pushPendingPlanSettings(it, saveCookie) } }
+        val hub = if (!themePreferences.getServerConfigSnapshot().isConfigured) Result.success(Unit)
+        else runCatching { withHubSession(requireHub()) { pushPendingPlanSettings(it, saveCookie) } }
             .fold({ refreshHubAlerts(askService = source != "off") }, { Result.failure(it) })
+        refreshPlaceAlerts()
+        hub
     }
+
+    private inner class HomeToWatch(val service: String, val lat: Double, val lon: Double) {
+        val key = "$service|${placeKey(lat, lon)}"
+    }
+
+    private fun homeToWatch(plan: ReadyPlanSettings): HomeToWatch? {
+        val service = plan.officialAlerts.takeIf { it in com.example.data.remote.OfficialAlertClient.LABELS } ?: return null
+        return HomeToWatch(service, plan.homeLat ?: return null, plan.homeLon ?: return null)
+    }
+
+    @Volatile private var placesAskedAt = 0L
+    private val placesMutex = Mutex()
+
+    /**
+     * Asks the weather services from the phone itself: about where it is, when it follows that, and about home when no Hub
+     * has told lately. The position goes to those services only, rounded, never to the Hub. Returns whether one answered.
+     */
+    suspend fun refreshPlaceAlerts(): Boolean = withContext(Dispatchers.IO) {
+        placesMutex.withLock {
+            placesAskedAt = System.currentTimeMillis()
+            val kept = runCatching { JSONObject(snapshotDao.getSnapshot(PLACE_ALERTS)?.payloadJson ?: "{}") }.getOrDefault(JSONObject())
+            val before = kept.toString()
+            var answered = false
+
+            /** Keeps the last alerts when the service does not answer: they may still be on. */
+            fun ask(name: String, key: String, lat: Double, lon: Double, service: String?, near: Boolean, fixAt: Long = 0L) {
+                val old = kept.optJSONObject(name)?.takeIf { near }
+                val a = alertClient.alertsAt(lat, lon, service)
+                val failed = a.error.isNotEmpty() && a.items.length() == 0
+                if (!failed) answered = true
+                kept.put(name, JSONObject().put("key", key).put("fixAt", fixAt).put("error", a.error)
+                    .put("source", if (failed) old?.optString("source").orEmpty() else a.source)
+                    .put("at", if (failed) old?.optLong("at") ?: 0L else System.currentTimeMillis())
+                    .put("items", if (failed) old?.optJSONArray("items") ?: org.json.JSONArray() else a.items))
+            }
+
+            val home = homeToWatch(ReadyPlanSettings.fromJson(observePlanSettings().first()))
+            val hub = alertsOfHub.first()
+            if (home == null) kept.remove("home")
+            else if (System.currentTimeMillis() - minOf(hub.fetchedAt, hub.officialAt ?: 0L) > HUB_ALERTS_GOOD_MS) {
+                ask("home", home.key, home.lat, home.lon, home.service, near = kept.optJSONObject("home")?.optString("key") == home.key)
+            }
+
+            if (!themePreferences.getReminderSettingsSnapshot().positionAlerts) kept.remove("here")
+            else {
+                val old = kept.optJSONObject("here")
+                val was = old?.optString("key").orEmpty().split(",").mapNotNull { it.toDoubleOrNull() }.takeIf { it.size == 2 }
+                // In the background Android may not tell: then the last place counts, for a day.
+                val fix = locate(appContext) ?: was?.let { PhonePosition.Fix(it[0], it[1], old!!.optLong("fixAt")) }
+                    ?.takeIf { System.currentTimeMillis() - it.at < 24 * 3_600_000L }
+                if (fix == null) kept.put("here", JSONObject().put("error", "Your position is not known. Check that location is on and that Ready may use it."))
+                else ask(
+                    "here", placeKey(fix.lat, fix.lon), fix.lat, fix.lon, null, fixAt = fix.at,
+                    near = was != null && kotlin.math.abs(was[0] - fix.lat) < 0.2 && kotlin.math.abs(was[1] - fix.lon) < 0.2
+                )
+            }
+            if (kept.toString() != before) snapshotDao.upsert(CachedSnapshotEntity(PLACE_ALERTS, kept.toString(), System.currentTimeMillis()))
+            answered
+        }
+    }
+
+    /** Turns the alerts of where the phone is on or off. Off also forgets where that was. */
+    suspend fun setPositionAlerts(on: Boolean) {
+        themePreferences.setPositionAlerts(on)
+        refreshPlaceAlerts()
+    }
+
+    private fun placeKey(lat: Double, lon: Double) =
+        "${com.example.data.remote.OfficialAlertClient.rounded(lat)},${com.example.data.remote.OfficialAlertClient.rounded(lon)}"
 
     /** The stay-or-go plan points at meeting points: gives it the id the Hub chose for one made on the phone. */
     private suspend fun remapGoPoints(oldId: Long, newId: Long) {

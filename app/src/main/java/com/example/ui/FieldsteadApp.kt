@@ -533,6 +533,7 @@ fun FieldsteadApp(
                             }
                             DashboardScreen(
                                 planSettings = planSettings,
+                                quietAlertsText = hubAlerts?.quietText(home = planSettings.officialAlerts != "off" && planSettings.homeLat != null && planSettings.homeLon != null),
                                 householdSettings = householdSettings,
                                 customizeSettings = customizeSettings,
                                 metrics = dashboardMetrics,
@@ -1100,6 +1101,8 @@ fun FieldsteadApp(
                                 onBack = { navController.popBackStack() },
                                 onRefresh = viewModel::refreshHubAlerts,
                                 onChooseSource = viewModel::setOfficialAlerts,
+                                notifies = reminderSettings.enabled && reminderSettings.notifyHubAlerts,
+                                onFollowPosition = viewModel::setPositionAlerts,
                                 onOpenRoute = ::navigateByAreaRoute
                             )
                         }

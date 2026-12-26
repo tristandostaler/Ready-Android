@@ -78,7 +78,8 @@ Everything is under `app/src/main/java/com/example/`.
 | `ui/components/`, `ui/theme/` | Shared pieces (cards, badges, gauges), colours and fonts |
 | `data/repository/FieldsteadRepository.kt` | All data access: offline-first writes, sync, conflicts, undo, AI chats and tools, manuals, maps, backup |
 | `data/repository/ReadyNeeds.kt`, `ReadyReadinessCalculator.kt` | Supply needs, readiness scores and alerts, ported from the Hub's `server/calc.mjs` |
-| `data/model/HubAlerts.kt`, `ui/screens/AlertsScreen.kt` | Official alerts and Home Assistant sensors, which only the Hub knows: what is kept of its answers, when they stop being shown, what notifies (`HubAlertWorker`) |
+| `data/model/HubAlerts.kt`, `ui/screens/AlertsScreen.kt` | Official alerts and Home Assistant sensors: what is kept of the answers, when they stop being shown, what notifies (`HubAlertWorker`) |
+| `data/remote/OfficialAlertClient.kt`, `data/local/PhonePosition.kt` | Official alerts the phone asks for itself (`refreshPlaceAlerts`): for where it is ("Alerts where I am", off by default), and for home when no Hub has told for 30 minutes. The parsers are ported from the Hub's `server/official-alerts.mjs`: change both |
 | `data/repository/HubPhotos.kt`, `ui/components/RecordPhoto.kt` | Photos of supplies and household members: files on the phone, upload and download with the sync, and how screens show and choose them |
 | `data/repository/PhoneTransfer.kt`, `data/local/PhoneDataFile.kt` | "Phone data" export and import (Settings → Data & Offline Backup): what the Hub does not have, for moving to another install. Encrypted and streamed; `ui/screens/PhoneTransferUi.kt` is its screen |
 | `data/repository/HubVault.kt`, `data/local/VaultFiles.kt` | The Hub's document vault: opened with the vault password, online or from the encrypted copies kept on the phone; `ui/screens/VaultScreen.kt` is its page |
@@ -118,7 +119,8 @@ Everything is under `app/src/main/java/com/example/`.
 - **Following the Hub (`followHub`)**: while the app is on screen it asks `/api/changes` for the plan revision every 10
   seconds and syncs when it differs from the one of the last bootstrap.
 - **Hub alerts are not part of the plan revision**: `followHub` asks for them every minute, each sync and `HubAlertWorker` (15 min) too.
-  They are a cached snapshot, never records. Do not store Home Assistant addresses or entity ids.
+  They are a cached snapshot, never records. `hubAlerts` in the repository adds what the phone asked itself (`place_alerts`). Do not store Home Assistant addresses or entity ids.
+- **The phone's position** goes only to the weather services, rounded to 2 decimals (about 1 km), and is stored rounded. Never send it to the Hub, log it or export it.
 - **Photos:** `photo_id` is negative until a sync has uploaded the picture; `HubPhotos` then rewrites it everywhere. Never send a
   negative one to the Hub. A photo in the vault (`photo_vault_id`) is not shown outside the vault page.
 - **Linked places:** a waypoint and the meeting points linked to it (`waypoint_id`) share coordinates.

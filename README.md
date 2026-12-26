@@ -10,8 +10,8 @@ planner (called the **Hub** in the app), to share one plan between devices.
 
 | Area | Highlights |
 |---|---|
-| **Dashboard** | Readiness scores, supply needs, shortfalls and alerts, plus a home-screen widget |
-| **Alerts** | With a Hub: official weather and emergency alerts (US and Canada) and Home Assistant sensors such as a warm freezer or a power cut. The last ones received stay readable offline, with their age |
+| **Dashboard** | Current alerts, readiness scores, supply needs and shortfalls, plus a home-screen widget |
+| **Alerts** | Official weather and emergency alerts (US and Canada) for your home and, if you turn it on, for **where you are**, at the top of the dashboard and as notifications. No Hub needed. With a Hub, also Home Assistant sensors such as a warm freezer or a power cut. The last ones received stay readable offline, with their age |
 | **Plan** | Scenarios, a stay-or-go plan, recovery and claims after an emergency, household members and medications, contacts and radio channels, vehicles and routes |
 | **Stock** | Supplies with photos and expiry dates, go-bags and checklists, documents and cash, manuals and warranties (searched inside with no internet once saved on the phone), power and batteries (how long stored power, solar and generator fuel last), shopping list with everything missing for your goal |
 | **Library** | Books, guides and offline sites to read without internet: PDF, EPUB, web pages and Kiwix archives (`.zim`: Wikipedia, medical and repair sites), opened by Ready itself. Download suggestions, search the Kiwix catalogue, add your own files, search inside them (PDFs too, with no Hub). With a Hub: read what it has, copy it to the phone, or send it yours |

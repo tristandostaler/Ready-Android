@@ -158,6 +158,8 @@ data class ReminderSettings(
     val notifySensorAlerts: Boolean = true,
     /** Stay connected to the Hub to get both at once (HubAlertService). */
     val instantAlerts: Boolean = false,
+    /** Follow the official alerts of the place where the phone is, asked by the phone itself. Also shown when reminders are off. */
+    val positionAlerts: Boolean = false,
     /** Hours between reminders about the plan. Alerts from the Hub do not wait for it. */
     val intervalHours: Int = 24
 )
@@ -350,6 +352,7 @@ class ThemePreferences(private val context: Context) {
     private val keyRemindVehicles = booleanPreferencesKey("ready_remind_vehicles")
     private val keyRemindLowStock = booleanPreferencesKey("ready_remind_low_stock")
     private val keyInstantAlerts = booleanPreferencesKey("ready_instant_alerts")
+    private val keyPositionAlerts = booleanPreferencesKey("ready_position_alerts")
     private val keyRemindIntervalHours = intPreferencesKey("ready_remind_interval_hours")
     private val keyVaultLockEnabled = booleanPreferencesKey("ready_vault_lock_enabled")
     private val keyVaultLockFullApp = booleanPreferencesKey("ready_vault_lock_full_app")
@@ -360,7 +363,7 @@ class ThemePreferences(private val context: Context) {
         keyDarkMode, keyCompactMode, keyShowAssistant, keyShowDashKpis, keyShowDashAreas, keyShowDashScenarios, keyShowDashAlerts,
         keyLargeReaderText, keyRemindersEnabled, keyRemindExpiring, keyRemindTasks, keyRemindGenerators, keyRemindHubAlerts,
         keyRemindSensors, keyRemindMedications, keyRemindPowerStations, keyRemindKits, keyRemindWarranties, keyRemindVehicles,
-        keyRemindLowStock, keyInstantAlerts
+        keyRemindLowStock, keyInstantAlerts, keyPositionAlerts
     )
     private val phoneLocks = listOf(keyVaultLockEnabled, keyVaultLockFullApp)
     private val phoneInts = listOf(keyKcalPerPerson, keyExpiryWarnDays, keyRemindIntervalHours)
@@ -493,6 +496,7 @@ class ThemePreferences(private val context: Context) {
             // One switch covered both before.
             notifySensorAlerts = prefs[keyRemindSensors] ?: prefs[keyRemindHubAlerts] ?: true,
             instantAlerts = prefs[keyInstantAlerts] ?: false,
+            positionAlerts = prefs[keyPositionAlerts] ?: false,
             intervalHours = (prefs[keyRemindIntervalHours] ?: 24).coerceIn(6, 168)
         )
     }
@@ -526,8 +530,13 @@ class ThemePreferences(private val context: Context) {
             prefs[keyRemindHubAlerts] = settings.notifyHubAlerts
             prefs[keyRemindSensors] = settings.notifySensorAlerts
             prefs[keyInstantAlerts] = settings.instantAlerts
+            prefs[keyPositionAlerts] = settings.positionAlerts
             prefs[keyRemindIntervalHours] = settings.intervalHours.coerceIn(6, 168)
         }
+    }
+
+    suspend fun setPositionAlerts(on: Boolean) {
+        context.dataStore.edit { it[keyPositionAlerts] = on }
     }
 
     suspend fun saveVaultLockSettings(settings: VaultLockSettings) {

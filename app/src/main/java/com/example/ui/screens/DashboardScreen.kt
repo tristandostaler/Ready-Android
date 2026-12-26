@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backpack
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.CustomizeSettings
 import com.example.data.local.HouseholdSettings
+import com.example.data.model.ReadyAlertItem
 import com.example.data.model.ReadyAreaMetric
 import com.example.data.model.ReadyDashboardMetrics
 import com.example.data.model.ReadyScenarioWithSteps
@@ -100,6 +102,8 @@ fun DashboardScreen(
     onNavigateSupplies: (InventoryQuickFilter, String?) -> Unit,
     onOpenScenario: (Long) -> Unit,
     planSettings: ReadyPlanSettings = ReadyPlanSettings(),
+    /** What to say of official alerts when there is none. Null while loading. */
+    quietAlertsText: String? = null,
     modifier: Modifier = Modifier
 ) {
     val statusColors = LocalFieldsteadStatusColors.current
@@ -110,6 +114,7 @@ fun DashboardScreen(
             value = System.currentTimeMillis()
         }
     }
+    val (liveAlerts, planAlerts) = metrics.alerts.partition { it.route == "alerts" }
     val activeScenarios = scenarios.filter { it.scenario.active }
     val sortedScenarios = scenarios.sortedByDescending { it.scenario.likelihood * it.scenario.impact }
     val cardSpacing = if (customizeSettings.compactMode) 10.dp else 16.dp
@@ -249,6 +254,11 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
+
+            // Alerts: what is happening now. The rest of the list is about the plan, further down.
+            if (customizeSettings.showDashAlerts && (liveAlerts.isNotEmpty() || quietAlertsText != null)) {
+                item(key = "live_alerts") { LiveAlertsCard(liveAlerts, quietAlertsText.orEmpty()) { onNavigateRoute("alerts") } }
             }
 
             // 2. Offline / Queued Mutations Strip (only shown when queued changes or sync error)
@@ -685,22 +695,22 @@ fun DashboardScreen(
                                     style = MaterialTheme.typography.titleLarge,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                if (metrics.alerts.isNotEmpty()) {
+                                if (planAlerts.isNotEmpty()) {
                                     ReadyBadge(
-                                        text = "${metrics.alerts.size}",
-                                        tone = if (metrics.alerts.any { it.severity == "red" }) ReadyTone.RED else ReadyTone.YELLOW
+                                        text = "${planAlerts.size}",
+                                        tone = if (planAlerts.any { it.severity == "red" }) ReadyTone.RED else ReadyTone.YELLOW
                                     )
                                 }
                             }
 
-                            if (metrics.alerts.isEmpty()) {
+                            if (planAlerts.isEmpty()) {
                                 Text(
                                     text = "All tracked supplies, medications, and tasks look good right now.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = statusColors.ready
                                 )
                             } else {
-                                metrics.alerts.take(8).forEachIndexed { idx, alert ->
+                                planAlerts.take(8).forEachIndexed { idx, alert ->
                                     val dotColor = when (alert.severity) {
                                         "red" -> statusColors.critical
                                         "info" -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -750,12 +760,59 @@ fun DashboardScreen(
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    if (idx < metrics.alerts.take(8).lastIndex) {
+                                    if (idx < planAlerts.take(8).lastIndex) {
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     }
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Official weather and emergency alerts and home sensors, worst first; one quiet line when there are none. */
+@Composable
+private fun LiveAlertsCard(alerts: List<ReadyAlertItem>, quietText: String, onOpen: () -> Unit) {
+    val colors = LocalFieldsteadStatusColors.current
+    @Composable
+    fun tint(severity: String?) = when (severity) {
+        "red" -> colors.critical
+        "yellow" -> colors.warning
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    if (alerts.isEmpty()) {
+        ReadyCard(modifier = Modifier.fillMaxWidth().testTag("dashboard_alerts"), cornerRadius = 14.dp, onClick = onOpen) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Filled.Campaign, contentDescription = null, tint = tint(null), modifier = Modifier.size(18.dp))
+                Text(quietText, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = tint(null), modifier = Modifier.size(18.dp))
+            }
+        }
+        return
+    }
+    val worst = listOf("red", "yellow").firstOrNull { s -> alerts.any { it.severity == s } }
+    ReadyCard(
+        modifier = Modifier.fillMaxWidth().testTag("dashboard_alerts"),
+        borderColor = if (worst == null) MaterialTheme.colorScheme.outlineVariant else tint(worst), onClick = onOpen
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Filled.Campaign, contentDescription = null, tint = tint(worst), modifier = Modifier.size(20.dp))
+                Text("Alerts", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                ReadyBadge(text = "${alerts.size}", tone = if (worst == "red") ReadyTone.RED else ReadyTone.YELLOW)
+            }
+            alerts.forEach { a ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(tint(a.severity)))
+                    Column(Modifier.weight(1f)) {
+                        Text(a.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(a.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

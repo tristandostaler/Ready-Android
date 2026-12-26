@@ -73,7 +73,7 @@ object ReadyReminderScheduler {
     private const val HUB_CHANNEL_ID = "ready_hub_alerts"
     private const val HUB_NOTIFICATION_ID = 4103
 
-    /** Looks for new official and sensor alerts on the Hub every 15 minutes, the shortest Android allows. */
+    /** Looks for new official alerts and those of the Hub's sensors every 15 minutes, the shortest Android allows. */
     fun scheduleHubAlerts(context: Context, settings: ReminderSettings) {
         val wm = WorkManager.getInstance(context.applicationContext)
         if (!settings.enabled || !(settings.notifyHubAlerts || settings.notifySensorAlerts)) {
@@ -100,7 +100,7 @@ object ReadyReminderScheduler {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.createNotificationChannel(
                 NotificationChannel(HUB_CHANNEL_ID, "Weather and home sensor alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "Official weather alerts and Home Assistant sensors, from your Ready Hub."
+                    description = "Official weather and emergency alerts for home and where you are, and Home Assistant sensors from your Ready Hub."
                 }
             )
         }
@@ -276,8 +276,11 @@ class HubAlertWorker(
         // Android may have ended it, and may not allow a start from here.
         HubAlertService.sync(applicationContext, settings)
         val repository = FieldsteadRepository.get(applicationContext)
-        // No Hub, or out of reach: nothing new to tell, and the next run asks again.
-        if (repository.refreshHubAlerts().isSuccess) {
+        val hub = repository.refreshHubAlerts().isSuccess
+        // After the Hub, because the phone asks about home itself only when the Hub has not told lately.
+        val places = settings.notifyHubAlerts && repository.refreshPlaceAlerts()
+        // Nobody within reach: nothing new to tell, and the next run asks again.
+        if (hub || places) {
             ReadyReminderScheduler.notifyHubAlerts(applicationContext, repository.hubAlerts.first().notifiable(weather = settings.notifyHubAlerts, sensors = settings.notifySensorAlerts))
         }
         return Result.success()

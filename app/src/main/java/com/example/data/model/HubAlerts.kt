@@ -16,7 +16,31 @@ data class OfficialAlert(
     val level: String,
     val endsAt: Long?,
     val text: String,
-    val url: String
+    val url: String,
+    /** When the Hub or the weather service was asked for it. */
+    val askedAt: Long = 0L,
+    /** Covers the household's home. */
+    val home: Boolean = true,
+    /** Covers the place where the phone is. */
+    val here: Boolean = false
+) {
+    val placeText: String get() = when { home && here -> "Home and where you are"; here -> "Where you are"; else -> "Home" }
+
+    /** The same while the alert is, whoever passed it on. */
+    val key: String get() = "$level:$event:$area"
+}
+
+/** What a weather service told the phone itself about one place: home, or where the phone is. */
+data class PlaceAlerts(
+    /** The place asked about, as "lat,lon" rounded to about 1 km; for home the service comes first ("ca|46.81,-71.21"). */
+    val key: String = "",
+    val source: String = "",
+    /** When a service last answered; null when none did yet. */
+    val at: Long? = null,
+    val error: String = "",
+    /** When the phone was there. Null for home. */
+    val fixAt: Long? = null,
+    val items: List<OfficialAlert> = emptyList()
 )
 
 /** Something a Home Assistant sensor linked in the Hub reports: a warm freezer, falling pressure, no grid power. */
@@ -40,15 +64,43 @@ data class HubAlerts(
     /** Whether the Hub is linked to Home Assistant. */
     val homeAssistant: Boolean = false,
     val sensors: List<SensorAlert> = emptyList(),
-    val readings: List<SensorReading> = emptyList()
+    val readings: List<SensorReading> = emptyList(),
+    /** The alerts of where the phone is, when it follows them. They are in [official] too. */
+    val here: PlaceAlerts? = null
 ) {
+    /**
+     * Adds what the phone asked by itself. [home] counts when it is newer than what the Hub says, for example away from
+     * home; an alert that covers both places is there once.
+     */
+    fun withPlaces(home: PlaceAlerts?, here: PlaceAlerts?): HubAlerts {
+        val base = if (home != null && (home.at ?: 0L) > (officialAt ?: 0L)) {
+            copy(source = home.source, officialAt = home.at, officialError = home.error, official = home.items)
+        } else if (home != null && officialAt == null && officialError.isEmpty()) copy(officialError = home.error) else this
+        if (here == null) return base
+        val both = here.items.associateBy { it.key }
+        val atHome = base.official.map { a -> both[a.key]?.let { a.copy(here = true, askedAt = maxOf(a.askedAt, it.askedAt)) } ?: a }
+        val known = atHome.map { it.key }.toSet()
+        return base.copy(here = here, official = atHome + here.items.filter { it.key !in known }.map { it.copy(home = false, here = true) })
+    }
+
+    /** What the dashboard says when there is no alert to show. [home]: official alerts are on for a home that is set. */
+    fun quietText(home: Boolean, now: Long = System.currentTimeMillis()): String {
+        if (!home && here == null) return "Weather and emergency alerts are off. Tap to set them up."
+        val error = listOfNotNull(officialError.takeIf { home }, here?.error).firstOrNull { it.isNotEmpty() }
+        if (error != null) return error
+        val checked = listOfNotNull((officialAt ?: 0L).takeIf { home }, here?.let { it.at ?: 0L }).min()
+        if (checked == 0L) return "Weather and emergency alerts: not checked yet."
+        val where = when { home && here != null -> "for your home or where you are"; home -> "for your home"; else -> "where you are" }
+        return "No weather or emergency alerts $where (checked ${ageText(now - checked)} ago)."
+    }
+
     fun isOld(now: Long = System.currentTimeMillis()): Boolean = now - fetchedAt > OLD_AFTER_MS
 
     /** Without what has ended, or is too old to still mean anything. */
     fun current(now: Long = System.currentTimeMillis()): HubAlerts {
         val dayOld = now - fetchedAt > EXPIRE_AFTER_MS
         return copy(
-            official = official.filter { if (it.endsAt != null) it.endsAt > now else !dayOld },
+            official = official.filter { if (it.endsAt != null) it.endsAt > now else now - it.askedAt <= EXPIRE_AFTER_MS },
             sensors = if (dayOld) emptyList() else sensors
         )
     }
@@ -56,16 +108,16 @@ data class HubAlerts(
     /** The dashboard's lines, worst first. */
     fun dashboardAlerts(now: Long = System.currentTimeMillis()): List<ReadyAlertItem> {
         val c = current(now)
-        val age = if (isOld(now)) " · as of ${ageText(now - fetchedAt)} ago" else ""
+        fun age(at: Long) = if (now - at > OLD_AFTER_MS) " · as of ${ageText(now - at)} ago" else ""
         val lines = c.official.map { a ->
             a.level to ReadyAlertItem(
                 "official", severity(a.level), a.event + (if (a.area.isBlank()) "" else " · ${a.area}"),
-                (a.endsAt?.let { "Official alert until ${timeText(it)}" } ?: "Official alert") + age, "alerts"
+                (if (here == null) "" else "${a.placeText} · ") + (a.endsAt?.let { "Official alert until ${timeText(it)}" } ?: "Official alert") + age(a.askedAt), "alerts"
             )
         } + c.sensors.map { s ->
             val title = s.text.substringBefore(": ")
             val rest = s.text.substringAfter(": ", "")
-            s.level to ReadyAlertItem(s.type, severity(s.level), title, rest.ifBlank { "Home sensor" }.replaceFirstChar { it.uppercase() } + age, "alerts")
+            s.level to ReadyAlertItem(s.type, severity(s.level), title, rest.ifBlank { "Home sensor" }.replaceFirstChar { it.uppercase() } + age(fetchedAt), "alerts")
         }
         return lines.sortedBy { LEVELS.indexOf(it.first) }.map { it.second }
     }
@@ -75,7 +127,7 @@ data class HubAlerts(
         val c = current(now)
         return buildMap {
             if (weather) c.official.filter { it.level != "info" }.forEach {
-                put("official:${it.level}:${it.event}:${it.area}", it.event + (if (it.area.isBlank()) "" else " · ${it.area}") + (it.endsAt?.let { e -> " (until ${timeText(e)})" } ?: ""))
+                put("official:${it.key}", it.event + (if (it.area.isBlank()) "" else " · ${it.area}") + (if (it.here && !it.home) " · where you are" else "") + (it.endsAt?.let { e -> " (until ${timeText(e)})" } ?: ""))
             }
             if (sensors) c.sensors.filter { it.level != "info" }.forEach { put("${it.type}:${it.text.replace(Regex("[-−\\d.,:]+"), "#")}", it.text) }
         }
@@ -146,6 +198,30 @@ data class HubAlerts(
             }))
         }
 
+        private fun officialItems(items: JSONArray?, askedAt: Long): List<OfficialAlert> = items.objects().map {
+            OfficialAlert(
+                id = it.text("id"),
+                event = it.text("event").ifEmpty { "Alert" }.replaceFirstChar { c -> c.uppercase() },
+                headline = it.text("headline"),
+                area = it.text("area"),
+                level = it.text("level").ifEmpty { "warn" },
+                endsAt = isoMillis(it.text("ends")),
+                text = it.text("text"),
+                url = it.text("url"),
+                askedAt = askedAt
+            )
+        }
+
+        /** One place of what the phone asked by itself, as the repository keeps it. */
+        fun parsePlace(j: JSONObject?): PlaceAlerts? {
+            if (j == null) return null
+            val at = j.optLong("at", 0L).takeIf { it > 0L }
+            return PlaceAlerts(
+                key = j.text("key"), source = j.text("source"), at = at, error = j.text("error"),
+                fixAt = j.optLong("fixAt", 0L).takeIf { it > 0L }, items = officialItems(j.optJSONArray("items"), at ?: 0L)
+            )
+        }
+
         fun parse(json: String?, fetchedAt: Long): HubAlerts {
             val j = runCatching { JSONObject(json ?: return HubAlerts()) }.getOrNull() ?: return HubAlerts()
             val o = j.optJSONObject("official") ?: JSONObject()
@@ -154,18 +230,7 @@ data class HubAlerts(
                 source = o.text("source"),
                 officialAt = isoMillis(o.text("at")),
                 officialError = o.text("error"),
-                official = o.optJSONArray("items").objects().map {
-                    OfficialAlert(
-                        id = it.text("id"),
-                        event = it.text("event").ifEmpty { "Alert" }.replaceFirstChar { c -> c.uppercase() },
-                        headline = it.text("headline"),
-                        area = it.text("area"),
-                        level = it.text("level").ifEmpty { "warn" },
-                        endsAt = isoMillis(it.text("ends")),
-                        text = it.text("text"),
-                        url = it.text("url")
-                    )
-                },
+                official = officialItems(o.optJSONArray("items"), fetchedAt),
                 homeAssistant = j.optBoolean("ha"),
                 sensors = j.optJSONArray("sensors").objects().map { SensorAlert(it.text("type"), it.text("level").ifEmpty { "warn" }, it.text("text")) },
                 readings = j.optJSONArray("readings").objects().map {

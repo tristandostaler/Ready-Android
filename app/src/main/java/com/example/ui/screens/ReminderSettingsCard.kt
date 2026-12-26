@@ -73,7 +73,7 @@ fun ReminderSettingsCard(
                 Column(Modifier.weight(1f)) {
                     Text("Reminders & notifications", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "What needs attention in your plan, even offline, and alerts from your Hub.",
+                        "What needs attention in your plan, even offline, and weather, emergency and home sensor alerts.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -108,15 +108,18 @@ fun ReminderSettingsCard(
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Heading("ALERTS FROM YOUR HUB")
+                Heading("ALERTS")
                 Text(
-                    if (!hasHub) "These need a Ready Hub (Settings → Server)."
-                    else if (settings.instantAlerts) "Notified as soon as your Hub knows, while the phone can reach it."
-                    else "Checked about every 15 minutes, whatever is chosen above, while the phone can reach your Hub.",
+                    if (hasHub && settings.instantAlerts) "Notified as soon as your Hub knows, while the phone can reach it. Alerts for where you are: about every 15 minutes."
+                    else "Checked about every 15 minutes, whatever is chosen above." + if (hasHub) "" else " Home sensors need a Ready Hub (Settings → Server).",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Toggle(
+                    "Weather & emergency alerts",
+                    if (settings.positionAlerts) "For home and where you are. Choose on the Alerts page." else "For home. The Alerts page can add where you are.",
+                    settings.notifyHubAlerts, "weather"
+                ) { onSave(settings.copy(notifyHubAlerts = it)) }
                 if (hasHub) {
-                    Toggle("Weather & emergency alerts", null, settings.notifyHubAlerts, "weather") { onSave(settings.copy(notifyHubAlerts = it)) }
                     Toggle("Home sensors", "Water leak, smoke, freezer, power outage…", settings.notifySensorAlerts, "sensors") { onSave(settings.copy(notifySensorAlerts = it)) }
                     if (settings.notifyHubAlerts || settings.notifySensorAlerts) {
                         Toggle(
