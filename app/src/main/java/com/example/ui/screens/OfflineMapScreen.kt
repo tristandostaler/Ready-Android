@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,12 +83,14 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.local.GeoPos
 import com.example.data.local.MapRoute
+import com.example.data.local.OnlineMaps
 import com.example.data.local.PictureRouter
 import com.example.data.local.ReadyCalc
 import com.example.data.model.ReadyMeetingPoint
@@ -265,17 +268,16 @@ fun OfflineMapScreen(
     // Tile maps: the Hub's raster maps, then map files kept on this phone.
     val tileMaps = rasterMaps + localMaps
     // The default map: this phone's own choice, else the Hub's (Settings → Default map), else the first tile map.
-    fun available(key: String): Boolean = key == "osm" || tileMaps.any { it.sourceKey == key } ||
+    fun available(key: String): Boolean = OnlineMaps.byKey(key) != null || tileMaps.any { it.sourceKey == key } ||
         pdfMaps.any { "pdf${it.id}" == key && it.georef != null }
     val automatic = tileMaps.firstOrNull()?.sourceKey ?: "osm"
     val hubDefault = when (val d = planSettings.defaultMap.trim()) {
         "" -> null
-        "online" -> "osm"
-        else -> hubMaps.firstOrNull { !it.local && it.id.toString() == d }?.let { m -> if (m.isPdf) "pdf${m.id}" else m.sourceKey }
+        else -> OnlineMaps.byHubKey(d)?.key ?: hubMaps.firstOrNull { !it.local && it.id.toString() == d }?.let { m -> if (m.isPdf) "pdf${m.id}" else m.sourceKey }
     }
     val defaultSource = listOfNotNull(defaultMapPref.ifBlank { null }, hubDefault).firstOrNull { available(it) } ?: automatic
     fun sourceLabel(key: String): String = when {
-        key == "osm" -> "Street map"
+        OnlineMaps.byKey(key) != null -> OnlineMaps.byKey(key)!!.name
         key.startsWith("pdf") -> pdfMaps.firstOrNull { "pdf${it.id}" == key }?.name ?: "PDF map"
         else -> tileMaps.firstOrNull { it.sourceKey == key }?.name ?: "Map"
     }
@@ -283,12 +285,13 @@ fun OfflineMapScreen(
     // Until the user picks a map here, follow the default as the maps and settings load.
     var sourcePicked by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(defaultSource) { if (!sourcePicked && focus == null) source = defaultSource }
+    val onlineMap = OnlineMaps.byKey(source)
     val activeHub = tileMaps.firstOrNull { it.sourceKey == source }
     // A GeoPDF shown in the map itself, with places and GPS on it ("pdf<id>").
     val activePdf = pdfMaps.firstOrNull { "pdf${it.id}" == source && it.georef != null }
     val pdfMode = activePdf != null
     val minZ = activeHub?.minZoom ?: 0
-    val maxZ = activeHub?.maxZoom ?: 19
+    val maxZ = activeHub?.maxZoom ?: onlineMap?.maxZoom ?: 19
     val home = if (planSettings.homeLat != null && planSettings.homeLon != null) planSettings.homeLat to planSettings.homeLon else null
     val start = home ?: activeHub?.let { m -> if (m.centerLat != null && m.centerLon != null) m.centerLat to m.centerLon else null } ?: (45.0 to -40.0)
     var mx by rememberSaveable { mutableDoubleStateOf(lonToMx(start.second)) }
@@ -464,11 +467,13 @@ fun OfflineMapScreen(
         for ((z, x, y) in gaps) {
             val key = "$src/$z/$x/$y"
             if (key !in missing && withContext(Dispatchers.IO) { isTileCached(src, z, x, y) }) continue // about to show
+            // The online map has no picture at this zoom (that is remembered on the phone): get the closest one there is.
+            val none = key in missing && OnlineMaps.byKey(src)?.hasGaps == true && withContext(Dispatchers.IO) { isTileCached(src, z, x, y) }
             for (d in 1..(z - minZ)) {
                 val (px, py) = MapMath.ancestor(x, y, d)
                 val parentKey = "$src/${z - d}/$px/$py"
                 if (parentKey in tiles) break
-                val bytes = try { loadSavedTile(src, z - d, px, py) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+                val bytes = try { if (none) loadTile(src, z - d, px, py) else loadSavedTile(src, z - d, px, py) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
                 val bmp = bytes?.let { b -> withContext(Dispatchers.Default) { runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() } }
                 if (bmp != null) { tiles[parentKey] = bmp; break }
             }
@@ -803,20 +808,13 @@ fun OfflineMapScreen(
 
             if (pdfMode) {
                 if (pdfBitmap == null && pdfError == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
-            } else if (source == "osm") {
-                Text(
-                    "© OpenStreetMap contributors",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF1F2937),
-                    modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(4.dp).background(Color.White.copy(alpha = 0.8f)).padding(horizontal = 4.dp)
-                )
-            } else activeHub?.attribution?.let {
-                // Map files can carry long credits: one line, tap to read them all.
+            } else (onlineMap?.attribution ?: activeHub?.attribution)?.let {
+                // Credits can be long: one line, tap to read them all.
                 var full by remember(source) { mutableStateOf(false) }
                 Text(it.replace(Regex("<[^>]+>"), ""), style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFF1F2937),
                     maxLines = if (full) 8 else 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(4.dp).fillMaxWidth(if (full) 1f else 0.8f)
+                    modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(4.dp).widthIn(max = if (full) Dp.Unspecified else 300.dp)
                         .background(Color.White.copy(alpha = 0.8f)).clickable { full = !full }.padding(horizontal = 4.dp))
             }
             // Short notices float over the map, so they take room only while they matter.
@@ -826,7 +824,7 @@ fun OfflineMapScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val colors = MaterialTheme.colorScheme
-                if (!isOnline && (source == "osm" || source.startsWith("hub"))) {
+                if (!isOnline && (onlineMap != null || source.startsWith("hub"))) {
                     MapNotice("Offline — saved tiles only, blurry where enlarged", colors.tertiaryContainer)
                 }
                 if (pdfMode) {
@@ -928,7 +926,9 @@ fun OfflineMapScreen(
 
     if (showMaps) {
         val choices = buildList {
-            add(MapChoice("osm", "Street map", "OpenStreetMap", onSelect = { source = "osm"; sourcePicked = true; showMaps = false }))
+            OnlineMaps.ALL.forEach { m ->
+                add(MapChoice(m.key, m.name, "${m.by} · ${m.about}", onSelect = { source = m.key; sourcePicked = true; showMaps = false }))
+            }
             tileMaps.forEach { m ->
                 val zooms = "zoom ${m.minZoom}–${m.maxZoom}"
                 add(MapChoice(
@@ -1020,13 +1020,12 @@ fun OfflineMapScreen(
     }
 
     saveArea?.let { area ->
-        val osm = source == "osm"
-        val cap = if (osm) 400 else 4000
+        val cap = if (onlineMap != null) 400 else 4000
         fun countFor(lo: Int, hi: Int) = (lo..hi).sumOf { z -> MapMath.tileCount(area.mx, area.my, area.zoom, area.width, area.height, z) }
-        // Start at this zoom plus up to 2 (OSM) or 4 (Hub) closer levels, as many as fit under the cap.
+        // Start at this zoom plus up to 2 (online maps) or 4 (Hub) closer levels, as many as fit under the cap.
         var range by remember(area) {
             val lo = area.tileZ
-            var hi = minOf(area.maxZ, lo + if (osm) 2 else 4)
+            var hi = minOf(area.maxZ, lo + if (onlineMap != null) 2 else 4)
             while (hi > lo && countFor(lo, hi) > cap) hi--
             mutableStateOf(lo.toFloat()..hi.toFloat())
         }
@@ -1069,14 +1068,14 @@ fun OfflineMapScreen(
                         when {
                             checking && newTiles == null -> String.format(Locale.US, "%,d tiles · checking what is already saved…", total)
                             count == 0L -> "Everything in this range is already saved on the phone."
-                            else -> String.format(Locale.US, "%,d tiles to download · about %s", count, sizeLabel(count * if (osm) 20_000L else 30_000L)) +
+                            else -> String.format(Locale.US, "%,d tiles to download · about %s", count, sizeLabel(count * (onlineMap?.tileBytes ?: 30_000L))) +
                                 (if (saved > 0) String.format(Locale.US, "\n%,d already saved", saved) else "")
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (tooMany) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                     )
                     if (tooMany) Text(
-                        "More than the $cap tiles allowed at once${if (osm) " (OpenStreetMap does not allow bulk downloads)" else ""}. Lower the top zoom, or zoom in on the map to save a smaller area.",
+                        "More than the $cap tiles allowed at once${if (onlineMap != null) " (the map services do not allow bulk downloads)" else ""}. Lower the top zoom, or zoom in on the map to save a smaller area.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
@@ -1098,7 +1097,7 @@ fun OfflineMapScreen(
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Clear saved map tiles?") },
-            text = { Text("Deletes the ${cacheBytes?.let { sizeLabel(it) } ?: ""} of street and Hub map tiles saved on this phone, from browsing and from saved areas. They download again when you view the map online. Map files you added, PDF maps and your places are kept.") },
+            text = { Text("Deletes the ${cacheBytes?.let { sizeLabel(it) } ?: ""} of online and Hub map tiles saved on this phone, from browsing and from saved areas. They download again when you view the map online. Map files you added, PDF maps and your places are kept.") },
             confirmButton = {
                 Button(onClick = {
                     confirmClear = false

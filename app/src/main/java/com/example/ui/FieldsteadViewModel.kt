@@ -2356,10 +2356,10 @@ class FieldsteadViewModel(
 
     fun isMapTileCached(source: String, z: Int, x: Int, y: Int): Boolean = repository.isMapTileCached(source, z, x, y)
 
-    /** Space used by saved street and Hub map tiles (browsed or saved on purpose). */
+    /** Space used by saved online and Hub map tiles (browsed or saved on purpose). */
     suspend fun mapTileCacheSize(): Long = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repository.mapTileCacheBytes() }
 
-    /** Deletes saved street and Hub map tiles; map files added on the phone are kept. */
+    /** Deletes saved online and Hub map tiles; map files added on the phone are kept. */
     suspend fun clearMapTilesNow() {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repository.clearMapTileCache() }
         postToast("Saved map tiles cleared")
@@ -2369,7 +2369,7 @@ class FieldsteadViewModel(
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { repository.clearMapTileCache(); postToast("Map cache cleared") }
     }
 
-    /** Saves every tile of an area for offline use (capped; OpenStreetMap's policy forbids bulk downloads). */
+    /** Saves every tile of an area for offline use (capped; the map services forbid bulk downloads). */
     fun downloadMapArea(source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int, Int) -> Unit) {
         viewModelScope.launch {
             var done = 0

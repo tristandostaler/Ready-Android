@@ -6,6 +6,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import com.example.data.local.OnlineMap
+import com.example.data.local.OnlineMaps
 import com.example.data.local.AiConfig
 import com.example.data.local.AiMode
 import com.example.data.local.CachedSnapshotDao
@@ -3666,8 +3668,8 @@ class FieldsteadRepository(
         }
     }
 
-    /** Street-map tiles older than this are re-checked with OpenStreetMap when viewed online. */
-    private val OSM_TILE_REFRESH_MS = 30L * 24 * 60 * 60 * 1000
+    /** Tiles of online maps older than this are re-checked with their service when viewed online. */
+    private val ONLINE_TILE_REFRESH_MS = 30L * 24 * 60 * 60 * 1000
 
     private fun mapTileFile(source: String, z: Int, x: Int, y: Int): java.io.File =
         // "osm-v2": earlier builds could save OpenStreetMap's "Access blocked" tiles under "osm"; never read them.
@@ -3682,8 +3684,8 @@ class FieldsteadRepository(
     }
 
     /**
-     * One map tile: from the phone's cache, else from the Hub ("hub<id>") or OpenStreetMap ("osm") when online,
-     * saved for offline use. Null when there is no tile (outside the map, or offline and not cached).
+     * One map tile: from the phone's cache, else from the Hub ("hub<id>") or the service of an online map (its
+     * key in [OnlineMaps]) when online, saved for offline use. Null when there is no tile (outside the map, or offline and not cached).
      */
     suspend fun mapTile(source: String, z: Int, x: Int, y: Int, fetch: Boolean = true): ByteArray? = withContext(Dispatchers.IO) {
         // A map file on the phone: read the tile straight from it, no cache needed.
@@ -3691,17 +3693,18 @@ class FieldsteadRepository(
             return@withContext source.removePrefix("local").toLongOrNull()?.let { localMapStore.tile(it, z, x, y) }?.takeIf { it.isNotEmpty() }
         }
         clearStaleOsmTiles()
+        val online = OnlineMaps.byKey(source)
         val f = mapTileFile(source, z, x, y)
         if (f.exists()) {
-            // Saved tiles show at once; old street-map tiles are re-checked in the background when online.
-            if (fetch && source == "osm" && _isNetworkOnline.value &&
-                System.currentTimeMillis() - f.lastModified() > OSM_TILE_REFRESH_MS
-            ) refreshOsmTile(z, x, y, f)
+            // Saved tiles show at once; old ones of online maps are re-checked in the background when online.
+            if (fetch && online != null && _isNetworkOnline.value &&
+                System.currentTimeMillis() - f.lastModified() > ONLINE_TILE_REFRESH_MS
+            ) refreshOnlineTile(online, z, x, y, f)
             return@withContext f.readBytes().takeIf { it.isNotEmpty() }
         }
         if (!fetch || !_isNetworkOnline.value) return@withContext null
         val bytes: ByteArray? = runCatching {
-            if (source == "osm") apiClient.getPublicTile("https://tile.openstreetmap.org/$z/$x/$y.png")
+            if (online != null) downloadOnlineTile(online, z, x, y)
             else {
                 val cfg = themePreferences.getServerConfigSnapshot()
                 if (!cfg.isConfigured) null
@@ -3715,21 +3718,34 @@ class FieldsteadRepository(
         bytes?.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * One tile from an online map's service, with the names drawn on it when they come separately. Empty when the map
+     * has no picture there at that zoom, null when it could not be downloaded (all of it: never without its names).
+     */
+    private fun downloadOnlineTile(map: OnlineMap, z: Int, x: Int, y: Int): ByteArray? {
+        val tile = apiClient.getPublicTile(map.tileUrl(z, x, y)) ?: return null
+        if (tile.isEmpty()) return tile.takeIf { map.hasGaps }
+        val labels = map.labelsUrl(z, x, y)?.let { apiClient.getPublicTile(it) ?: return null }
+        return if (labels == null || labels.isEmpty()) tile else overlayTile(tile, labels)
+    }
+
     private val tileRefreshing = java.util.Collections.synchronizedSet(HashSet<String>())
     private val tileRefreshLimit = kotlinx.coroutines.sync.Semaphore(2)
 
     /**
-     * Re-checks one saved street-map tile with OpenStreetMap and replaces it if the map changed there. The saved
+     * Re-checks one saved tile of an online map with its service and replaces it if the map changed there. The saved
      * copy stays (and keeps showing) if the check fails; a tile that did not change is not asked about again
      * for another refresh period, and one that could not be checked is tried again a day later.
      */
-    private fun refreshOsmTile(z: Int, x: Int, y: Int, f: java.io.File) {
-        val key = "$z/$x/$y"
+    private fun refreshOnlineTile(map: OnlineMap, z: Int, x: Int, y: Int, f: java.io.File) {
+        val key = "${map.key}/$z/$x/$y"
         if (!tileRefreshing.add(key)) return
         repoScope.launch {
             try {
                 tileRefreshLimit.withPermit {
-                    val (ok, bytes) = apiClient.refreshPublicTile("https://tile.openstreetmap.org/$z/$x/$y.png", f.lastModified())
+                    // "Has it changed since" can only be asked about one file we do have; the others are downloaded again.
+                    val (ok, bytes) = if (map.labelsUrl(z, x, y) == null && f.length() > 0) apiClient.refreshPublicTile(map.tileUrl(z, x, y), f.lastModified())
+                        else downloadOnlineTile(map, z, x, y).let { new -> (new != null) to new?.takeIf { it.isNotEmpty() } }
                     if (ok && bytes != null) {
                         val tmp = java.io.File(f.parentFile, f.name + ".part")
                         tmp.writeBytes(bytes)
@@ -3738,7 +3754,7 @@ class FieldsteadRepository(
                         f.setLastModified(System.currentTimeMillis()) // unchanged: good for another period
                     } else {
                         // Could not check (blocked, error): try again in a day.
-                        f.setLastModified(System.currentTimeMillis() - OSM_TILE_REFRESH_MS + 24L * 60 * 60 * 1000)
+                        f.setLastModified(System.currentTimeMillis() - ONLINE_TILE_REFRESH_MS + 24L * 60 * 60 * 1000)
                     }
                 }
             } finally {
@@ -3780,4 +3796,14 @@ internal fun parseGeoHits(raw: String, query: String): List<FieldsteadRepository
         val name = o.optString("display_name").ifBlank { o.optString("name") }.ifBlank { query }
         FieldsteadRepository.GeoHit(name, lat, lon)
     }
+}
+
+/** A map tile with see-through names drawn over it. Null when either is not a picture. */
+internal fun overlayTile(below: ByteArray, above: ByteArray): ByteArray? {
+    val opts = android.graphics.BitmapFactory.Options().apply { inMutable = true }
+    val base = android.graphics.BitmapFactory.decodeByteArray(below, 0, below.size, opts) ?: return null
+    val names = android.graphics.BitmapFactory.decodeByteArray(above, 0, above.size) ?: return null
+    val out = if (base.isMutable && base.config == android.graphics.Bitmap.Config.ARGB_8888) base else base.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
+    android.graphics.Canvas(out).drawBitmap(names, null, android.graphics.Rect(0, 0, out.width, out.height), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+    return java.io.ByteArrayOutputStream().also { out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray()
 }

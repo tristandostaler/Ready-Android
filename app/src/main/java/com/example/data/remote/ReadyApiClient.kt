@@ -428,11 +428,11 @@ class ReadyApiClient {
             Request.Builder().url("$base$path").header("Cookie", cookie).get().build()
         }) { r -> if (r.code == 204) ByteArray(0) else r.body?.bytes() ?: ByteArray(0) }
 
-    /** Public map tiles (OpenStreetMap) with an identifying User-Agent, as its tile policy asks. */
     /**
      * One tile from a public tile server. OpenStreetMap's servers need a User-Agent that names the app and
      * links to it; without that they answer 200 with an "Access blocked" picture and an x-blocked header,
-     * which must never be shown or cached.
+     * which must never be shown or cached. Null when it could not be had; empty when the server says there is no
+     * such tile (404).
      */
     fun getPublicTile(url: String): ByteArray? {
         val req = Request.Builder().url(url)
@@ -441,7 +441,11 @@ class ReadyApiClient {
             .get().build()
         return try {
             fileClient.newCall(req).execute().use { r ->
-                if (r.isSuccessful && r.header("x-blocked") == null) r.body?.bytes()?.takeIf { it.isNotEmpty() } else null
+                when {
+                    r.code == 404 -> ByteArray(0)
+                    r.isSuccessful && r.header("x-blocked") == null -> r.body?.bytes()?.takeIf { it.isNotEmpty() }
+                    else -> null
+                }
             }
         } catch (e: IOException) {
             null

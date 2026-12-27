@@ -100,7 +100,7 @@ data class ReadyPlanSettings(
     /** Whose official alerts the Hub follows: "off", "us" or "ca". */
     val officialAlerts: String = "off",
     val go: ReadyGoPlan = ReadyGoPlan(),
-    /** The Hub's default map: "" = automatic, "online", or a Hub map id (as text). */
+    /** The Hub's default map: "" = automatic, an online map (OnlineMap.hubKey), or a Hub map id (as text). */
     val defaultMap: String = "",
     /** Sun hours and generator fuel use, for the figures on Power & batteries. */
     val power: com.example.data.repository.ReadyNeeds.PowerSettings = com.example.data.repository.ReadyNeeds.PowerSettings()

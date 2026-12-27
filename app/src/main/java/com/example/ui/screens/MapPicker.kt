@@ -158,7 +158,7 @@ internal fun MapPickerSheet(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Saved for offline: ${savedSize ?: "…"}", style = MaterialTheme.typography.bodyLarge)
-                        Text("Street and Hub map areas you view are kept, and refreshed monthly when online.", style = MaterialTheme.typography.bodySmall, color = muted)
+                        Text("Areas of online and Hub maps you view are kept, and online ones refreshed monthly when online.", style = MaterialTheme.typography.bodySmall, color = muted)
                     }
                     TextButton(enabled = canClear, onClick = onClearSaved) { Text("Clear") }
                 }
