@@ -125,7 +125,7 @@ class SelectableTextTest {
         assertNull("only a long press on coordinates copies by itself", copied())
         compose.runOnIdle { bar.copy!!() }
         val text = copied()!!
-        listOf("Cabin", "12 Lake road", "45.501700, -73.567300", "Key under the stone").forEach { assertTrue("$it is missing from: $text", it in text) }
+        assertEquals("Cabin\n12 Lake road\nGPS: 45.501700, -73.567300\nKey under the stone", text)
     }
 
     @Test

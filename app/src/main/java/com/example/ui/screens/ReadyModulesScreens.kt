@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.ScrollableTabRow
 import org.json.JSONObject
 import com.example.data.model.ReadyPlanSettings
@@ -637,12 +638,14 @@ fun CommsScreen(
                                             verticalAlignment = Alignment.Top
                                         ) {
                                             SelectableColumn(Modifier.weight(1f), spacing = 4.dp) {
-                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    StatusPillBadge(mp.kind.uppercase(), MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer)
-                                                    if (mp.distanceKm != null) {
-                                                        StatusPillBadge("${String.format(Locale.US, "%.1f", mp.distanceKm)} KM", MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer)
+                                                DisableSelection {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        StatusPillBadge(mp.kind.uppercase(), MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer)
+                                                        if (mp.distanceKm != null) {
+                                                            StatusPillBadge("${String.format(Locale.US, "%.1f", mp.distanceKm)} KM", MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer)
+                                                        }
+                                                        if (mp.isDirty) StatusPillBadge("QUEUED", statusColors.warning, statusColors.warningContainer)
                                                     }
-                                                    if (mp.isDirty) StatusPillBadge("QUEUED", statusColors.warning, statusColors.warningContainer)
                                                 }
                                                 Text(mp.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                                                 if (mp.address.isNotBlank()) Text(mp.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

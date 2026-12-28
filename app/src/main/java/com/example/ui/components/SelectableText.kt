@@ -4,9 +4,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -15,19 +13,47 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 
-/** A column whose texts can be selected together with a long press, to copy or share them. Keep buttons out of it. */
+/**
+ * A column whose texts can be selected together with a long press, to copy or share them. Keep buttons out of it.
+ * Compose joins the texts of a selection without anything between them, so each child is followed by an invisible line
+ * break: what is copied has the lines that are on the screen.
+ */
 @Composable
-fun SelectableColumn(modifier: Modifier = Modifier, spacing: Dp = 0.dp, content: @Composable ColumnScope.() -> Unit) {
+fun SelectableColumn(modifier: Modifier = Modifier, spacing: Dp = 0.dp, content: @Composable () -> Unit) {
     SelectionContainer(modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(spacing), content = content)
+        SubcomposeLayout { constraints ->
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            val lines = subcompose("lines", content).map { it.measure(loose) }
+            val breaks = subcompose("breaks") {
+                repeat(lines.size - 1) { BasicText("\n", Modifier.clearAndSetSemantics {}) }
+            }.map { it.measure(Constraints.fixed(0, 0)) }
+            val gap = spacing.roundToPx()
+            val width = constraints.constrainWidth(lines.maxOfOrNull { it.width } ?: 0)
+            val height = constraints.constrainHeight(lines.sumOf { it.height } + gap * (lines.size - 1).coerceAtLeast(0))
+            layout(width, height) {
+                var y = 0
+                lines.forEachIndexed { i, line ->
+                    line.placeRelative(0, y)
+                    y += line.height
+                    // Selected texts are put in order by where they are: the break stays above the next line.
+                    breaks.getOrNull(i)?.placeRelative(0, y - 1)
+                    y += gap
+                }
+            }
+        }
     }
 }
 

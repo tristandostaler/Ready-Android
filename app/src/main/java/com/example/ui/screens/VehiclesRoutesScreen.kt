@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -344,13 +345,15 @@ fun VehiclesRoutesScreen(
                                         ReadyIconTile(Icons.Filled.Place, tone)
                                         Spacer(modifier = Modifier.width(12.dp))
                                         SelectableColumn(Modifier.weight(1f), spacing = 4.dp) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                ReadyBadge(wp.kind.uppercase(), tone)
-                                                if (wp.distanceKm != null) {
-                                                    ReadyBadge("${String.format(Locale.US, "%.1f", wp.distanceKm)} km", ReadyTone.NEUTRAL)
+                                            DisableSelection {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    ReadyBadge(wp.kind.uppercase(), tone)
+                                                    if (wp.distanceKm != null) {
+                                                        ReadyBadge("${String.format(Locale.US, "%.1f", wp.distanceKm)} km", ReadyTone.NEUTRAL)
+                                                    }
                                                 }
                                             }
                                             Text(wp.name, style = MaterialTheme.typography.titleMedium)
