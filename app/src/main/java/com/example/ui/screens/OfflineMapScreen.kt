@@ -16,6 +16,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import kotlin.math.roundToInt
 import androidx.compose.material3.RangeSlider
 import androidx.compose.foundation.clickable
+import com.example.ui.components.SelectableColumn
+import com.example.ui.components.copyOnLongPress
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -64,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -887,14 +890,20 @@ fun OfflineMapScreen(
                     shadowElevation = 6.dp
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(title, style = MaterialTheme.typography.titleMedium)
-                        Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(String.format(Locale.US, "%.6f, %.6f", ll.first, ll.second), style = MaterialTheme.typography.bodyMedium)
-                        runCatching { ReadyCalc.toMgrs(ll.first, ll.second) }.getOrNull()?.let { Text("MGRS $it", style = MaterialTheme.typography.bodyMedium) }
-                        if (home != null && selected?.key != "home") {
-                            val (km, brg) = ReadyCalc.distanceBearing(home.first, home.second, ll.first, ll.second)
-                            val mag = planSettings.magneticDeclination?.let { d -> String.format(Locale.US, " · %.0f° magnetic", ReadyCalc.magneticFromTrue(brg, d)) } ?: ""
-                            Text(String.format(Locale.US, "%.2f km from home · bearing %.0f° true", km, brg) + mag, style = MaterialTheme.typography.bodySmall)
+                        // Another place starts without the selection made on the last one.
+                        key(ll) {
+                            SelectableColumn(Modifier.fillMaxWidth(), spacing = 4.dp) {
+                                Text(title, style = MaterialTheme.typography.titleMedium)
+                                Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val position = formatLatLon(ll.first, ll.second)
+                                Text(position, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.copyOnLongPress(position))
+                                runCatching { ReadyCalc.toMgrs(ll.first, ll.second) }.getOrNull()?.let { Text("MGRS $it", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.copyOnLongPress(it)) }
+                                if (home != null && selected?.key != "home") {
+                                    val (km, brg) = ReadyCalc.distanceBearing(home.first, home.second, ll.first, ll.second)
+                                    val mag = planSettings.magneticDeclination?.let { d -> String.format(Locale.US, " · %.0f° magnetic", ReadyCalc.magneticFromTrue(brg, d)) } ?: ""
+                                    Text(String.format(Locale.US, "%.2f km from home · bearing %.0f° true", km, brg) + mag, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                         }
                         if (pressed != null && selected == null) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -997,7 +1006,10 @@ fun OfflineMapScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") }, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Address (optional)") }, modifier = Modifier.fillMaxWidth())
-                        Text(formatLatLon(at.first, at.second), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SelectableColumn {
+                            val position = formatLatLon(at.first, at.second)
+                            Text(position, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.copyOnLongPress(position))
+                        }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(kinds) { k ->
                                 val glyph = if (what == "waypoint") MAP_WAYPOINT_KINDS.toMap()[k] else MEETING_KIND_GLYPH[k]

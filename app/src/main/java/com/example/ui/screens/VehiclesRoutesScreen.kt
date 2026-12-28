@@ -76,6 +76,8 @@ import com.example.ui.components.ReadyCard
 import com.example.ui.components.ReadyIconTile
 import com.example.ui.components.ReadyProgressBar
 import com.example.ui.components.ReadyTone
+import com.example.ui.components.SelectableColumn
+import com.example.ui.components.copyOnLongPress
 import com.example.ui.components.readyAmbientBackground
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFieldsteadStatusColors
@@ -341,10 +343,7 @@ fun VehiclesRoutesScreen(
                                     ) {
                                         ReadyIconTile(Icons.Filled.Place, tone)
                                         Spacer(modifier = Modifier.width(12.dp))
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
+                                        SelectableColumn(Modifier.weight(1f), spacing = 4.dp) {
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalAlignment = Alignment.CenterVertically
@@ -359,8 +358,10 @@ fun VehiclesRoutesScreen(
                                                 Text(wp.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                             if (wp.lat != null && wp.lng != null) {
+                                                val position = formatLatLon(wp.lat, wp.lng)
                                                 Text(
-                                                    text = String.format(Locale.US, "GPS: %.5f, %.5f", wp.lat, wp.lng),
+                                                    text = "GPS: $position",
+                                                    modifier = Modifier.copyOnLongPress(position),
                                                     fontFamily = JetBrainsMonoFontFamily,
                                                     fontWeight = FontWeight.Medium,
                                                     style = MaterialTheme.typography.labelSmall,

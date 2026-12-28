@@ -45,6 +45,8 @@ import com.example.data.model.ReadyMeetingPoint
 import com.example.data.model.ReadyPlanSettings
 import com.example.ui.components.ReadyCard
 import com.example.ui.components.ReadyTone
+import com.example.ui.components.SelectableColumn
+import com.example.ui.components.copyOnLongPress
 import com.example.ui.theme.LocalFieldsteadStatusColors
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -249,11 +251,14 @@ internal fun CoordinatesCalculatorCard(planSettings: ReadyPlanSettings, isImperi
             }
             gpsNote?.let { Hint(it) }
             point.onSuccess { (lat, lon) ->
-                val utm = runCatching { ReadyCalc.toUtm(lat, lon).toString() }.getOrElse { it.message ?: "—" }
-                val mgrs = runCatching { ReadyCalc.toMgrs(lat, lon) }.getOrElse { "—" }
-                Text("Decimal: ${String.format(Locale.US, "%.6f, %.6f", lat, lon)}", style = MaterialTheme.typography.bodyMedium)
-                Text("UTM: $utm", style = MaterialTheme.typography.bodyMedium)
-                Text("MGRS: $mgrs", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                val utm = runCatching { ReadyCalc.toUtm(lat, lon).toString() }
+                val mgrs = runCatching { ReadyCalc.toMgrs(lat, lon) }.getOrNull()
+                val decimal = formatLatLon(lat, lon)
+                SelectableColumn(spacing = 10.dp) {
+                    Text("Decimal: $decimal", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.copyOnLongPress(decimal))
+                    Text("UTM: ${utm.getOrElse { it.message ?: "—" }}", style = MaterialTheme.typography.bodyMedium, modifier = utm.getOrNull()?.let { Modifier.copyOnLongPress(it) } ?: Modifier)
+                    Text("MGRS: ${mgrs ?: "—"}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = mgrs?.let { Modifier.copyOnLongPress(it) } ?: Modifier)
+                }
             }.onFailure { if (input.isNotBlank()) Text(it.message ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 
             OutlinedTextField(

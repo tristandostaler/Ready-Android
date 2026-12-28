@@ -110,6 +110,7 @@ import com.example.data.model.ReadyMember
 import com.example.data.model.ReadyRadioChannel
 import com.example.data.model.ReadyTask
 import com.example.ui.components.FieldEmptyState
+import com.example.ui.components.SelectableColumn
 import com.example.ui.components.StatusPillBadge
 import com.example.ui.components.rememberTakePhoto
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -635,10 +636,7 @@ fun CommsScreen(
                                                 .padding(12.dp),
                                             verticalAlignment = Alignment.Top
                                         ) {
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
+                                            SelectableColumn(Modifier.weight(1f), spacing = 4.dp) {
                                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     StatusPillBadge(mp.kind.uppercase(), MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer)
                                                     if (mp.distanceKm != null) {

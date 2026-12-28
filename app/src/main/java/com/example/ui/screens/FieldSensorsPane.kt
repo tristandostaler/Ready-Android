@@ -82,6 +82,8 @@ import com.example.ui.components.ReadyBadge
 import com.example.ui.components.ReadyCard
 import com.example.ui.components.ReadyIconTile
 import com.example.ui.components.ReadyTone
+import com.example.ui.components.SelectableColumn
+import com.example.ui.components.copyOnLongPress
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFieldsteadStatusColors
 import com.example.ui.theme.SpaceGroteskFontFamily
@@ -510,12 +512,11 @@ fun OfflineFieldSensorsPane(
                             val loc = currentLocation
                             if (loc != null) {
                                 ReadyCard(elevatedSurface = true, cornerRadius = 12.dp, modifier = Modifier.fillMaxWidth()) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
+                                    SelectableColumn(Modifier.padding(14.dp), spacing = 4.dp) {
+                                        val position = formatLatLon(loc.latitude, loc.longitude)
                                         Text(
-                                            text = String.format(Locale.US, "%.6f, %.6f", loc.latitude, loc.longitude),
+                                            text = position,
+                                            modifier = Modifier.copyOnLongPress(position),
                                             fontFamily = JetBrainsMonoFontFamily,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 16.sp,
@@ -621,10 +622,12 @@ fun OfflineFieldSensorsPane(
                                         .rotate(relAngle)
                                 )
                             }
-                            Column(modifier = Modifier.weight(1f)) {
+                            SelectableColumn(Modifier.weight(1f)) {
+                                val position = formatLatLon(lat, lng)
                                 Text(wp.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "${wp.kind.uppercase(Locale.US)} · ${String.format(Locale.US, "%.4f, %.4f", lat, lng)}",
+                                    text = "${wp.kind.uppercase(Locale.US)} · $position",
+                                    modifier = Modifier.copyOnLongPress(position),
                                     style = MaterialTheme.typography.bodySmall,
                                     fontFamily = JetBrainsMonoFontFamily,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -691,12 +694,16 @@ fun OfflineFieldSensorsPane(
             title = { Text("Save Current GPS Waypoint") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = String.format(Locale.US, "GPS: %.6f, %.6f (±%dm)", locForSave.latitude, locForSave.longitude, locForSave.accuracy.roundToInt()),
-                        fontFamily = JetBrainsMonoFontFamily,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    SelectableColumn {
+                        val position = formatLatLon(locForSave.latitude, locForSave.longitude)
+                        Text(
+                            text = "GPS: $position (±${locForSave.accuracy.roundToInt()}m)",
+                            modifier = Modifier.copyOnLongPress(position),
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
