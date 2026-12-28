@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.local.ReadyCalc
 import com.example.data.model.ReadyVehicle
 import com.example.data.model.ReadyWaypoint
 import com.example.ui.components.FieldEmptyState
@@ -516,8 +517,9 @@ fun VehiclesRoutesScreen(
         var name by remember(target?.id) { mutableStateOf(target?.name ?: "") }
         var kind by remember(target?.id) { mutableStateOf(target?.kind ?: "other") }
         var address by remember(target?.id) { mutableStateOf(target?.address ?: "") }
-        var lat by remember(target?.id) { mutableStateOf(target?.lat?.toString() ?: "") }
-        var lng by remember(target?.id) { mutableStateOf(target?.lng?.toString() ?: "") }
+        var position by remember(target?.id) { mutableStateOf(if (target?.lat != null && target.lng != null) formatLatLon(target.lat, target.lng) else "") }
+        val parsed = ReadyCalc.parsePosition(position)
+        val positionError = position.isNotBlank() && parsed == null
         var distKm by remember(target?.id) { mutableStateOf(target?.distanceKm?.toString() ?: "") }
         var route by remember(target?.id) { mutableStateOf(target?.route ?: "") }
         var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
@@ -531,8 +533,7 @@ fun VehiclesRoutesScreen(
             if (ok) {
                 val loc = fetchLastKnownLocation(context)
                 if (loc != null) {
-                    lat = String.format(Locale.US, "%.6f", loc.latitude)
-                    lng = String.format(Locale.US, "%.6f", loc.longitude)
+                    position = formatLatLon(loc.latitude, loc.longitude)
                     gpsHint = "Captured GPS (±${loc.accuracy.roundToInt()}m)"
                 } else {
                     gpsHint = "No cached GPS fix yet — open Field Tools → Sensors for live lock"
@@ -562,8 +563,7 @@ fun VehiclesRoutesScreen(
                             if (hasLocationPermission(context)) {
                                 val loc = fetchLastKnownLocation(context)
                                 if (loc != null) {
-                                    lat = String.format(Locale.US, "%.6f", loc.latitude)
-                                    lng = String.format(Locale.US, "%.6f", loc.longitude)
+                                    position = formatLatLon(loc.latitude, loc.longitude)
                                     gpsHint = "Captured GPS (±${loc.accuracy.roundToInt()}m)"
                                 } else {
                                     gpsHint = "No cached GPS fix yet — open Field Tools → Sensors for live lock"
@@ -586,24 +586,23 @@ fun VehiclesRoutesScreen(
                     if (gpsHint.isNotBlank()) {
                         Text(gpsHint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = lat,
-                            onValueChange = { lat = it.filter { c -> c.isDigit() || c == '.' || c == '-' } },
-                            label = { Text("Latitude") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = lng,
-                            onValueChange = { lng = it.filter { c -> c.isDigit() || c == '.' || c == '-' } },
-                            label = { Text("Longitude") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    OutlinedTextField(
+                        value = position,
+                        onValueChange = { position = it },
+                        label = { Text("Position: lat, lon, MGRS or UTM") },
+                        isError = positionError,
+                        supportingText = {
+                            Text(
+                                when {
+                                    positionError -> "Not a position. Try 45.5017, -73.5673 · 42.36N 71.06W · 45°30'N 73°34'W · 18T XR 11 34"
+                                    parsed != null -> "= ${formatLatLon(parsed.first, parsed.second)}"
+                                    else -> "Empty = not shown on the map"
+                                }
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("waypoint_position")
+                    )
                     OutlinedTextField(
                         value = distKm,
                         onValueChange = { distKm = it.filter { c -> c.isDigit() || c == '.' } },
@@ -618,15 +617,15 @@ fun VehiclesRoutesScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = name.isNotBlank(),
+                    enabled = name.isNotBlank() && !positionError,
                     onClick = {
                         onSaveWaypoint(
                             target?.id,
                             name,
                             kind,
                             address,
-                            lat.toDoubleOrNull(),
-                            lng.toDoubleOrNull(),
+                            parsed?.first,
+                            parsed?.second,
                             distKm.toDoubleOrNull(),
                             route,
                             notes

@@ -263,51 +263,120 @@ object ReadyCalc {
         return fromUtm(zone, if (south) 'S' else 'N', easting, northing)
     }
 
-    /**
-     * A position typed as lat/lon (any common form) or an MGRS reference; null when the text is neither,
-     * such as an address.
-     */
-    fun parsePosition(text: String): Pair<Double, Double>? {
-        val t = text.trim()
-        if (t.isEmpty()) return null
-        if (Regex("^\\d{1,2}[C-HJ-NP-X]\\s*[A-HJ-NP-Z][A-HJ-NP-V][\\d\\s]*$", RegexOption.IGNORE_CASE).matches(t)) return runCatching { fromMgrs(t) }.getOrNull()
-        if (Regex("^[\\d\\s.,;°'\"′″’”+\\-NSEWnsew]+$").matches(t) && t.any { it.isDigit() }) return runCatching { parseLatLon(t.replace(';', ',')) }.getOrNull()
-        return null
+    // Reading a typed position. Ported from the Hub's shared/calculators.mjs: change both, and keep the cases in
+    // PositionParsingTest.kt and test/positions.test.mjs the same.
+
+    private const val LATLON_ERR = "Enter latitude and longitude, e.g. 45.5017, -73.5673 or 45°30'N 73°34'W"
+    const val POSITION_HELP = "Not a position Ready can read. Latitude comes first: 45.5017, -73.5673 · 45.5017N 73.5673W · 45°30'06\"N 73°34'02\"W · 18T XR 11928 39683"
+    private val POS_WORDS = mapOf(
+        "NORTH" to "N", "NORD" to "N", "SOUTH" to "S", "SUD" to "S", "EAST" to "E", "EST" to "E", "WEST" to "W", "OUEST" to "W",
+        "DEG" to "°", "DEGREE" to "°", "DEGREES" to "°", "MIN" to "'", "MINUTE" to "'", "MINUTES" to "'",
+        "SEC" to "\"", "SECOND" to "\"", "SECONDS" to "\"",
+        "LATITUDE" to "LAT", "LONGITUDE" to "LON", "LONG" to "LON", "LNG" to "LON"
+    )
+    private val WORD_RE = Regex("[A-Z]+")
+    private val SPACES_RE = Regex("[\\s\\u00A0\\u202F]+")
+    private val ANGLE_RE = Regex(
+        "^([NSEW])?\\s*([+-])?\\s*([0-9]{1,3}(?:\\.[0-9]+)?)(?:\\s*°)?" +
+            "(?:(?:\\s*[°:]\\s*|\\s+)([0-9]{1,2}(?:\\.[0-9]+)?)(?:\\s*')?" +
+            "(?:(?:\\s*[':]\\s*|\\s+)([0-9]{1,2}(?:\\.[0-9]+)?)(?:\\s*\")?)?)?\\s*([NSEW])?$"
+    )
+    private val LAT_FIRST_RE = Regex("^LAT\\s*[:=]?\\s*(.+?)\\s*[,;]?\\s*LON\\s*[:=]?\\s*(.+)$")
+    private val LON_FIRST_RE = Regex("^LON\\s*[:=]?\\s*(.+?)\\s*[,;]?\\s*LAT\\s*[:=]?\\s*(.+)$")
+    private val DEGREES_RE = Regex("[+-]?[0-9]+(?:\\.[0-9]+)?\\s*°")
+    private val NUMBER_RE = Regex("[+-]?[0-9]+(?:\\.[0-9]+)?")
+    private val UTM_RE = Regex("^(?:UTM\\s*)?(?:ZONE\\s*)?([0-9]{1,2})\\s*([C-HJ-NP-X])[\\s,]+([0-9]{6}(?:\\.[0-9]+)?)\\s*(?:M?E)?[\\s,;]+([0-9]{1,8}(?:\\.[0-9]+)?)\\s*(?:M?N)?$")
+    private val GRID_RE = Regex("^(?:(?:MGRS|USNG)\\s*:?\\s*)?(([0-9]{1,2})(\\s*)[C-HJ-NP-X]\\s*[A-HJ-NP-Z]\\s?[A-HJ-NP-V]([0-9\\s]*))$")
+
+    /** One spelling for the signs, quotes and words people type or paste. */
+    private fun cleanPosition(text: String): String = text.uppercase(java.util.Locale.ROOT)
+        .replace(Regex("[−–—‐‑‒]"), "-").replace(Regex("[′’‘`´ʹ]"), "'").replace(Regex("[″”“ʺ]|''"), "\"").replace(Regex("[º˚]"), "°")
+        .replace(Regex("[()\\[\\]]"), " ").replace(WORD_RE) { POS_WORDS[it.value] ?: it.value }
+        .replace(SPACES_RE, " ").trim().replace(Regex("\\s*[.,;]$"), "")
+
+    /** An angle in degrees, and whether its letter says it is a latitude (true) or a longitude (false). */
+    private data class Angle(val v: Double, val isLat: Boolean?)
+
+    /** One angle: decimal degrees, degrees and minutes, or degrees, minutes and seconds, with a sign or N/S/E/W. */
+    private fun parseAngle(text: String): Angle {
+        var p = text.trim()
+        if (p.any { it in "NSEW" }) p = p.replace(Regex("([0-9])-(?=[0-9])"), "$1 ") // 45-30-06N
+        val (before, sign, d, mi, sec, after) = requireNotNull(ANGLE_RE.find(p)) { LATLON_ERR }.destructured
+        val hemi = before + after
+        val m = mi.toDoubleOrNull() ?: 0.0
+        val s = sec.toDoubleOrNull() ?: 0.0
+        require(
+            hemi.length <= 1 && !(sign == "-" && (hemi == "N" || hemi == "E")) && !(mi.isNotEmpty() && '.' in d) &&
+                !(sec.isNotEmpty() && '.' in mi) && m <= 60 && s <= 60
+        ) { LATLON_ERR }
+        val v = d.toDouble() + m / 60 + s / 3600
+        return Angle(if (sign == "-" || hemi == "S" || hemi == "W") -v else v, if (hemi.isEmpty()) null else hemi == "N" || hemi == "S")
     }
 
-    /** Parse "45.5, -73.6", "45°30'N 73°36'W" and similar into decimal degrees. */
+    /** The two angles of a position, where the text says they part. */
+    private fun splitLatLon(text: String): List<String> {
+        var s = text
+        LAT_FIRST_RE.find(s)?.let { return listOf(it.groupValues[1], it.groupValues[2]) }
+        LON_FIRST_RE.find(s)?.let { return listOf(it.groupValues[2], it.groupValues[1]) }
+        // Decimal commas: 45,5017 -73,5673
+        if (Regex("[0-9],[0-9]").findAll(s).count() == 2) s = s.replace(Regex("([0-9]),(?=[0-9])"), "$1.")
+        val parts = s.split(',', ';', '/')
+        if (parts.size > 1) return parts
+        fun at(i: Int) = listOf(s.substring(0, i), s.substring(i))
+        val letters = s.indices.filter { s[it] in "NSEW" }
+        // "N45 30 W73 34" parts at the second letter, "45 30 N 73 34 W" after the first.
+        if (letters.size == 2) return at(if (letters[0] == 0) letters[1] else letters[0] + 1)
+        if (letters.isNotEmpty()) return emptyList() // one letter: which angle it belongs to is a guess
+        val degrees = DEGREES_RE.findAll(s).map { it.range.first }.toList()
+        if (degrees.size == 2) return at(degrees[1])
+        val nums = NUMBER_RE.findAll(s).map { it.range.first }.toList()
+        if (nums.size % 2 != 0 || nums.size !in 2..6) return emptyList()
+        return at(nums[nums.size / 2])
+    }
+
+    /** Parse "45.5, -73.6", "45.5N 73.6W", "45°30'N 73°36'W", "N45 30.5 W73 36.2" and similar into decimal degrees. */
     fun parseLatLon(text: String): Pair<Double, Double> {
-        val err = "Enter latitude and longitude, e.g. 45.5017, -73.5673"
-        val s = text.trim().uppercase().replace(Regex("[′’]"), "'").replace(Regex("[″”]"), "\"")
-        val numRe = Regex("-?\\d+(?:\\.\\d+)?")
-        val parts: List<String> = when {
-            s.contains(',') -> s.split(',')
-            Regex("[NS]").containsMatchIn(s) && Regex("[EW]").containsMatchIn(s) -> {
-                val ew = s.indexOfFirst { it == 'E' || it == 'W' }
-                val ns = s.indexOfFirst { it == 'N' || it == 'S' }
-                if (Regex("^\\s*[NS]").containsMatchIn(s)) listOf(s.substring(0, ew), s.substring(ew))
-                else listOf(s.substring(0, ns + 1), s.substring(ns + 1))
-            }
-            else -> {
-                val nums = numRe.findAll(s).map { it.value }.toList()
-                require(nums.size % 2 == 0 && nums.size in 2..6) { err }
-                val h = nums.size / 2
-                listOf(nums.take(h).joinToString(" "), nums.drop(h).joinToString(" "))
-            }
+        val parts = splitLatLon(cleanPosition(text))
+        require(parts.size == 2) { LATLON_ERR }
+        var a = parseAngle(parts[0])
+        var b = parseAngle(parts[1])
+        require(a.isLat == null || a.isLat != b.isLat) { LATLON_ERR }
+        if (a.isLat == false || b.isLat == true) a = b.also { b = a } // the letters say longitude came first
+        require(abs(a.v) <= 90 && abs(b.v) <= 180) { "Latitude must be within ±90 and longitude within ±180" }
+        return a.v to b.v
+    }
+
+    /** UTM such as "18T 611929 5039684" or "18T 611929 E 5039684 N"; null when it is not. */
+    private fun parseUtm(s: String): Pair<Double, Double>? {
+        val (z, letter, e, n) = UTM_RE.find(s)?.destructured ?: return null
+        val zone = z.toInt()
+        if (zone !in 1..60) return null
+        val band = letter[0]
+        fun at(hemisphere: Char) = fromUtm(zone, hemisphere, e.toDouble(), n.toDouble())
+        val south = (BANDS.indexOf(band) - 10) * 8.0
+        // After the zone, N and S are latitude bands or, as many write it, the hemisphere.
+        val p = at(if (band < 'N') 'S' else 'N')
+        if (band == 'N' || p.first in (south - 0.5)..(south + (if (band == 'X') 12 else 8) + 0.5)) return p
+        return if (band == 'S') at('S') else null
+    }
+
+    /**
+     * A typed position in any common form (latitude/longitude, MGRS, UTM); null when the text is not one, such as
+     * an address.
+     */
+    fun parsePosition(text: String): Pair<Double, Double>? = runCatching {
+        val raw = text.trim().uppercase(java.util.Locale.ROOT)
+        GRID_RE.find(raw)?.destructured?.let { (grid, zone, gap, digits) ->
+            // "10 ELM 55" is a street: with a space after the zone, it takes a real grid reference.
+            if (zone.toInt() in 1..60 && (gap.isEmpty() || digits.count { it.isDigit() } >= 4)) return@runCatching fromMgrs(grid)
         }
-        require(parts.size == 2) { err }
-        fun one(p: String): Double {
-            val hemi = Regex("[NSEW]").find(p)?.value ?: ""
-            val nums = numRe.findAll(p).map { it.value.toDouble() }.toList()
-            require(nums.size in 1..3) { err }
-            var v = abs(nums[0]) + (nums.getOrNull(1) ?: 0.0) / 60 + (nums.getOrNull(2) ?: 0.0) / 3600
-            if (nums[0] < 0 || p.trimStart().startsWith("-") || hemi == "S" || hemi == "W") v = -v
-            return v
-        }
-        val lat = one(parts[0])
-        val lon = one(parts[1])
-        require(abs(lat) <= 90 && abs(lon) <= 180) { "Latitude must be within ±90 and longitude within ±180" }
-        return lat to lon
+        (parseUtm(cleanPosition(raw)) ?: parseLatLon(raw)).takeIf { abs(it.first) <= 90 && abs(it.second) <= 180 }
+    }.getOrNull()
+
+    /** Whether the text was meant as a position, readable or not: such a text is never sent to the address search. */
+    fun looksLikePosition(text: String): Boolean {
+        val s = cleanPosition(text).replace(Regex("LAT|LON"), " ")
+        return Regex("^[0-9\\s.,;:/°'\"+=\\-NSEW]+$").matches(s) && s.any { it in ".,;:°'" } && Regex("[0-9]+(?:\\.[0-9]+)?").findAll(s).count() >= 2
     }
 
     private const val R_EARTH = 6371008.8

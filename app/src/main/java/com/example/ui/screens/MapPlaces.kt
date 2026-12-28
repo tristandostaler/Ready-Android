@@ -104,7 +104,7 @@ private fun SearchResults(
     }
 }
 
-/** Runs an address search and keeps its state; positions typed as lat/lon or MGRS never leave the phone. */
+/** Runs an address search and keeps its state; typed positions (lat/lon, MGRS, UTM) never leave the phone. */
 private class AddressSearch(private val geocode: suspend (String) -> Result<List<FieldsteadRepository.GeoHit>>) {
     var searching by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
@@ -122,7 +122,7 @@ private class AddressSearch(private val geocode: suspend (String) -> Result<List
 }
 
 /**
- * The map's places: find an address or a position (lat/lon or MGRS), drop a pin at the GPS position, and
+ * The map's places: find an address or a position (lat/lon, MGRS or UTM), drop a pin at the GPS position, and
  * go to, edit or locate each saved place.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -155,6 +155,7 @@ internal fun MapPlacesSheet(
         when {
             pos != null && target != null -> onSetLocation(target, pos.first, pos.second)
             pos != null -> onDropPin(pos.first, pos.second, ENTERED_POSITION)
+            ReadyCalc.looksLikePosition(q) -> { search.clear(); search.error = ReadyCalc.POSITION_HELP }
             else -> scope.launch { search.run(q) }
         }
     }
@@ -177,15 +178,21 @@ internal fun MapPlacesSheet(
                     value = query,
                     onValueChange = { query = it; search.error = null },
                     singleLine = true,
-                    label = { Text("Address, lat/lon or MGRS") },
-                    placeholder = { Text("45.5017, -73.5673 · 18T XR 11 34 · 1 Main St, Town") },
+                    label = { Text("Coordinates or address") },
+                    placeholder = { Text("45.5017, -73.5673") },
                     trailingIcon = { IconButton(onClick = { submit() }, enabled = query.isNotBlank() && !search.searching) { Icon(Icons.Filled.Search, "Search") } },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submit() }),
                     modifier = Modifier.fillMaxWidth().testTag("map_places_search")
                 )
-                if (!isOnline && query.isNotBlank() && ReadyCalc.parsePosition(query) == null) Text(
-                    "Offline: addresses can't be looked up, but coordinates and MGRS work.",
+                // How the position was understood, so a mistake shows before it is used.
+                val read = ReadyCalc.parsePosition(query)
+                if (search.error == null && !search.searching && search.hits.isEmpty()) Text(
+                    when {
+                        read != null -> "= ${formatLatLon(read.first, read.second)}"
+                        !isOnline && query.isNotBlank() -> "Offline: addresses can't be looked up, but coordinates work."
+                        else -> "42.36N 71.06W, 45°30'N 73°34'W, MGRS and UTM work too, also offline."
+                    },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 SearchResults(search.searching, search.error, search.hits, if (locating != null) "Use" else "Show") { h ->
@@ -292,13 +299,13 @@ internal fun MapPlaceEditDialog(
                 OutlinedTextField(
                     value = position, onValueChange = { position = it },
                     singleLine = true,
-                    label = { Text("Position: lat, lon or MGRS") },
+                    label = { Text("Position: lat, lon, MGRS or UTM") },
                     isError = positionError,
                     supportingText = {
                         Text(
                             when {
-                                positionError -> "Not a position. Try 45.5017, -73.5673 · 45°30'N 73°34'W · 18T XR 11 34"
-                                parsed != null -> runCatching { "MGRS " + ReadyCalc.toMgrs(parsed.first, parsed.second) }.getOrDefault("")
+                                positionError -> "Not a position. Try 45.5017, -73.5673 · 42.36N 71.06W · 45°30'N 73°34'W · 18T XR 11 34"
+                                parsed != null -> "= ${formatLatLon(parsed.first, parsed.second)}" + runCatching { " · MGRS " + ReadyCalc.toMgrs(parsed.first, parsed.second) }.getOrDefault("")
                                 place.isHome -> "Required"
                                 else -> "Empty = not shown on the map"
                             }

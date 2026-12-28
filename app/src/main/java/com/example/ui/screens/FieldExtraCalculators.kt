@@ -225,10 +225,10 @@ internal fun CoordinatesCalculatorCard(planSettings: ReadyPlanSettings, isImperi
     var decl by rememberSaveable { mutableStateOf(planSettings.magneticDeclination?.toString() ?: "") }
     var gpsNote by remember { mutableStateOf<String?>(null) }
 
-    // Accepts lat/lon in any common form, or an MGRS reference.
+    // Accepts lat/lon in any common form, an MGRS reference or UTM.
     fun parseAny(text: String): Pair<Double, Double> =
-        if (Regex("^\\s*\\d{1,2}[C-HJ-NP-X]\\s*[A-HJ-NP-Z]", RegexOption.IGNORE_CASE).containsMatchIn(text)) ReadyCalc.fromMgrs(text)
-        else ReadyCalc.parseLatLon(text)
+        ReadyCalc.parsePosition(text)
+            ?: if (Regex("^\\s*\\d{1,2}[C-HJ-NP-X]\\s*[A-HJ-NP-Z]", RegexOption.IGNORE_CASE).containsMatchIn(text)) ReadyCalc.fromMgrs(text) else ReadyCalc.parseLatLon(text)
 
     val point = runCatching { parseAny(input) }
     val other = if (target.isBlank()) null else runCatching { parseAny(target) }
@@ -237,7 +237,7 @@ internal fun CoordinatesCalculatorCard(planSettings: ReadyPlanSettings, isImperi
             CalculatorHeader(Icons.Filled.Explore, ReadyTone.GREEN, "Coordinates & bearings", "Lat/lon ↔ UTM ↔ MGRS, distance and compass bearing")
             OutlinedTextField(
                 value = input, onValueChange = { input = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                label = { Text("Position: 45.5017, -73.5673 · 45°30'N 73°34'W · MGRS") }
+                label = { Text("Position: 45.5017, -73.5673 · 45°30'N 73°34'W · MGRS · UTM") }
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
@@ -258,7 +258,7 @@ internal fun CoordinatesCalculatorCard(planSettings: ReadyPlanSettings, isImperi
 
             OutlinedTextField(
                 value = target, onValueChange = { target = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                label = { Text("Distance & bearing to (lat, lon or MGRS)") }
+                label = { Text("Distance & bearing to (lat, lon, MGRS or UTM)") }
             )
             val p = point.getOrNull()
             other?.onSuccess { (lat2, lon2) ->
