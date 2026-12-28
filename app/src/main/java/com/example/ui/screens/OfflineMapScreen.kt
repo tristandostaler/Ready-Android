@@ -893,15 +893,17 @@ fun OfflineMapScreen(
                         // Another place starts without the selection made on the last one.
                         key(ll) {
                             SelectableColumn(Modifier.fillMaxWidth(), spacing = 4.dp) {
-                                Text(title, style = MaterialTheme.typography.titleMedium)
-                                Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                // Full-width lines: a long press beside the text selects it too, not only one on its letters.
+                                val line = Modifier.fillMaxWidth()
+                                Text(title, style = MaterialTheme.typography.titleMedium, modifier = line)
+                                Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = line)
                                 val position = formatLatLon(ll.first, ll.second)
-                                Text(position, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.copyOnLongPress(position))
-                                runCatching { ReadyCalc.toMgrs(ll.first, ll.second) }.getOrNull()?.let { Text("MGRS $it", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.copyOnLongPress(it)) }
+                                Text(position, style = MaterialTheme.typography.bodyMedium, modifier = line.copyOnLongPress(position))
+                                runCatching { ReadyCalc.toMgrs(ll.first, ll.second) }.getOrNull()?.let { Text("MGRS $it", style = MaterialTheme.typography.bodyMedium, modifier = line.copyOnLongPress(it)) }
                                 if (home != null && selected?.key != "home") {
                                     val (km, brg) = ReadyCalc.distanceBearing(home.first, home.second, ll.first, ll.second)
                                     val mag = planSettings.magneticDeclination?.let { d -> String.format(Locale.US, " · %.0f° magnetic", ReadyCalc.magneticFromTrue(brg, d)) } ?: ""
-                                    Text(String.format(Locale.US, "%.2f km from home · bearing %.0f° true", km, brg) + mag, style = MaterialTheme.typography.bodySmall)
+                                    Text(String.format(Locale.US, "%.2f km from home · bearing %.0f° true", km, brg) + mag, style = MaterialTheme.typography.bodySmall, modifier = line)
                                 }
                             }
                         }

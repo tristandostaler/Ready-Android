@@ -15,7 +15,9 @@ import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -150,8 +152,7 @@ class SelectableTextTest {
         assertEquals("45.5, -73.5", copied())
     }
 
-    @Test
-    fun aPinOnTheMapCanBeCopied() {
+    private fun pinOnTheMap() {
         show {
             OfflineMapScreen(
                 planSettings = ReadyPlanSettings(homeLat = 45.5, homeLon = -73.5), defaultMapPref = "osm",
@@ -168,6 +169,39 @@ class SelectableTextTest {
         }
         compose.onRoot().performTouchInput { longClick(Offset(width * 0.3f, height * 0.4f)) }
         compose.waitForIdle()
+    }
+
+    /** Everywhere between the first and the last line of the panel, beside the texts too, not only on their letters. */
+    @Test
+    fun aLongPressAnywhereOnTheTextOfThePinsPanelSelects() {
+        pinOnTheMap()
+        val top = compose.onNodeWithText("Dropped pin").fetchSemanticsNode().boundsInRoot.top
+        val bottom = compose.onNodeWithText("km from home", substring = true).fetchSemanticsNode().boundsInRoot.bottom
+        val width = compose.onRoot().fetchSemanticsNode().size.width
+        val missed = mutableListOf<Offset>()
+        for (x in listOf(0.1f, 0.5f, 0.9f)) for (k in 0..24) {
+            val at = Offset(width * x, top + 1 + (bottom - top - 2) * k / 24)
+            bar.copy = null
+            compose.onAllNodes(isRoot()).onFirst().performTouchInput { longClick(at) }
+            compose.waitForIdle()
+            if (bar.copy == null) missed += at
+        }
+        assertEquals(emptyList<Offset>(), missed)
+        compose.onNodeWithText("Dropped pin").assertIsDisplayed()
+    }
+
+    @Test
+    fun aLongPressBesideThePinsCoordinatesCopiesThem() {
+        pinOnTheMap()
+        val y = compose.onNodeWithText("45.", substring = true).fetchSemanticsNode().boundsInRoot.center.y
+        compose.onRoot().performTouchInput { longClick(Offset(width * 0.9f, y)) }
+        compose.waitForIdle()
+        assertTrue(copied(), Regex("45\\.\\d{6}, -73\\.\\d{6}").matches(copied().orEmpty()))
+    }
+
+    @Test
+    fun aPinOnTheMapCanBeCopied() {
+        pinOnTheMap()
         assertNull(copied())
         compose.onNodeWithText("Dropped pin").assertIsDisplayed()
         val coordinates = compose.onNodeWithText("45.", substring = true)
