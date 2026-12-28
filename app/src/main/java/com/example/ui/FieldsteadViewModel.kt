@@ -2372,13 +2372,14 @@ class FieldsteadViewModel(
     /** Saves every tile of an area for offline use (capped; the map services forbid bulk downloads). */
     fun downloadMapArea(source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int, Int) -> Unit) {
         viewModelScope.launch {
-            var done = 0
-            tiles.forEach { (z, x, y) ->
-                repository.mapTile(source, z, x, y)
-                done++
+            val saved = repository.saveMapTiles(source, tiles) { done ->
                 if (done % 10 == 0 || done == tiles.size) onProgress(done, tiles.size)
             }
-            postToast("Saved $done map tiles for offline use")
+            val missing = tiles.size - saved
+            postToast(
+                if (missing == 0) "Saved $saved map tiles for offline use"
+                else "Saved $saved map tiles; $missing could not be downloaded. Save the area again to retry them."
+            )
         }
     }
 

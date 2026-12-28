@@ -3763,6 +3763,33 @@ class FieldsteadRepository(
         }
     }
 
+    /**
+     * Saves tiles for offline use, [SAVE_DOWNLOADS] at a time, and returns how many are on the phone at the end.
+     * [onProgress] gets how many were handled, whether or not they could be had.
+     */
+    suspend fun saveMapTiles(source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int) -> Unit): Int {
+        val next = java.util.concurrent.atomic.AtomicInteger()
+        val done = java.util.concurrent.atomic.AtomicInteger()
+        val saved = java.util.concurrent.atomic.AtomicInteger()
+        kotlinx.coroutines.coroutineScope {
+            repeat(minOf(SAVE_DOWNLOADS, tiles.size)) {
+                launch {
+                    while (true) {
+                        val (z, x, y) = tiles.getOrNull(next.getAndIncrement()) ?: break
+                        // No picture can also mean the map has none there, which is saved too.
+                        val have = mapTile(source, z, x, y) != null || withContext(Dispatchers.IO) { isMapTileCached(source, z, x, y) }
+                        if (have) saved.incrementAndGet()
+                        onProgress(done.incrementAndGet())
+                    }
+                }
+            }
+        }
+        return saved.get()
+    }
+
+    /** Tiles downloaded at once when saving an area, as on the Hub (`SAVE_DOWNLOADS` in `streetMap.ts`). */
+    private val SAVE_DOWNLOADS = 12
+
     /** True when this tile is already on the phone (saved, or known to be empty), so saving it again costs nothing. */
     fun isMapTileCached(source: String, z: Int, x: Int, y: Int): Boolean =
         source.startsWith("local") || mapTileFile(source, z, x, y).exists()
