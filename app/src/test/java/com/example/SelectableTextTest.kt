@@ -190,6 +190,27 @@ class SelectableTextTest {
         compose.onNodeWithText("Dropped pin").assertIsDisplayed()
     }
 
+    /** A real finger is never still: it reports small moves all the time it is down. */
+    @Test
+    fun aLongPressOfAFingerThatTremblesCopiesAndSelects() {
+        pinOnTheMap()
+        val line = compose.onNodeWithText("45.", substring = true).fetchSemanticsNode().boundsInRoot
+        for (x in listOf(line.left + 40f, line.right - 40f)) {
+            bar.copy = null
+            clipboard.clearPrimaryClip()
+            compose.onAllNodes(isRoot()).onFirst().performTouchInput {
+                val wobble = viewConfiguration.touchSlop * 0.4f
+                val at = Offset(x, line.center.y)
+                down(at)
+                for (i in 1..80) moveTo(at + Offset(if (i % 2 == 0) wobble else -wobble, if (i % 3 == 0) wobble else 0f), delayMillis = 8)
+                up()
+            }
+            compose.waitForIdle()
+            assertTrue("$x: ${copied()}", copied().orEmpty().startsWith("45."))
+            assertNotNull("$x: nothing selected", bar.copy)
+        }
+    }
+
     @Test
     fun aLongPressBesideThePinsCoordinatesCopiesThem() {
         pinOnTheMap()
