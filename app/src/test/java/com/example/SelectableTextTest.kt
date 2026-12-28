@@ -34,7 +34,6 @@ import com.example.ui.screens.VehiclesRoutesScreen
 import com.example.ui.theme.FieldsteadTheme
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -106,7 +105,12 @@ class SelectableTextTest {
         compose.waitForIdle()
         assertEquals("45.501700, -73.567300", copied())
         assertEquals(TextToolbarStatus.Shown, bar.status)
-        assertNotNull(bar.copy)
+        text("Copied").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(2_500)
+        text("Copied").assertDoesNotExist()
+        clipboard.clearPrimaryClip()
+        compose.runOnIdle { bar.copy!!() }
+        assertEquals("the whole position is selected, without the text before it", "45.501700, -73.567300", copied())
         compose.onNodeWithText("Edit Waypoint", substring = true, ignoreCase = true).assertDoesNotExist() // the long press is not a tap on the card
     }
 
@@ -126,6 +130,22 @@ class SelectableTextTest {
         compose.runOnIdle { bar.copy!!() }
         val text = copied()!!
         assertEquals("Cabin\n12 Lake road\nGPS: 45.501700, -73.567300\nKey under the stone", text)
+    }
+
+    @Test
+    fun aLongPressOnCoordinatesCanGoOnToOtherLines() {
+        openWaypoints()
+        val from = text("GPS: 45.501700, -73.567300").fetchSemanticsNode().boundsInRoot.center
+        val end = text("Key under the stone").fetchSemanticsNode().boundsInRoot
+        compose.onRoot().performTouchInput {
+            down(from)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
+            for (i in 1..10) moveTo(from + (Offset(end.right - 4f, end.center.y) - from) * (i / 10f))
+            up()
+        }
+        compose.waitForIdle()
+        compose.runOnIdle { bar.copy!!() }
+        assertTrue(copied(), copied().orEmpty().endsWith("-73.567300\nKey under the stone"))
     }
 
     @Test
@@ -207,7 +227,9 @@ class SelectableTextTest {
             }
             compose.waitForIdle()
             assertTrue("$x: ${copied()}", copied().orEmpty().startsWith("45."))
-            assertNotNull("$x: nothing selected", bar.copy)
+            clipboard.clearPrimaryClip()
+            compose.runOnIdle { bar.copy!!() }
+            assertTrue("$x: selected ${copied()}", Regex("45\\.\\d{6}, -73\\.\\d{6}").matches(copied().orEmpty()))
         }
     }
 
