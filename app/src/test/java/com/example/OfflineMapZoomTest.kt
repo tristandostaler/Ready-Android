@@ -72,5 +72,9 @@ class OfflineMapZoomTest {
         compose.waitForIdle()
         compose.waitUntil(20_000) { mapColor() == red }
         assertEquals(red, mapColor())
+        // As far as the map goes, past the closest zoom it has.
+        repeat(MapMath.VIEW_MAX_ZOOM.toInt() - 20 + 2) { compose.onNodeWithContentDescription("Zoom in").performClick() }
+        compose.waitForIdle()
+        compose.waitUntil(20_000) { mapColor() == red }
     }
 }

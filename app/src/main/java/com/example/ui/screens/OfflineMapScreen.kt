@@ -120,6 +120,9 @@ import kotlin.math.tan
 
 /** Web Mercator in normalized world coordinates (0..1 on both axes) and the tiles a view needs. */
 internal object MapMath {
+    /** How far any map can be zoomed in: past its own closest zoom, its pictures are enlarged. The Hub has the same one. */
+    const val VIEW_MAX_ZOOM = 26f
+
     /** Clamps the view centre's mercator y so the world covers the view vertically (centred when it is shorter). */
     fun clampMy(my: Double, zoom: Float, viewHeight: Int): Double {
         val worldPx = 256.0 * 2.0.pow(zoom.toDouble())
@@ -181,6 +184,21 @@ internal object MapMath {
         val left = ((x % f) * width / f).toInt()
         val top = ((y % f) * height / f).toInt()
         return intArrayOf(left, top, (width / f).toInt().coerceAtLeast(1), (height / f).toInt().coerceAtLeast(1))
+    }
+
+    /**
+     * One axis of a picture enlarged far past the view: only the pixels in view, plus one on each side for smoothing.
+     * `count` pixels from `first` are drawn over `length` screen pixels from `start`. Returns first pixel, pixels, start
+     * and length on screen, or null when none is in view. Drawing the whole picture would be millions of pixels wide,
+     * more than the drawing code places exactly.
+     */
+    fun cropAxis(first: Int, count: Int, start: Double, length: Double, view: Int): IntArray? {
+        if (start >= view || start + length <= 0) return null
+        val px = length / count
+        val from = (floor(-start / px).toInt() - 1).coerceIn(0, count - 1)
+        val to = (kotlin.math.ceil((view - start) / px).toInt() + 1).coerceIn(from + 1, count)
+        val a = floor(start + from * px).toInt()
+        return intArrayOf(first + from, to - from, a, floor(start + to * px).toInt() - a)
     }
 }
 
@@ -543,7 +561,7 @@ fun OfflineMapScreen(
     fun pdfZoomBy(f: Float, about: Offset = Offset(size.width / 2f, size.height / 2f)) {
         val b = pdfBitmap ?: return
         val min = size.width.toFloat() / b.width * 0.5f
-        val newScale = (pdfScale * f).coerceIn(min, 6f)
+        val newScale = (pdfScale * f).coerceIn(min, PDF_MAX_SCALE)
         pdfOffset = about - (about - pdfOffset) * (newScale / pdfScale)
         pdfScale = newScale
     }
@@ -721,8 +739,7 @@ fun OfflineMapScreen(
                     .routeGestures(planner, { pdfToScreen(it.lat, it.lon) }, { p -> pdfScreenToLatLon(p)?.let { GeoPos(it.first, it.second) } })
             ) {
                 val b = pdfBitmap ?: return@Canvas
-                val dst = IntOffset(pdfOffset.x.toInt(), pdfOffset.y.toInt())
-                drawImage(b, dstOffset = dst, dstSize = IntSize((b.width * pdfScale).toInt(), (b.height * pdfScale).toInt()))
+                drawEnlarged(b, 0, 0, b.width, b.height, pdfOffset.x.toDouble(), pdfOffset.y.toDouble(), b.width.toDouble() * pdfScale, b.height.toDouble() * pdfScale)
                 val g = activePdf?.georef ?: return@Canvas
                 drawPlaces(markers.filter { g.inside(it.lat, it.lon) }, selected, true) { lat, lon -> pdfToScreen(lat, lon) }
                 drawRoute(planner) { pdfToScreen(it.lat, it.lon) }
@@ -734,7 +751,7 @@ fun OfflineMapScreen(
                     .pointerInput(Unit) {
                         detectTransformGestures { centroid, pan, zoomChange, _ ->
                             val oldZoom = zoom
-                            val newZoom = (oldZoom + log2(zoomChange)).coerceIn(1f, 20f)
+                            val newZoom = (oldZoom + log2(zoomChange)).coerceIn(1f, MapMath.VIEW_MAX_ZOOM)
                             val wOld = 256.0 * 2.0.pow(oldZoom.toDouble())
                             val wNew = 256.0 * 2.0.pow(newZoom.toDouble())
                             // Keep the point under the fingers fixed while zooming, then pan.
@@ -760,7 +777,7 @@ fun OfflineMapScreen(
                             onLongPress = { p -> if (!planner.open) { pressed = screenToLatLon(p); pressedLabel = null; selected = null } },
                             onDoubleTap = { p ->
                                 val target = screenToLatLon(p)
-                                mx = lonToMx(target.second); my = latToMy(target.first); zoom = (zoom + 1f).coerceAtMost(20f)
+                                mx = lonToMx(target.second); my = latToMy(target.first); zoom = (zoom + 1f).coerceAtMost(MapMath.VIEW_MAX_ZOOM)
                             }
                         )
                     }
@@ -769,33 +786,25 @@ fun OfflineMapScreen(
                 val n = worldTiles
                 val cx = mx * n * 256
                 val cy = my * n * 256
-                val ts = 256f * scale
+                val ts = 256.0 * scale
                 for ((z, wx, ty) in visible) {
                     // x is wrapped into the world; draw it at the copy nearest the view centre.
                     var tx = wx.toDouble()
                     val centreTile = cx / 256
                     while (tx - centreTile > n / 2.0) tx -= n
                     while (centreTile - tx > n / 2.0) tx += n
-                    val left = ((tx * 256 - cx) * scale + this.size.width / 2).toFloat()
-                    val top = ((ty * 256 - cy) * scale + this.size.height / 2).toFloat()
+                    val left = (tx * 256 - cx) * scale + this.size.width / 2
+                    val top = (ty * 256 - cy) * scale + this.size.height / 2
                     val img = tiles["$source/$z/$wx/$ty"]
-                    val dst = IntOffset(left.toInt(), top.toInt())
-                    val dstSize = IntSize((left + ts).toInt() - left.toInt(), (top + ts).toInt() - top.toInt())
                     if (img != null) {
-                        drawImage(img, dstOffset = dst, dstSize = dstSize)
+                        drawEnlarged(img, 0, 0, img.width, img.height, left, top, ts, ts)
                     } else {
                         // Show the closest coarser tile, magnified, while this one loads or when it is not on the phone.
                         for (d in 1..(z - minZ)) {
                             val (px, py) = MapMath.ancestor(wx, ty, d)
                             val parent = tiles["$source/${z - d}/$px/$py"] ?: continue
                             val (sx, sy, sw, sh) = MapMath.ancestorPart(wx, ty, d, parent.width, parent.height)
-                            drawImage(
-                                parent,
-                                srcOffset = IntOffset(sx, sy),
-                                srcSize = IntSize(sw, sh),
-                                dstOffset = dst,
-                                dstSize = dstSize
-                            )
+                            drawEnlarged(parent, sx, sy, sw, sh, left, top, ts, ts)
                             break
                         }
                     }
@@ -844,7 +853,7 @@ fun OfflineMapScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SmallFloatingActionButton(onClick = { showPlaces = true }, modifier = Modifier.testTag("map_places_button")) { Icon(Icons.Filled.Search, "Places and search") }
-                SmallFloatingActionButton(onClick = { if (pdfMode) pdfZoomBy(1.5f) else zoom = (zoom + 1f).coerceAtMost(20f) }) { Icon(Icons.Filled.Add, "Zoom in") }
+                SmallFloatingActionButton(onClick = { if (pdfMode) pdfZoomBy(1.5f) else zoom = (zoom + 1f).coerceAtMost(MapMath.VIEW_MAX_ZOOM) }) { Icon(Icons.Filled.Add, "Zoom in") }
                 SmallFloatingActionButton(onClick = { if (pdfMode) pdfZoomBy(1 / 1.5f) else zoom = (zoom - 1f).coerceAtLeast(1f) }) { Icon(Icons.Filled.Remove, "Zoom out") }
                 SmallFloatingActionButton(onClick = {
                     val g = gps
@@ -1214,6 +1223,16 @@ fun OfflineMapScreen(
 }
 
 /** Places (home, meeting points, waypoints) as round badges; names shown when `labels` or when selected. */
+/** How far a map PDF can be zoomed in: screen pixels for one pixel of its picture. */
+private const val PDF_MAX_SCALE = 64f
+
+/** Draws a part of a picture over a rectangle of the screen, however far past the view that reaches. */
+private fun DrawScope.drawEnlarged(img: ImageBitmap, sx: Int, sy: Int, sw: Int, sh: Int, left: Double, top: Double, width: Double, height: Double) {
+    val x = MapMath.cropAxis(sx, sw, left, width, size.width.toInt() + 1) ?: return
+    val y = MapMath.cropAxis(sy, sh, top, height, size.height.toInt() + 1) ?: return
+    drawImage(img, srcOffset = IntOffset(x[0], y[0]), srcSize = IntSize(x[1], y[1]), dstOffset = IntOffset(x[2], y[2]), dstSize = IntSize(x[3], y[3]))
+}
+
 private fun DrawScope.drawPlaces(markers: List<MapMarker>, selected: MapMarker?, labels: Boolean, toScreen: (Double, Double) -> Offset?) {
     val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 30f

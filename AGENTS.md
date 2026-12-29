@@ -160,7 +160,7 @@ Everything is under `app/src/main/java/com/example/`.
 - **zstd-jni stays at 1.5.7-6** until `compileSdk` is 37 or later: newer ones ask for it.
 - **Maps** (`OfflineMapScreen.kt`) draw their own tiles; there is no map library. Sources are the online maps in `OnlineMaps.kt` (`osm`, `opentopo`, `esri-dark`, `esri-satellite`; ported from the Hub's `shared/maptiles.mjs`: change both), `hub<id>`, `local<id>`
   (MBTiles file on the phone) and `pdf<id>` (GeoPDF). Every tile viewed is saved for offline use. A tile that is not on the
-  phone is replaced by the closest coarser saved one, enlarged. An empty tile file means the map has no picture
+  phone is replaced by the closest coarser saved one, enlarged. Every map zooms in to `MapMath.VIEW_MAX_ZOOM` (the Hub's `VIEW_MAX_ZOOM`: change both), far past its own tiles; draw them through `drawEnlarged`, which crops to the view. An empty tile file means the map has no picture
   there at that zoom. The map services forbid bulk downloads: keep the
   caps on saving an area (`AREA_TILE_LIMIT`, 2,000 tiles, the same as the Hub's) and the identifying User-Agent.
 - **Plain HTTP is allowed on purpose**, for Hubs on a home network.

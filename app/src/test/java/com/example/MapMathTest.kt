@@ -77,4 +77,18 @@ class MapMathTest {
             assertTrue("$d levels", w >= 1 && h >= 1 && x + w <= 256 && y + h <= 256)
         }
     }
+
+    @Test
+    fun cropsEnlargedPicturesToTheView() {
+        // All in view: the whole picture.
+        assertEquals(listOf(0, 256, 100, 256), MapMath.cropAxis(0, 256, 100.0, 256.0, 1080)!!.toList())
+        // Each pixel is 1,000 wide and pixel 50 starts at the view's edge: it, the next one, and one more on each side.
+        assertEquals(listOf(49, 4, -1000, 4000), MapMath.cropAxis(0, 256, -50_000.0, 256_000.0, 1080)!!.toList())
+        // Part of a coarser tile.
+        assertEquals(listOf(177, 4, -1000, 4000), MapMath.cropAxis(128, 128, -50_000.0, 128_000.0, 1080)!!.toList())
+        // A single pixel over everything.
+        assertEquals(listOf(7, 1, -5000, 20_000), MapMath.cropAxis(7, 1, -5000.0, 20_000.0, 1080)!!.toList())
+        assertEquals(null, MapMath.cropAxis(0, 256, 1080.0, 256.0, 1080))
+        assertEquals(null, MapMath.cropAxis(0, 256, -256.0, 256.0, 1080))
+    }
 }
