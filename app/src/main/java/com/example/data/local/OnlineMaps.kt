@@ -28,6 +28,9 @@ data class OnlineMap(
 
 /** The online maps to choose from. Ported from the Hub's `ONLINE_MAPS` in `shared/maptiles.mjs`: change both. */
 object OnlineMaps {
+    /** New tiles one "Save this area" may download, as on the Hub (`AREA_TILE_LIMIT`): the map services do not allow bulk downloads. */
+    const val AREA_TILE_LIMIT = 2000
+
     private const val ESRI = "https://services.arcgisonline.com/arcgis/rest/services"
     // Without blankTile=false Esri sends a "Map data not yet available" picture where it has nothing.
     private const val ESRI_TILE = "MapServer/tile/{z}/{y}/{x}?blankTile=false"

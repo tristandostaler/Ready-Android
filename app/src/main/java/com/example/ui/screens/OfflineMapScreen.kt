@@ -1034,7 +1034,7 @@ fun OfflineMapScreen(
     }
 
     saveArea?.let { area ->
-        val cap = if (onlineMap != null) 400 else 4000
+        val cap = if (onlineMap != null) OnlineMaps.AREA_TILE_LIMIT else 4000
         fun countFor(lo: Int, hi: Int) = (lo..hi).sumOf { z -> MapMath.tileCount(area.mx, area.my, area.zoom, area.width, area.height, z) }
         // Start at this zoom plus up to 2 (online maps) or 4 (Hub) closer levels, as many as fit under the cap.
         var range by remember(area) {
@@ -1089,7 +1089,7 @@ fun OfflineMapScreen(
                         color = if (tooMany) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                     )
                     if (tooMany) Text(
-                        "More than the $cap tiles allowed at once${if (onlineMap != null) " (the map services do not allow bulk downloads)" else ""}. Lower the top zoom, or zoom in on the map to save a smaller area.",
+                        "More than the ${String.format(Locale.US, "%,d", cap)} tiles allowed at once${if (onlineMap != null) " (the map services do not allow bulk downloads)" else ""}. Lower the top zoom, or zoom in on the map to save a smaller area.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
