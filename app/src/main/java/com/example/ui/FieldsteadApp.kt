@@ -1210,6 +1210,7 @@ fun FieldsteadApp(
 
                         composable(ROUTE_LIBRARY) {
                             val online by viewModel.isOnline.collectAsStateWithLifecycle()
+                            val hubMaps by viewModel.hubMaps.collectAsStateWithLifecycle()
                             LibraryScreen(
                                 library = viewModel.library,
                                 hubConnected = serverConfig.isConfigured,
@@ -1219,7 +1220,17 @@ fun FieldsteadApp(
                                 onToast = viewModel::postToast,
                                 onBack = { navController.popBackStack() },
                                 startKey = libraryKey,
-                                onStarted = { libraryKey = null }
+                                onStarted = { libraryKey = null },
+                                onOpenMap = { item, place ->
+                                    val key = item.mapKey
+                                    // A PDF is a map only on the Hub's list of maps; without it, it opens as a document.
+                                    val can = key != null && (item.kind != "pdf" || hubMaps.any { it.isPdf && it.georef != null && it.id == item.hubMap })
+                                    if (can) {
+                                        mapFocus = com.example.ui.screens.MapFocus(label = place?.title ?: item.title, lat = place?.at?.first, lon = place?.at?.second, source = key)
+                                        navController.navigate(ROUTE_MAPS) { launchSingleTop = true }
+                                    }
+                                    can
+                                }
                             )
                         }
 

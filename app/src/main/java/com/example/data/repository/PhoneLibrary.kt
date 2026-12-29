@@ -10,11 +10,13 @@ import com.example.data.local.KiwixArchive
 import com.example.data.local.LibraryCatalog
 import com.example.data.local.LibraryException
 import com.example.data.local.LibraryIndex
+import com.example.data.local.LibraryMap
 import com.example.data.local.LibraryPages
 import com.example.data.local.LibrarySuggestion
 import com.example.data.local.PdfText
 import com.example.data.local.RemoteFile
 import com.example.data.local.ZimFile
+import com.example.data.local.ZimMap
 import com.example.data.model.LibraryHit
 import com.example.data.model.LibraryItem
 import com.example.data.model.LibraryItem.Companion.DOWNLOADING
@@ -95,6 +97,21 @@ class PhoneLibrary(
     @Volatile private var call: Pair<Long, Call>? = null
     private val open = HashMap<Long, Any>()
 
+    init { if (_items.value.any(::unchecked)) scope.launch(Dispatchers.IO) { findMaps() } }
+
+    private fun unchecked(i: LibraryItem) = i.kind == "zim" && i.isReady && !i.mapChecked
+
+    /** Finds the maps among what was in the library before Ready could show them. */
+    internal fun findMaps() = _items.value.filter(::unchecked).forEach { i ->
+        // One that can't be opened now, on an SD card that is out for example, is looked at next time.
+        val map = runCatching { ZimMap.read(zim(i)) }.getOrElse { return@forEach }
+        set(i.id) { it.copy(map = map, mapChecked = true, fulltext = if (map != null) "" else it.fulltext, progress = null) }
+        if (map != null) index.dropArchive(i.id)
+    }
+
+    /** One tile of a map in the library, or null when it has none there. */
+    fun tile(id: Long, z: Int, x: Int, y: Int): ByteArray? { val i = item(id) ?: return null; return ZimMap.tile(zim(i), i.map ?: return null, z, x, y) }
+
     // ---------------- The list ----------------
 
     private fun readList(f: File, onHub: Boolean): List<LibraryItem> = runCatching {
@@ -169,7 +186,7 @@ class PhoneLibrary(
     fun epub(item: LibraryItem): EpubBook = synchronized(open) { open.getOrPut(item.id) { EpubBook(bytes(item)) } as EpubBook }
     private fun close(id: Long) = synchronized(open) { (open.remove(id) as? java.io.Closeable)?.close() }
 
-    private class About(val title: String, val author: String, val language: String, val description: String, val pages: Int?, val docs: Int?)
+    private class About(val title: String, val author: String, val language: String, val description: String, val pages: Int?, val docs: Int?, val map: LibraryMap? = null)
 
     private fun inspect(kind: String, bytes: () -> FileBytes): About = when (kind) {
         "zim" -> ZimFile(bytes()).use { z ->
@@ -177,7 +194,7 @@ class PhoneLibrary(
             val docs = z.documents?.size
             About(
                 z.meta("Title").orEmpty(), listOf(z.meta("Creator"), z.meta("Publisher")).firstOrNull { s -> s.orEmpty().any { it.isLetter() } }.orEmpty(),
-                z.meta("Language").orEmpty(), z.meta("LongDescription") ?: z.meta("Description").orEmpty(), docs ?: z.titles.n, docs
+                z.meta("Language").orEmpty(), z.meta("LongDescription") ?: z.meta("Description").orEmpty(), docs ?: z.titles.n, docs, ZimMap.read(z)
             )
         }
         "epub" -> EpubBook(bytes()).use { b -> About(b.title, b.author, b.language, b.description, b.spine.size, null) }
@@ -251,7 +268,7 @@ class PhoneLibrary(
         if (kind == "html" && expected != null && expected != "html") throw LibraryException("The site answered with a web page instead of the file. The link may have moved: open it in a browser to find the new one.")
         val claims = expected?.takeIf { it in setOf("zim", "epub", "pdf") } ?: Regex("\\.(zim|epub)$", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)?.lowercase()
         if (claims != null && kind != claims) throw LibraryException("That is not a valid ${claims.uppercase()} file: it may be damaged")
-        if (kind == "other") throw LibraryException("Ready can't show that kind of file. Use a PDF, EPUB, Kiwix (.zim), web page, text, picture, audio or video.")
+        if (kind == "other") throw LibraryException(if (name.endsWith(".mbtiles", true)) "Add this map on Offline maps instead: tap the map's name, then “Add map file”." else "Ready can't show that kind of file. Use a PDF, EPUB, Kiwix (.zim), web page, text, picture, audio or video.")
     }
 
     /** Puts a complete file in the library: a new item, or the one it was downloaded for. */
@@ -273,8 +290,8 @@ class PhoneLibrary(
 
     private fun filled(item: LibraryItem, kind: String, about: About) = item.copy(
         kind = kind, status = READY, title = item.title.ifEmpty { about.title.ifEmpty { titleOf(item.name) } }.take(300), author = item.author.ifEmpty { about.author },
-        language = item.language.ifEmpty { about.language }, description = item.description.ifEmpty { about.description.take(4000) }, pages = about.pages, docs = about.docs,
-        fulltext = if (kind == "pdf") "queued" else if (kind != "zim" || about.docs != null) "" else if ((about.pages ?: 0) <= AUTO_INDEX_PAGES && (item.size ?: 0) <= AUTO_INDEX_BYTES) "queued" else "off"
+        language = item.language.ifEmpty { about.language }, description = item.description.ifEmpty { about.description.take(4000) }, pages = about.pages, docs = about.docs, map = about.map, mapChecked = true,
+        fulltext = if (about.map != null) "" else if (kind == "pdf") "queued" else if (kind != "zim" || about.docs != null) "" else if ((about.pages ?: 0) <= AUTO_INDEX_PAGES && (item.size ?: 0) <= AUTO_INDEX_BYTES) "queued" else "off"
     )
 
     /** Text of books and text files, for the search. PDFs take longer and go through the queue: [indexPdf]. */
@@ -304,7 +321,7 @@ class PhoneLibrary(
     fun saveFromHub(h: LibraryItem): LibraryItem {
         same(copyOf(h))?.let { return it }
         checkRoom(h.size ?: 0)
-        return add(h.copy(id = 0, onHub = false, hubId = h.id, status = QUEUED, received = 0, sourceUrl = "", fulltext = "", progress = null, error = "", kind = "", favorite = false)).also { start() }
+        return add(h.copy(id = 0, onHub = false, hubId = h.id, status = QUEUED, received = 0, sourceUrl = "", fulltext = "", progress = null, error = "", kind = "", favorite = false, hubMap = h.hubMap.takeIf { h.kind == "pdf" })).also { start() }
     }
 
     /** The copy of a Hub item on this phone. */
@@ -691,7 +708,7 @@ class PhoneLibrary(
         val theirs = _hubItems.value.filter { it.isReady && it.kind.isNotEmpty() && it.id !in copies && (key == null || it.key == key) }
         if (key == null) (mine + theirs).forEach { i ->
             val text = listOf(i.title, i.author, i.category, i.description, i.name).joinToString(" ").lowercase()
-            if (words.all { it in text }) out.add(LibraryHit(i.key, i.title, i.kind, i.title, i.description.take(200), whole = true))
+            if (words.all { it in text }) out.add(LibraryHit(i.key, i.title, if (i.isMap) "map" else i.kind, i.title, i.description.take(200), whole = true))
         }
         val byId = mine.associateBy { it.id }
         for (h in index.searchTexts(query, if (key == null) null else mine.firstOrNull()?.id ?: -1, limit)) {
@@ -711,7 +728,10 @@ class PhoneLibrary(
             for (n in 0 until a.length()) a.getJSONObject(n).let { o ->
                 val i = ids[o.optLong("item_id")]
                 if (i != null && !o.optBoolean("whole")) out.add(
-                    LibraryHit(i.key, i.title, i.kind, o.optString("title"), o.optString("snippet"), o.optString("path").takeIf { it.isNotEmpty() }, o.optInt("page").takeIf { it > 0 })
+                    LibraryHit(
+                        i.key, i.title, if (o.has("place")) "map" else i.kind, o.optString("title"), o.optString("snippet"), o.optString("path").takeIf { it.isNotEmpty() }, o.optInt("page").takeIf { it > 0 },
+                        at = o.optJSONObject("place")?.let { p -> p.getDouble("lat") to p.getDouble("lon") }
+                    )
                 )
             }
         }.onFailure { if (it is CancellationException) throw it }
@@ -721,6 +741,8 @@ class PhoneLibrary(
 
     private fun searchArchive(item: LibraryItem, query: String, words: List<String>, limit: Int): List<LibraryHit> {
         val z = zim(item)
+        // The pages of a map only say where a place is.
+        if (item.map != null) return z.suggest(query, limit).mapNotNull { p -> ZimMap.place(z, p.path)?.let { LibraryHit(item.key, item.title, "map", p.title, at = it) } }
         z.documents?.let { docs ->
             return docs.filter { d -> words.all { it in "${d.title} ${d.about}".lowercase() } }.take(limit).map { LibraryHit(item.key, item.title, "zim", it.title, it.about, it.path) }
         }
@@ -774,8 +796,8 @@ class PhoneLibrary(
         val have = _items.value
         val add = new.filter { n -> have.none { it.id == n.id || (n.sourceUrl.isNotEmpty() && it.sourceUrl == n.sourceUrl) } }.mapNotNull { n ->
             when {
-                onlyHere(n) -> n.copy(fulltext = if (n.kind == "pdf" || n.kind == "zim" && n.docs == null) "queued" else "").takeIf { FILE.matches(n.file) && File(dir, n.file).isFile }
-                n.sourceUrl.isNotEmpty() || n.hubId != null -> n.copy(status = PAUSED, received = 0, file = "", kind = "", fulltext = "", etag = "")
+                onlyHere(n) -> n.copy(fulltext = if (n.kind == "pdf" || n.kind == "zim" && n.docs == null && n.map == null) "queued" else "").takeIf { FILE.matches(n.file) && File(dir, n.file).isFile }
+                n.sourceUrl.isNotEmpty() || n.hubId != null -> n.copy(status = PAUSED, received = 0, file = "", kind = "", fulltext = "", etag = "", map = null)
                 else -> null
             }
         }

@@ -127,7 +127,7 @@ internal class MapPicture(val px: IntArray, val w: Int, val h: Int, val toPx: (G
 /** Draws the part of the map around two positions, for the route planner to read. */
 internal interface PictureSource {
     val id: String
-    /** The map is OpenStreetMap's own style, so its road colours are known; others can be taught. */
+    /** The map is drawn in OpenStreetMap's own colours, so its road colours are known; others can be taught. */
     val known: Boolean
     suspend fun picture(a: GeoPos, b: GeoPos): MapPicture
 }
@@ -135,10 +135,9 @@ internal interface PictureSource {
 /** A tile map. The closest zoom that is there is read: every zoom that fits is tried until one is nearly complete. */
 internal class TileSource(
     override val id: String, private val minZoom: Int, private val maxZoom: Int,
+    override val known: Boolean = id == "osm",
     private val load: suspend (z: Int, x: Int, y: Int) -> ByteArray?
 ) : PictureSource {
-    override val known = id == "osm"
-
     override suspend fun picture(a: GeoPos, b: GeoPos): MapPicture {
         var best: Triple<TileBlock, IntArray, Double>? = null
         for (t in PictureRouter.legTiles(a, b, minZoom, maxZoom).ifEmpty { throw RouteProblem(TOO_FAR) }) {

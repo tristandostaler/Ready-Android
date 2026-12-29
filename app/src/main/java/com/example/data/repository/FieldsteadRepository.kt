@@ -107,6 +107,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.Mutex
@@ -3639,10 +3640,19 @@ class FieldsteadRepository(
         /** True for an MBTiles file kept on the phone rather than on the Hub. */
         val local: Boolean = false,
         /** A GeoPDF's georeference, when the Hub found one. */
-        val georef: com.example.data.local.GeoRef? = null
+        val georef: com.example.data.local.GeoRef? = null,
+        /** The last zoom it has tiles for. A vector map is still drawn a few zooms past it, up to [maxZoom]. */
+        val tileZoom: Int = maxZoom,
+        /** True for a map in the library of this phone. */
+        val library: Boolean = false,
+        /** The Hub's library item this map is, when it is one. */
+        val libraryId: Long? = null
     ) {
         /** The tile source key the map screen and tile cache use. */
-        val sourceKey: String get() = if (local) "local$id" else "hub$id"
+        val sourceKey: String get() = if (library) "lib$id" else if (local) "local$id" else "hub$id"
+        /** Its number among the Hub's maps, for one copied from the Hub's library to this phone. */
+        val hubMapId: Long? get() = if (library) libraryId?.let { HUB_LIBRARY_MAPS + it } else null
+        val isVector: Boolean get() = format == "pbf" || format == "mvt"
         val isRaster: Boolean get() = format in setOf("png", "jpg", "jpeg", "webp")
         val isPdf: Boolean get() = kind == "pdf" || format == "pdf"
     }
@@ -3653,22 +3663,35 @@ class FieldsteadRepository(
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val b = o.optJSONArray("bounds")?.takeIf { it.length() == 4 }?.let { a -> DoubleArray(4) { a.optDouble(it) } }
             val c = o.optJSONArray("center")
+            val format = o.optString("format", "").lowercase()
+            val last = o.optInt("maxzoom", 18)
             HubMap(
                 id = o.optLong("id"),
                 name = o.optString("name", "Map"),
                 kind = o.optString("kind", ""),
-                format = o.optString("format", "").lowercase(),
+                format = format,
                 minZoom = o.optInt("minzoom", 0),
-                maxZoom = o.optInt("maxzoom", 18),
+                maxZoom = shownZoom(format, last),
+                tileZoom = last,
+                libraryId = o.optLong("library_id").takeIf { it > 0 },
                 bounds = b,
                 centerLat = c?.optDouble(1)?.takeIf { !it.isNaN() },
                 centerLon = c?.optDouble(0)?.takeIf { !it.isNaN() },
                 centerZoom = c?.takeIf { it.length() > 2 }?.optInt(2),
                 attribution = o.optString("attribution").takeIf { it.isNotBlank() && it != "null" },
                 georef = com.example.data.local.GeoRef.parse(o.optJSONObject("georef"))
-            )
+            ).also(::noteVector)
         }
     }.getOrDefault(emptyList())
+
+    // ---- Vector maps: their tiles are drawn as pictures here, so the map screen treats them like any other ----
+
+    private fun shownZoom(format: String, last: Int) = if (format == "pbf" || format == "mvt") last + com.example.data.local.VectorTilePainter.PAST else last
+    /** The last zoom with tiles, of each vector map by its source key. */
+    private val vectorZooms = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private fun noteVector(m: HubMap) { if (m.isVector) vectorZooms[m.sourceKey] = m.tileZoom }
+    private val painter by lazy { com.example.data.local.VectorTilePainter() }
+    private val painting = kotlinx.coroutines.sync.Semaphore(4)
 
     private val localMapStore by lazy { com.example.data.local.LocalMapStore(appContext) }
     val phoneTransfer by lazy { PhoneTransfer(appContext, database, themePreferences, localMapStore, library) }
@@ -3684,13 +3707,25 @@ class FieldsteadRepository(
 
     private val _localMaps = MutableStateFlow<List<HubMap>>(emptyList())
 
-    /** MBTiles files added on this phone; they need no Hub and no internet. */
-    val localMaps: StateFlow<List<HubMap>> = _localMaps.asStateFlow()
+    /** Maps on this phone, MBTiles files and maps of the library; they need no Hub and no internet. */
+    val localMaps: StateFlow<List<HubMap>> by lazy {
+        fun all(files: List<HubMap>, items: List<com.example.data.model.LibraryItem>) = files + items.mapNotNull { it.asMap() }
+        kotlinx.coroutines.flow.combine(_localMaps, library.items, ::all).distinctUntilChanged()
+            .stateIn(repoScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, all(_localMaps.value, library.items.value))
+    }
+
+    private fun com.example.data.model.LibraryItem.asMap(): HubMap? = map?.takeIf { isReady }?.let { m ->
+        val b = m.bounds
+        HubMap(
+            id = id, name = title, kind = "zim", format = m.format, minZoom = m.minZoom, maxZoom = shownZoom(m.format, m.maxZoom), tileZoom = m.maxZoom, bounds = b.toDoubleArray(),
+            centerLat = (b[1] + b[3]) / 2, centerLon = (b[0] + b[2]) / 2, centerZoom = null, attribution = "© OpenStreetMap contributors", local = true, library = true, libraryId = hubId
+        ).also(::noteVector)
+    }
 
     private fun com.example.data.local.LocalMap.asMap() = HubMap(
-        id = id, name = name, kind = "mbtiles", format = format, minZoom = minZoom, maxZoom = maxZoom, bounds = bounds,
+        id = id, name = name, kind = "mbtiles", format = format, minZoom = minZoom, maxZoom = shownZoom(format, maxZoom), tileZoom = maxZoom, bounds = bounds,
         centerLat = centerLat, centerLon = centerLon, centerZoom = centerZoom, attribution = attribution, local = true
-    )
+    ).also(::noteVector)
 
     suspend fun refreshLocalMaps() = withContext(Dispatchers.IO) {
         _localMaps.value = localMapStore.list().map { it.asMap() }
@@ -3705,8 +3740,13 @@ class FieldsteadRepository(
         refreshLocalMaps()
     }
 
-    /** Maps uploaded to the Hub, cached so the list still shows offline. */
-    val hubMaps: Flow<List<HubMap>> = snapshotDao.observeSnapshot("hub_maps").map { parseHubMaps(it?.payloadJson) }
+    /** Maps on the Hub, cached so the list still shows offline. Those of its library that are also on this phone are left out. */
+    val hubMaps: Flow<List<HubMap>> by lazy {
+        kotlinx.coroutines.flow.combine(snapshotDao.observeSnapshot("hub_maps").map { parseHubMaps(it?.payloadJson) }, localMaps) { theirs, mine ->
+            val copies = mine.mapNotNull { it.hubMapId }.toSet()
+            theirs.filter { it.id !in copies }
+        }
+    }
 
     suspend fun refreshHubMaps(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -3765,10 +3805,25 @@ class FieldsteadRepository(
     /**
      * One map tile: from the phone's cache, else from the Hub ("hub<id>") or the service of an online map (its
      * key in [OnlineMaps]) when online, saved for offline use. Null when there is no tile (outside the map, or offline and not cached).
-     * [onRefused] is called when the service of an online map refuses it.
+     * Always a picture: tiles of vector maps are drawn. "roads:<source>" draws only the roads of a vector map, for the route planner.
      */
-    suspend fun mapTile(source: String, z: Int, x: Int, y: Int, fetch: Boolean = true, onRefused: () -> Unit = {}): ByteArray? = withContext(Dispatchers.IO) {
+    suspend fun mapTile(source: String, z: Int, x: Int, y: Int, fetch: Boolean = true): ByteArray? = withContext(Dispatchers.IO) {
+        val roads = source.startsWith(ROADS)
+        val key = source.removePrefix(ROADS)
+        if (key.startsWith("hub") && vectorZooms.isEmpty()) parseHubMaps(snapshotDao.getSnapshot("hub_maps")?.payloadJson) // asked before the list was read
+        val last = vectorZooms[key] ?: return@withContext savedTile(key, z, x, y, fetch)
+        val up = (z - last).coerceAtLeast(0)
+        val bytes = savedTile(key, z - up, x shr up, y shr up, fetch) ?: return@withContext null
+        val part = (1 shl up) - 1
+        painting.withPermit { painter.paint("$key/${z - up}/${x shr up}/${y shr up}", bytes, z, up, x and part, y and part, roads) }
+    }
+
+    /** A tile as the map has it, not drawn. [onRefused] is called when the service of an online map refuses it. */
+    private suspend fun savedTile(source: String, z: Int, x: Int, y: Int, fetch: Boolean = true, onRefused: () -> Unit = {}): ByteArray? = withContext(Dispatchers.IO) {
         // A map file on the phone: read the tile straight from it, no cache needed.
+        if (source.startsWith("lib")) {
+            return@withContext source.removePrefix("lib").toLongOrNull()?.let { runCatching { library.tile(it, z, x, y) }.getOrNull() }?.takeIf { it.isNotEmpty() }
+        }
         if (source.startsWith("local")) {
             return@withContext source.removePrefix("local").toLongOrNull()?.let { localMapStore.tile(it, z, x, y) }?.takeIf { it.isNotEmpty() }
         }
@@ -3862,7 +3917,7 @@ class FieldsteadRepository(
                     while (!refused.get()) {
                         val (z, x, y) = tiles.getOrNull(next.getAndIncrement()) ?: break
                         // No picture can also mean the map has none there, which is saved too.
-                        val have = mapTile(source, z, x, y, onRefused = { if (refusals.incrementAndGet() >= OnlineMaps.REFUSALS_LIMIT) refused.set(true) }) != null || withContext(Dispatchers.IO) { isMapTileCached(source, z, x, y) }
+                        val have = savedTile(source, z, x, y, onRefused = { if (refusals.incrementAndGet() >= OnlineMaps.REFUSALS_LIMIT) refused.set(true) }) != null || withContext(Dispatchers.IO) { isMapTileCached(source, z, x, y) }
                         if (have) { saved.incrementAndGet(); refusals.set(0) }
                         onProgress(done.incrementAndGet())
                     }
@@ -3876,8 +3931,11 @@ class FieldsteadRepository(
     private val SAVE_DOWNLOADS = 12
 
     /** True when this tile is already on the phone (saved, or known to be empty), so saving it again costs nothing. */
-    fun isMapTileCached(source: String, z: Int, x: Int, y: Int): Boolean =
-        source.startsWith("local") || mapTileFile(source, z, x, y).exists()
+    fun isMapTileCached(source: String, z: Int, x: Int, y: Int): Boolean {
+        val key = source.removePrefix(ROADS)
+        val up = (z - (vectorZooms[key] ?: z)).coerceAtLeast(0)
+        return key.startsWith("local") || key.startsWith("lib") || mapTileFile(key, z - up, x shr up, y shr up).exists()
+    }
 
     fun mapTileCacheBytes(): Long =
         java.io.File(appContext.filesDir, "map_tiles").walkTopDown().filter { it.isFile }.sumOf { it.length() }
@@ -3888,6 +3946,8 @@ class FieldsteadRepository(
 
     suspend fun openHubMapPdf(map: HubMap): Result<java.io.File> = withContext(Dispatchers.IO) {
         runCatching {
+            // One of the Hub's library that was copied to this phone.
+            library.items.value.firstOrNull { it.hubMap == map.id && it.isReady && it.file.isNotEmpty() }?.let { library.fileOf(it) }?.takeIf { it.isFile }?.let { return@runCatching it }
             val dest = java.io.File(hubFilesDir(), "map_${map.id}.pdf")
             if (dest.exists() && dest.length() > 0) return@runCatching dest
             val cfg = requireHub()
@@ -3896,6 +3956,11 @@ class FieldsteadRepository(
         }
     }
 }
+
+/** The Hub numbers the maps of its library from here (`LIBRARY_MAPS` in its `server/maps.mjs`). */
+private const val HUB_LIBRARY_MAPS = 1_000_000_000L
+/** Before a source key: draw only the roads. */
+internal const val ROADS = "roads:"
 
 /** Hub answers ({name, lat, lon}) and Nominatim answers ({display_name, lat, lon} as text) alike. */
 internal fun parseGeoHits(raw: String, query: String): List<FieldsteadRepository.GeoHit> {

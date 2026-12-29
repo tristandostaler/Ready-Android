@@ -104,7 +104,7 @@ internal object MbtilesMeta {
         return Triple(lat, lon, p.getOrNull(2)?.toDoubleOrNull()?.toInt())
     }
 
-    /** Image format from a tile's first bytes, or null for vector (pbf, often gzipped) or unknown data. */
+    /** Picture format from a tile's first bytes, or null for vector (pbf, often gzipped) or unknown data. */
     fun sniff(b: ByteArray?): String? = when {
         b == null || b.size < 4 -> null
         b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() -> "png"
@@ -171,15 +171,14 @@ class LocalMapStore(context: Context) {
         runCatching {
             db.rawQuery("SELECT name, value FROM metadata", null).use { c -> while (c.moveToNext()) meta[c.getString(0).lowercase()] = c.getString(1) ?: "" }
         }
-        val first: ByteArray? = runCatching {
+        val first: ByteArray = runCatching {
             db.rawQuery("SELECT tile_data FROM tiles LIMIT 1", null).use { c -> if (c.moveToFirst()) c.getBlob(0) else null }
         }.getOrElse { throw IllegalArgumentException("This file has no map tiles: is it an MBTiles file?") }
             ?: throw IllegalArgumentException("This map file has no tiles")
         val declared = meta["format"]?.lowercase()?.trim()
-        val format = MbtilesMeta.sniff(first) ?: declared?.takeIf { it in setOf("png", "jpg", "jpeg", "webp") }
-        if (format == null || declared == "pbf") {
-            throw IllegalArgumentException("This is a vector map (pbf). The phone shows raster maps (png, jpg or webp); add vector maps to the Hub and view them in its web app.")
-        }
+        val format = MbtilesMeta.sniff(first) ?: runCatching { VectorTile.parse(first) }.getOrNull()?.takeIf { it.layers.isNotEmpty() }?.let { "pbf" }
+            ?: declared?.takeIf { it in setOf("png", "jpg", "jpeg", "webp") }
+            ?: throw IllegalArgumentException("Ready can't draw the tiles of this map. Use a map with png, jpg, webp or vector (pbf) tiles.")
         var minZ = meta["minzoom"]?.toIntOrNull()
         var maxZ = meta["maxzoom"]?.toIntOrNull()
         if (minZ == null || maxZ == null) {

@@ -100,8 +100,6 @@ internal fun MapPickerSheet(
     /** Size of the saved tiles, null while it is being measured. */
     savedSize: String?,
     canClear: Boolean,
-    /** Names of the Hub's vector maps, which this app can't draw. */
-    vectorMaps: List<String>,
     onSetDefault: (key: String) -> Unit,
     onUseHubDefault: () -> Unit,
     onAddFile: () -> Unit,
@@ -154,6 +152,7 @@ internal fun MapPickerSheet(
                     Spacer(Modifier.size(6.dp))
                     Text("Add map file")
                 }
+                Text("Maps downloaded in the Library are listed here too.", style = MaterialTheme.typography.bodySmall, color = muted)
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -164,10 +163,6 @@ internal fun MapPickerSheet(
                 }
                 Text(
                     "Long-press the map to add a place, tap a place for details.",
-                    style = MaterialTheme.typography.bodySmall, color = muted, modifier = Modifier.padding(top = 8.dp)
-                )
-                if (vectorMaps.isNotEmpty()) Text(
-                    "${vectorMaps.size} vector map${if (vectorMaps.size == 1) "" else "s"} on the Hub (${vectorMaps.joinToString()}) can be viewed in the Hub's web app.",
                     style = MaterialTheme.typography.bodySmall, color = muted, modifier = Modifier.padding(top = 8.dp)
                 )
                 Spacer(Modifier.height(24.dp))

@@ -67,13 +67,23 @@ object LibraryPages {
         return !SOMETHING.containsMatchIn(body) && body.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().length < 80
     }
 
+    /** Shown in place of the page of a map, before it is downloaded: a map in the library opens on the offline map. */
+    fun mapPage(zim: ZimFile, dark: Boolean = false): String = notePage(
+        zim, dark, "<p>${escape(zim.meta("Description").orEmpty())}</p><p><b>\uD83D\uDDFA\uFE0F This is a map.</b></p>" +
+            "<p>It cannot be looked at here, but once it is downloaded it opens on <b>Offline maps</b>, with your places, your position and the route planner.</p>"
+    )
+
     /** Shown in place of a page that is only a script. */
-    fun scriptPage(zim: ZimFile, dark: Boolean = false): String {
-        val title = escape(zim.meta("Title").orEmpty())
-        return "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>${title.ifEmpty { "Cannot be shown" }}</title>" +
-            "<style>${READER_CSS}body{font-family:sans-serif}${if (dark) DARK_CSS else ""}</style><h1>$title</h1><p><b>Ready cannot show this item.</b></p>" +
+    fun scriptPage(zim: ZimFile, dark: Boolean = false): String = notePage(
+        zim, dark, "<p><b>Ready cannot show this item.</b></p>" +
             "<p>It is made as an app: its pages are drawn by scripts (JavaScript), and Ready never runs scripts from downloaded files, to keep your data safe. Downloading it will not change that.</p>" +
             "<p>To use it, open its file (.zim) in the free Kiwix app, from kiwix.org.</p>"
+    )
+
+    private fun notePage(zim: ZimFile, dark: Boolean, text: String): String {
+        val title = escape(zim.meta("Title").orEmpty())
+        return "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>${title.ifEmpty { "Cannot be shown" }}</title>" +
+            "<style>${READER_CSS}body{font-family:sans-serif}${if (dark) DARK_CSS else ""}</style><h1>$title</h1>$text"
     }
 
     private val SKIPPED = setOf("script", "style", "head", "title", "template", "noscript")

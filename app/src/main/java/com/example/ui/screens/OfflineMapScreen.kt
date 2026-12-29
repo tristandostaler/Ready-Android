@@ -106,6 +106,8 @@ import com.example.data.repository.PersonPosition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -235,7 +237,9 @@ data class MapFocus(
     val label: String,
     val lat: Double? = null,
     val lon: Double? = null,
-    val address: String = ""
+    val address: String = "",
+    /** The map to show it on, by its source key, such as one opened from the Library. Without a place, the whole map is shown. */
+    val source: String? = null
 )
 
 /** Opens the in-app offline map on a place; provided by the app's navigation host. */
@@ -290,20 +294,21 @@ fun OfflineMapScreen(
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { onRefreshHubMaps() }
 
-    val rasterMaps = hubMaps.filter { it.isRaster }
     val pdfMaps = hubMaps.filter { it.isPdf }
-    val vectorMaps = hubMaps.filter { !it.isRaster && !it.isPdf }
-    // Tile maps: the Hub's raster maps, then map files kept on this phone.
-    val tileMaps = rasterMaps + localMaps
+    // Tile maps: the Hub's, then those on this phone.
+    val tileMaps = hubMaps.filter { !it.isPdf } + localMaps
     // The default map: this phone's own choice, else the Hub's (Settings → Default map), else the first tile map.
     fun available(key: String): Boolean = OnlineMaps.byKey(key) != null || tileMaps.any { it.sourceKey == key } ||
         pdfMaps.any { "pdf${it.id}" == key && it.georef != null }
-    val automatic = tileMaps.firstOrNull()?.sourceKey ?: "osm"
+    // A map downloaded in the Library opens by itself only when nothing else was added: it may be of another country.
+    val automatic = tileMaps.firstOrNull { !it.library && it.libraryId == null }?.sourceKey ?: "osm"
+    /** The key of a map as it is here: one of the Hub's library may be on this phone too. */
+    fun here(key: String): String = localMaps.firstOrNull { it.hubMapId != null && "hub${it.hubMapId}" == key }?.sourceKey ?: key
     val hubDefault = when (val d = planSettings.defaultMap.trim()) {
         "" -> null
-        else -> OnlineMaps.byHubKey(d)?.key ?: hubMaps.firstOrNull { !it.local && it.id.toString() == d }?.let { m -> if (m.isPdf) "pdf${m.id}" else m.sourceKey }
+        else -> OnlineMaps.byHubKey(d)?.key ?: hubMaps.firstOrNull { !it.local && it.id.toString() == d }?.let { m -> if (m.isPdf) "pdf${m.id}" else m.sourceKey } ?: here("hub$d")
     }
-    val defaultSource = listOfNotNull(defaultMapPref.ifBlank { null }, hubDefault).firstOrNull { available(it) } ?: automatic
+    val defaultSource = listOfNotNull(defaultMapPref.ifBlank { null }?.let(::here), hubDefault).firstOrNull { available(it) } ?: automatic
     fun sourceLabel(key: String): String = when {
         OnlineMaps.byKey(key) != null -> OnlineMaps.byKey(key)!!.name
         key.startsWith("pdf") -> pdfMaps.firstOrNull { "pdf${it.id}" == key }?.name ?: "PDF map"
@@ -326,6 +331,16 @@ fun OfflineMapScreen(
     var my by rememberSaveable { mutableDoubleStateOf(latToMy(start.first)) }
     var zoom by rememberSaveable { mutableFloatStateOf(if (home != null) 13f else (activeHub?.centerZoom?.toFloat() ?: 3f)) }
     var size by remember { mutableStateOf(IntSize.Zero) }
+    /** Shows a whole map, or its middle when it only says that. */
+    fun fit(m: FieldsteadRepository.HubMap) {
+        val b = m.bounds
+        if (m.centerLat == null || m.centerLon == null) return
+        mx = lonToMx(m.centerLon); my = latToMy(m.centerLat)
+        zoom = m.centerZoom?.toFloat() ?: if (b == null || size == IntSize.Zero) (m.minZoom + 2).toFloat() else {
+            my = (latToMy(b[1]) + latToMy(b[3])) / 2
+            log2(minOf(size.width / 256.0 / (lonToMx(b[2]) - lonToMx(b[0])).coerceAtLeast(1e-9), size.height / 256.0 / (latToMy(b[1]) - latToMy(b[3])).coerceAtLeast(1e-9))).toFloat().coerceIn(2f, 14f)
+        }
+    }
     var confirmRemove by remember { mutableStateOf<FieldsteadRepository.HubMap?>(null) }
     val pickMapFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -337,9 +352,7 @@ fun OfflineMapScreen(
             onImportLocalMap(uri, display) { m ->
                 source = m.sourceKey
                 sourcePicked = true
-                if (m.centerLat != null && m.centerLon != null) {
-                    mx = lonToMx(m.centerLon); my = latToMy(m.centerLat); zoom = (m.centerZoom ?: (m.minZoom + 2)).toFloat()
-                }
+                fit(m)
             }
         }
     }
@@ -611,6 +624,23 @@ fun OfflineMapScreen(
         return true
     }
 
+    // A map opened from the Library: shown as soon as the lists of maps have loaded.
+    val listed by androidx.compose.runtime.rememberUpdatedState { key: String ->
+        val k = here(key)
+        tileMaps.firstOrNull { it.sourceKey == k } ?: pdfMaps.firstOrNull { "pdf${it.id}" == k && it.georef != null }
+    }
+    suspend fun showMap(f: MapFocus, key: String) {
+        sourcePicked = true
+        val m = kotlinx.coroutines.withTimeoutOrNull(10_000) { androidx.compose.runtime.snapshotFlow { listed(key).takeIf { size != IntSize.Zero } }.filterNotNull().first() }
+        if (m == null) { onToast("“${f.label}” is not among the maps of this phone yet. Try again in a moment."); return }
+        source = if (m.isPdf) "pdf${m.id}" else m.sourceKey
+        if (m.isPdf) return
+        if (f.lat != null && f.lon != null) {
+            mx = lonToMx(f.lon); my = latToMy(f.lat); zoom = 13f
+            selected = null; pressed = f.lat to f.lon; pressedLabel = f.label
+        } else fit(m)
+    }
+
     // "Open map" from another screen: centre on that place and select it, or look its address up.
     suspend fun showFocus(f: MapFocus) {
         // On a GeoPDF that doesn't cover the place, switch to the tile map first.
@@ -646,7 +676,7 @@ fun OfflineMapScreen(
         val f = focus ?: return@LaunchedEffect
         // Cleared only once shown: clearing it first would restart this effect and cancel an address lookup.
         try {
-            showFocus(f)
+            if (f.source != null) showMap(f, f.source) else showFocus(f)
         } finally {
             onFocusShown()
         }
@@ -655,10 +685,11 @@ fun OfflineMapScreen(
     // ---- Route planner: follows the roads in the picture of the map on screen (MapRoutes.kt) ----
     val planner = rememberSaveable(saver = RoutePlanner.saver) { RoutePlanner() }
     val roadColors = remember { RoadColors(context) }
-    val pictures: PictureSource? = remember(source, minZ, maxZ, activePdf?.id) {
+    val pictures: PictureSource? = remember(source, minZ, maxZ, activePdf?.id, activeHub?.isVector) {
         when {
             activePdf != null -> PdfSource("pdf${activePdf.id}", activePdf.georef!!) { onOpenPdfMap(activePdf).getOrThrow() }
             source.startsWith("pdf") -> null
+            activeHub?.isVector == true -> TileSource(source, minZ, maxZ, known = true) { z, x, y -> loadTile("roads:$source", z, x, y) }
             else -> TileSource(source, minZ, maxZ) { z, x, y -> loadTile(source, z, x, y) }
         }
     }
@@ -906,9 +937,10 @@ fun OfflineMapScreen(
                     if (routes.isEmpty()) startPlanning() else showRoutes = true
                 }, modifier = Modifier.testTag("map_routes_button")) { Icon(Icons.Filled.Route, "Routes") }
                 // Map files on the phone and PDFs are already offline: nothing to save.
-                if (!planner.open && !pdfMode && !source.startsWith("local")) SmallFloatingActionButton(onClick = {
+                if (!planner.open && !pdfMode && activeHub?.local != true) SmallFloatingActionButton(onClick = {
                     if (!isOnline) { onToast("Connect to the internet or your Hub to save map tiles"); return@SmallFloatingActionButton }
-                    saveArea = SaveArea(mx, my, zoom, size.width, size.height, tileZ, minZ, maxZ)
+                    val last = activeHub?.tileZoom ?: maxZ // past it, a vector map is drawn from the same tiles
+                    saveArea = SaveArea(mx, my, zoom, size.width, size.height, minOf(tileZ, last), minZ, last)
                 }) { Icon(Icons.Filled.Download, "Save this area offline") }
             }
 
@@ -990,10 +1022,10 @@ fun OfflineMapScreen(
                 add(MapChoice(m.key, m.name, "${m.by} · ${m.about}", onSelect = { source = m.key; sourcePicked = true; showMaps = false }))
             }
             tileMaps.forEach { m ->
-                val zooms = "zoom ${m.minZoom}–${m.maxZoom}"
+                val zooms = "zoom ${m.minZoom}–${m.tileZoom}"
                 add(MapChoice(
                     m.sourceKey, m.name,
-                    if (m.local) "On this phone · ${m.format.uppercase()} · $zooms · works offline" else "From the Hub · $zooms",
+                    if (m.library) "From the Library · on this phone · works offline" else if (m.local) "On this phone · ${if (m.isVector) "VECTOR" else m.format.uppercase()} · $zooms · works offline" else if (m.libraryId != null) "From the Hub's library · $zooms" else "From the Hub · $zooms",
                     onSelect = {
                         source = m.sourceKey
                         sourcePicked = true
@@ -1001,9 +1033,9 @@ fun OfflineMapScreen(
                         // Jump to the map's area unless the view is already on it.
                         val c = MapMath.mxToLon(mx) to MapMath.myToLat(my)
                         val onIt = m.bounds?.let { b -> c.first in b[0]..b[2] && c.second in b[1]..b[3] } ?: (home != null)
-                        if (m.centerLat != null && m.centerLon != null && !onIt) { mx = lonToMx(m.centerLon); my = latToMy(m.centerLat); zoom = (m.centerZoom ?: m.minZoom + 2).toFloat() }
+                        if (!onIt) fit(m)
                     },
-                    onRemove = if (m.local) ({ confirmRemove = m }) else null
+                    onRemove = if (m.local && !m.library) ({ confirmRemove = m }) else null
                 ))
             }
             pdfMaps.forEach { m ->
@@ -1031,7 +1063,6 @@ fun OfflineMapScreen(
             hasOwnDefault = defaultMapPref.isNotBlank(),
             savedSize = cacheBytes?.let { sizeLabel(it) },
             canClear = (cacheBytes ?: 0L) > 0L,
-            vectorMaps = vectorMaps.map { it.name },
             onSetDefault = { key ->
                 sourcePicked = true // the new default is for next time: keep showing the current map
                 onSetDefaultMap(key, sourceLabel(key))

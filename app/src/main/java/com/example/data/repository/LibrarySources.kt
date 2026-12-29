@@ -83,7 +83,7 @@ class ZimSource(private val library: PhoneLibrary, private val zim: ZimFile, ove
         if (zim.documents != null && e.index == zim.main?.index) return html(LibraryPages.list(zim, dark))
         if (e.mime.startsWith("text/html")) {
             val page = String(zim.content(e, 50_000_000), Charsets.UTF_8)
-            if (zim.documents == null && zim.front != null && (e.index == zim.main?.index || LibraryPages.needsScript(page))) return html(LibraryPages.scriptPage(zim, dark))
+            if (zim.documents == null && zim.front != null && (e.index == zim.main?.index || LibraryPages.needsScript(page))) return html(if (com.example.data.local.ZimMap.isMap(zim)) LibraryPages.mapPage(zim, dark) else LibraryPages.scriptPage(zim, dark))
             return html(LibraryPages.prepare(page, dark = dark))
         }
         val size = zim.blob(e).size

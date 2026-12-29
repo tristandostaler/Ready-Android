@@ -66,7 +66,7 @@ class OfflineMapPickerTest {
         compose.onNodeWithTag("map_choice_osm").assertIsSelected()
         compose.onNodeWithText("Trail guide").assertExists()
         compose.onNodeWithText("Add map file").assertExists()
-        compose.onNodeWithText("1 vector map on the Hub (Roads)", substring = true).assertExists()
+        compose.onNodeWithTag("map_choice_hub3").assertExists() // a vector map is drawn like the others
 
         compose.onNodeWithContentDescription("Open Topo by default").performClick()
         assertEquals("hub1", default)

@@ -1,5 +1,6 @@
 package com.example.data.model
 
+import com.example.data.local.LibraryMap
 import org.json.JSONObject
 
 /** Something on the Library shelf: on this phone, or on the Hub ([onHub]). Field names follow the Hub's `/api/library`. */
@@ -35,10 +36,19 @@ data class LibraryItem(
     val hubId: Long? = null,
     /** Where reading stopped: a page's path, or a page number. */
     val place: String = "",
-    val addedAt: Long = 0
+    val addedAt: Long = 0,
+    /** The tiles of a Kiwix map: it opens on the offline map, not in the reader. */
+    val map: LibraryMap? = null,
+    /** False for an archive added by a version that did not look for a map in it yet. */
+    val mapChecked: Boolean = true,
+    /** Its number among the Hub's maps, when the Hub shows it on its map. */
+    val hubMap: Long? = null
 ) {
     val key: String get() = (if (onHub) "hub:" else "phone:") + id
     val isReady: Boolean get() = status == READY || (onHub && status == "indexing")
+    val isMap: Boolean get() = map != null || hubMap != null
+    /** The map screen's name for it (see `HubMap.sourceKey`), when it is a map. */
+    val mapKey: String? get() = when { map != null -> "lib$id"; hubMap == null -> null; kind == "pdf" -> "pdf$hubMap"; else -> "hub$hubMap" }
     val downloading: Boolean get() = status == QUEUED || status == DOWNLOADING
 
     fun toJson(): JSONObject = JSONObject()
@@ -47,6 +57,7 @@ data class LibraryItem(
         .put("error", error).put("pages", pages ?: JSONObject.NULL).put("docs", docs ?: JSONObject.NULL).put("favorite", favorite)
         .put("source_url", sourceUrl).put("fulltext", fulltext).put("file", file).put("uri", uri).put("etag", etag)
         .put("hub_id", hubId ?: JSONObject.NULL).put("place", place).put("added_at", addedAt)
+        .put("hub_map", hubMap ?: JSONObject.NULL).apply { if (mapChecked) put("map", map?.toJson() ?: JSONObject.NULL) }
 
     companion object {
         const val READY = "ready"
@@ -63,7 +74,8 @@ data class LibraryItem(
                 description = s("description"), name = s("name"), size = l("size"), received = o.optLong("received"), status = s("status").ifEmpty { READY },
                 error = s("error"), pages = l("pages")?.toInt(), docs = l("docs")?.toInt(), favorite = o.optBoolean("favorite"), sourceUrl = s("source_url"),
                 fulltext = s("fulltext"), progress = if (o.isNull("progress")) null else o.optDouble("progress").toFloat().takeIf { !it.isNaN() }, onHub = onHub,
-                file = s("file"), uri = s("uri"), etag = s("etag"), hubId = l("hub_id"), place = s("place"), addedAt = o.optLong("added_at")
+                file = s("file"), uri = s("uri"), etag = s("etag"), hubId = l("hub_id"), place = s("place"), addedAt = o.optLong("added_at"),
+                map = if (onHub) null else LibraryMap.fromJson(o.optJSONObject("map")), mapChecked = onHub || o.has("map"), hubMap = l(if (onHub) "map" else "hub_map")
             )
         }
     }
@@ -82,7 +94,9 @@ data class LibraryHit(
     /** The item itself matches, not a page of it. */
     val whole: Boolean = false,
     /** Only some of the words are there. */
-    val loose: Boolean = false
+    val loose: Boolean = false,
+    /** Latitude and longitude, for a place in a map. */
+    val at: Pair<Double, Double>? = null
 )
 
 /** A file being copied into the library, or sent to the Hub. */

@@ -88,14 +88,15 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
-private val KIND_ICONS = mapOf("zim" to "🌐", "pdf" to "📄", "epub" to "📖", "text" to "📝", "html" to "📃", "image" to "🖼️", "media" to "🎬")
+private val KIND_ICONS = mapOf("zim" to "🌐", "pdf" to "📄", "epub" to "📖", "text" to "📝", "html" to "📃", "image" to "🖼️", "media" to "🎬", "map" to "🗺️")
 /** Why the pages of a PDF can't be searched. */
 internal val NOT_SEARCHABLE = mapOf(
     "scan" to "A scan: you can read it, but not search inside",
     "locked" to "Protected by a password: its text can't be searched",
     "failed" to "Its text could not be read, so it can't be searched"
 )
-private val KIND_NAMES = mapOf("zim" to "Kiwix archive", "pdf" to "PDF", "epub" to "Book", "text" to "Text", "html" to "Web page", "image" to "Picture", "media" to "Audio or video")
+private val KIND_NAMES = mapOf("zim" to "Kiwix archive", "pdf" to "PDF", "epub" to "Book", "text" to "Text", "html" to "Web page", "image" to "Picture", "media" to "Audio or video", "map" to "Map")
+private val LibraryItem.look: String get() = if (isMap) "map" else kind
 
 /** A download that waits for a yes, because it is large and the phone is on mobile data. */
 private class Asked(val title: String, val size: Long, val go: () -> Unit)
@@ -120,7 +121,9 @@ fun LibraryScreen(
     startTab: Int = 0,
     /** An item to open at once, chosen elsewhere in the app. */
     startKey: String? = null,
-    onStarted: () -> Unit = {}
+    onStarted: () -> Unit = {},
+    /** Shows a map of the library on the offline map, at a place found in it when there is one. False when it can't be shown there. */
+    onOpenMap: (LibraryItem, place: LibraryHit?) -> Boolean = { _, _ -> false }
 ) {
     val mine by library.items.collectAsState()
     val hubItems by library.hubItems.collectAsState()
@@ -135,7 +138,13 @@ fun LibraryScreen(
     var look by remember { mutableStateOf<Look?>(null) }
 
     LaunchedEffect(hubConnected, isOnline) { if (hubConnected && isOnline) runCatching { library.refreshHub() } }
-    LaunchedEffect(startKey) { if (startKey != null) { openPath = null; openPage = null; openKey = startKey; onStarted() } }
+    LaunchedEffect(startKey) {
+        if (startKey == null) return@LaunchedEffect
+        openPath = null; openPage = null
+        val i = library.byKey(startKey)
+        openKey = startKey.takeUnless { i != null && i.isMap && i.isReady && onOpenMap(i, null) }
+        onStarted()
+    }
     // A download on the Hub, or a new item being read there, changes without a word to the phone.
     val hubBusy = hubItems.any { it.downloading || it.status == "indexing" || it.fulltext == "queued" || it.fulltext == "indexing" }
     LaunchedEffect(hubBusy, isOnline) { while (hubBusy && isOnline) { delay(3000); runCatching { library.refreshHub() } } }
@@ -143,7 +152,7 @@ fun LibraryScreen(
     LaunchedEffect(mine, openWhenReady) {
         val i = openWhenReady?.let(library::item)
         if (openWhenReady != null && (i == null || i.status == LibraryItem.ERROR)) openWhenReady = null
-        else if (i != null && i.isReady) { openWhenReady = null; if (openKey == null) { openKey = i.key; openPath = null; openPage = null } }
+        else if (i != null && i.isReady) { openWhenReady = null; if (openKey == null && !(i.isMap && onOpenMap(i, null))) { openKey = i.key; openPath = null; openPage = null } }
     }
     KeepScreenOn(transfer != null || mine.any { it.downloading })
 
@@ -153,12 +162,15 @@ fun LibraryScreen(
     fun tryTo(action: () -> Unit) { try { action() } catch (e: Exception) { onToast(e.message ?: "That did not work") } }
     fun copyToPhone(i: LibraryItem, open: Boolean) = large(i.title, i.size) { tryTo { val c = library.saveFromHub(i); if (open) openWhenReady = c.id } }
 
-    fun open(i: LibraryItem, path: String? = null, page: Int? = null) {
+    fun open(i: LibraryItem, hit: LibraryHit? = null) {
+        val path = hit?.path; val page = hit?.page
         when {
             !i.isReady -> onToast(if (i.downloading) "Still downloading" else i.error.ifEmpty { "Not downloaded yet" })
+            // A page found in a PDF that is also a map is something to read.
+            i.isMap && page == null && onOpenMap(library.copyOf(i) ?: i, hit?.takeIf { it.at != null }) -> {}
             !i.onHub || i.kind in setOf("zim", "epub", "html") -> { openPath = path; openPage = page; openKey = i.key }
             // Files with their own viewer are read from the phone.
-            library.copyOf(i) != null -> open(library.copyOf(i)!!, path, page)
+            library.copyOf(i) != null -> open(library.copyOf(i)!!, hit)
             else -> { onToast("Copying it to this phone to open it"); copyToPhone(i, open = true) }
         }
     }
@@ -305,7 +317,7 @@ private fun PreviewItem(look: Look, onToast: (String) -> Unit, onClose: () -> Un
 }
 
 private fun LibraryItem.about(): String = listOfNotNull(
-    KIND_NAMES[kind], size?.takeIf { it > 0 }?.let(::fileSize), docs?.let { "$it documents" } ?: pages?.takeIf { kind == "zim" }?.let { "%,d pages".format(it) },
+    KIND_NAMES[look], size?.takeIf { it > 0 }?.let(::fileSize), docs?.let { "$it documents" } ?: pages?.takeIf { kind == "zim" && !isMap }?.let { "%,d pages".format(it) },
     author.takeIf { it.isNotBlank() && kind != "zim" }, category.takeIf { it.isNotBlank() }
 ).joinToString(" · ")
 
@@ -313,7 +325,7 @@ private fun LibraryItem.about(): String = listOfNotNull(
 @Composable
 private fun MyLibrary(
     library: PhoneLibrary, mine: List<LibraryItem>, onHub: List<LibraryItem>, hubReady: Boolean, act: (suspend () -> String?) -> Unit,
-    open: (LibraryItem, String?, Int?) -> Unit, onAdd: () -> Unit, onMore: () -> Unit, onCopy: (LibraryItem) -> Unit, onToast: (String) -> Unit
+    open: (LibraryItem, LibraryHit?) -> Unit, onAdd: () -> Unit, onMore: () -> Unit, onCopy: (LibraryItem) -> Unit, onToast: (String) -> Unit
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<LibraryHit>?>(null) }
@@ -340,11 +352,11 @@ private fun MyLibrary(
         val found = hits
         if (found != null) {
             if (found.isEmpty()) item { Text("Nothing found.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            if (mine.any { it.kind == "zim" && it.docs == null && it.fulltext != "ready" }) item(key = "titles_only") {
+            if (mine.any { it.kind == "zim" && it.docs == null && !it.isMap && it.fulltext != "ready" }) item(key = "titles_only") {
                 Text("Some archives are searched by title only. Open an archive's menu to make its text searchable.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(found) { h ->
-                ReadyCard(onClick = { library.byKey(h.key)?.let { open(it, h.path, h.page) } }, modifier = Modifier.fillMaxWidth()) {
+                ReadyCard(onClick = { library.byKey(h.key)?.let { open(it, h) } }, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
                         Text("${KIND_ICONS[h.kind].orEmpty()} ${h.title}", style = MaterialTheme.typography.titleSmall)
                         if (!h.whole && h.itemTitle != h.title) Text(h.itemTitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -370,7 +382,7 @@ private fun MyLibrary(
             }
         }
         items(shown, key = { it.key }) { i ->
-            ItemCard(library, i, hubReady, act, onOpen = { open(i, null, null) }, onCopy = { onCopy(i) }, onEdit = { editing = i }, onDelete = { deleting = i })
+            ItemCard(library, i, hubReady, act, onOpen = { open(i, null) }, onCopy = { onCopy(i) }, onEdit = { editing = i }, onDelete = { deleting = i })
         }
     }
 
@@ -420,7 +432,7 @@ private fun ItemCard(library: PhoneLibrary, i: LibraryItem, hubReady: Boolean, a
     ReadyCard(modifier = Modifier.fillMaxWidth().testTag("library_${i.key}")) {
         Column(Modifier.clickable(onClick = onOpen).padding(start = 12.dp, top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(KIND_ICONS[i.kind] ?: "⬇️", style = MaterialTheme.typography.headlineSmall)
+                Text(KIND_ICONS[i.look] ?: "⬇️", style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -433,11 +445,11 @@ private fun ItemCard(library: PhoneLibrary, i: LibraryItem, hubReady: Boolean, a
                     IconButton(onClick = { menu = true }, modifier = Modifier.testTag("library_menu_${i.key}")) { Icon(Icons.Filled.MoreVert, "More for ${i.title}") }
                     DropdownMenu(menu, { menu = false }) {
                         @Composable fun entry(text: String, action: () -> Unit) = DropdownMenuItem(text = { Text(text) }, onClick = { menu = false; action() })
-                        val archive = i.kind == "zim" && i.docs == null && i.isReady
+                        val archive = i.kind == "zim" && i.docs == null && !i.isMap && i.isReady
                         val searchable = i.fulltext == "ready"
                         if (i.onHub) {
                             if (hubReady) {
-                                if (i.isReady) entry("Copy to this phone", onCopy)
+                                if (i.isReady && i.kind !in setOf("mbtiles", "pmtiles")) entry("Copy to this phone", onCopy)
                                 entry(if (i.favorite) "Remove from favourites" else "Add to favourites") { act { library.hubUpdate(i.id, JSONObject().put("favorite", !i.favorite)); null } }
                                 entry("Edit", onEdit)
                                 entry("Delete from the Hub", onDelete)
