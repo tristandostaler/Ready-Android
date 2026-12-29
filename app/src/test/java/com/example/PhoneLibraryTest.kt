@@ -213,6 +213,28 @@ class PhoneLibraryTest {
         assertTrue(page(app, "C/about.html").contains("About these simulations"))
     }
 
+    @Test
+    fun readsTextbooks() = runBlocking {
+        val lib = library()
+        val i = lib.import(uri(file("script-textbook.zim")), false)
+        until("indexed") { lib.item(i.id)?.fulltext == "ready" }
+        val s = lib.source(lib.item(i.id)!!)
+        fun page(path: String) = libraryResponse(s, Uri.parse(LIBRARY_ORIGIN + path), null, false).data.readBytes().decodeToString()
+        assertTrue(page(s.home()).contains("<p>Welcome</p><a href=\"index/page_2\""))
+        assertTrue(page("C/index/page_2").contains("<ul><li><a href=\"../index/page_3\">First Aid &#38; Care</a></li></ul>"))
+        val burns = page("C/index/page_4")
+        for (part in listOf("src=\"../content/pics/a%2520b.png\"", "src=\"data:image", "<a href=\"../index/page_5#skin\">Area", "href=\"https://med.example.org/Bookshelves/Gone\"", "href=\"#note\"")) assertTrue(part, burns.contains(part))
+        assertTrue(!burns.contains("<script"))
+        assertTrue(page("C/index/page_5").contains("<span class=\"tex\">9/100</span> of the skin"))
+        assertEquals("C/index/page_4", lib.search("cool burn").first().path)
+    }
+
+    @Test
+    fun showsFormulasAsText() {
+        val cases = org.json.JSONArray(file("formulas.json").readText())
+        for (n in 0 until cases.length()) cases.getJSONArray(n).let { assertEquals(it.getString(0), it.getString(1), com.example.data.local.Textbook.tex(it.getString(0))) }
+    }
+
     private fun pdf(name: String) = File(javaClass.getResource("/pdf/$name")!!.toURI())
     private fun PhoneLibrary.read(id: Long) = item(id)!!.fulltext !in PhoneLibrary.UNREAD
 

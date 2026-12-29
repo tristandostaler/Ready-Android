@@ -95,7 +95,7 @@ class LibraryIndex(private val dir: File) {
             if (i % 1000 == 0) alive()
             val e = zim.entry(i)
             if (e.ns != zim.ns) break
-            if (e.redirect == null && e.mime.startsWith("text/html")) order.add((e.cluster.toLong() shl 32) or i.toLong())
+            if (e.redirect == null && e.mime.startsWith("text/html")) order.add((zim.textEntry(e).cluster.toLong() shl 32) or i.toLong())
         }
         order.sort()
         val db = SQLiteDatabase.openOrCreateDatabase(indexFile(item).apply { parentFile?.mkdirs() }, null)
@@ -113,7 +113,7 @@ class LibraryIndex(private val dir: File) {
                         val i = (order[at++] and 0xffffffffL).toInt()
                         val e = zim.entry(i)
                         // One damaged page does not stop the others from being found.
-                        val body = try { LibraryPages.text(String(zim.content(e, 20 * 1024 * 1024), Charsets.UTF_8)) } catch (x: LibraryException) { "" }
+                        val body = try { LibraryPages.text(zim.html(e, 20 * 1024 * 1024)) } catch (x: LibraryException) { "" }
                         insert.bindLong(1, i + 1L); insert.bindString(2, e.title); insert.bindString(3, body)
                         insert.executeInsert()
                     }

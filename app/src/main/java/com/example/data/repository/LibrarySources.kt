@@ -81,6 +81,7 @@ class ZimSource(private val library: PhoneLibrary, private val zim: ZimFile, ove
         val e = instead(asked)?.let(zim::lookup) ?: asked
         // The front page of a collection is made by a script that is not run here: show the same list without it.
         if (zim.documents != null && e.index == zim.main?.index) return html(LibraryPages.list(zim, dark))
+        if (zim.bookPageOf(e) != null) return html(LibraryPages.prepare(zim.html(e, 50_000_000, whole = true), book = true, dark = dark))
         if (e.mime.startsWith("text/html")) {
             val page = String(zim.content(e, 50_000_000), Charsets.UTF_8)
             if (zim.documents == null && zim.front != null && (e.index == zim.main?.index || LibraryPages.needsScript(page))) return html(LibraryPages.scriptPage(zim, dark))

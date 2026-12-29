@@ -450,6 +450,32 @@ class ZimFile(private val bytes: FileBytes) : Closeable {
         Front(null)
     }
 
+    /** The page list of a LibreTexts archive, whose pages a script would draw. Null for other archives. */
+    private val book: Textbook? by lazy {
+        val e = find('C', "content/shared.json") ?: return@lazy null
+        val json = String(content(resolve(e), 64 * 1024 * 1024), Charsets.UTF_8)
+        try { Textbook(json) } catch (x: org.json.JSONException) { null } catch (x: NoSuchElementException) { null }
+    }
+
+    /** The page of a LibreTexts archive an entry stands for. */
+    fun bookPageOf(e: Entry): Textbook.Page? {
+        if (e.ns != 'C') return null
+        if (e.index == main?.index) return book?.root
+        val id = e.path.removePrefix("index/page_")
+        return if (id == e.path || id.isEmpty() || !id.all(Char::isDigit)) null else book?.page(id)
+    }
+
+    /** The entry that holds the text of a page: itself, or the data of a LibreTexts page. */
+    fun textEntry(e: Entry): Entry = bookPageOf(e)?.let { find('C', "content/page_content_${it.id}.json") }?.let(::resolve) ?: e
+
+    /** HTML of a page with its text, for reading, indexing and searching. [whole]: with the title and links to other pages. */
+    fun html(e: Entry, max: Int, whole: Boolean = false): String {
+        val p = bookPageOf(e) ?: return String(content(e, max), Charsets.UTF_8)
+        val data = textEntry(e)
+        val body = if (data.index == e.index) null else String(content(data, max), Charsets.UTF_8).let { try { org.json.JSONObject(it).optString("htmlBody") } catch (x: org.json.JSONException) { null } }
+        return if (whole) book!!.html(p, body, "../".repeat(e.path.count { it == '/' })) { find('C', "index/page_$it") != null } else Textbook.formulas(body.orEmpty())
+    }
+
     /** The page to show for one that only sends the reader to the script: its plain copy where there is one. */
     fun plain(e: Entry): String? {
         val to = front?.path ?: return null
