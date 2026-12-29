@@ -15,7 +15,7 @@ planner (called the **Hub** in the app), to share one plan between devices.
 | **Plan** | Scenarios, a stay-or-go plan, recovery and claims after an emergency, household members and medications, contacts and radio channels, vehicles and routes |
 | **Stock** | Supplies with photos and expiry dates, go-bags and checklists, documents and cash, manuals and warranties (searched inside with no internet once saved on the phone), power and batteries (how long stored power, solar and generator fuel last), shopping list with everything missing for your goal |
 | **Library** | Books, guides and offline sites to read without internet: PDF, EPUB, web pages and Kiwix archives (`.zim`: Wikipedia, medical and repair sites), opened by Ready itself. Download suggestions, search the Kiwix catalogue, look inside an item before you download it, add your own files, search inside them (PDFs too, with no Hub). With a Hub: read what it has, copy it to the phone, or send it yours |
-| **Offline maps** | Choose between street (OpenStreetMap), topographic (OpenTopoMap), dark and satellite (Esri) maps, from the map's name at the top. Every tile you view is saved. Also opens MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline. The magnifier goes to typed coordinates, offline too (`45.5017, -73.5673`, `42.36N 71.06W`, `45°30'06"N 73°34'02"W`, MGRS or UTM), or to an address. Long-press the coordinates of a place to copy them; its text can be selected too, to share all of it |
+| **Offline maps** | Choose between street (OpenStreetMap), topographic (OpenTopoMap), dark and satellite (Esri) maps, from the map's name at the top. Every tile you view is saved. Also opens MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline. **People** (needs a Hub, version 1.62 or later) shows where everyone who shares their position is, and shares yours if you turn it on, also while the app is closed. The magnifier goes to typed coordinates, offline too (`45.5017, -73.5673`, `42.36N 71.06W`, `45°30'06"N 73°34'02"W`, MGRS or UTM), or to an address. Long-press the coordinates of a place to copy them; its text can be selected too, to share all of it |
 | **Field tools** | Calculators, reference cards and guides that work offline |
 | **Tasks & skills** | Recurring maintenance, drills and skills, with reminders on the phone. Choose what notifies in Settings → Reminders & notifications; **Instant alerts** passes on your Hub's weather and home sensor alerts (a water leak, smoke) within seconds |
 | **Assistant** | Optional AI chat, through your Hub or directly with Ollama, LM Studio, DeepSeek or another OpenAI-compatible server |
@@ -50,7 +50,7 @@ Plain HTTP is allowed so that you can reach a Hub on your home network. Use HTTP
 
 Your plan is stored on the phone. The app contacts:
 
-- **your Hub**, if you connect one;
+- **your Hub**, if you connect one. It receives your exact position only while **Share my position** is on (off by default);
 - **OpenStreetMap**, for map tiles and address searches;
 - **OpenTopoMap** and **Esri**, for map tiles, only while you view their maps;
 - **the Kiwix catalogue**, and the site of each file you choose to preview or download, if you use the library;

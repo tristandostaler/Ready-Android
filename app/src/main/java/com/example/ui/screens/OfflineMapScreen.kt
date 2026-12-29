@@ -46,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Route
@@ -101,6 +102,7 @@ import com.example.data.model.ReadyPlanSettings
 import com.example.data.model.ReadyRoute
 import com.example.data.model.ReadyWaypoint
 import com.example.data.repository.FieldsteadRepository
+import com.example.data.repository.PersonPosition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -214,7 +216,9 @@ private data class MapMarker(
     val label: String,
     val sub: String,
     val color: Color,
-    val glyph: String
+    val glyph: String,
+    /** Somebody who shares their position, and how sure their device is of it. */
+    val person: PersonPosition? = null
 )
 
 internal val MAP_WAYPOINT_KINDS = listOf(
@@ -277,7 +281,10 @@ fun OfflineMapScreen(
     /** Saves a route (a new one when the id is null) and returns its id. */
     onSaveRoute: suspend (id: Long?, name: String, walk: Boolean, route: MapRoute) -> Long = { id, _, _, _ -> id ?: 0L },
     onEditRoute: (id: Long, name: String, notes: String) -> Unit = { _, _, _ -> },
-    onDeleteRoute: (id: Long) -> Unit = {}
+    onDeleteRoute: (id: Long) -> Unit = {},
+    /** Everyone who shares their position, this phone included. */
+    people: List<PersonPosition> = emptyList(),
+    sharing: SharingState = SharingState()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -382,7 +389,7 @@ fun OfflineMapScreen(
         onDispose { runCatching { lm?.removeUpdates(listener) } }
     }
 
-    val markers = remember(meetingPoints, waypoints, home) {
+    val placeMarkers = remember(meetingPoints, waypoints, home) {
         buildList {
             home?.let { add(MapMarker("home", it.first, it.second, "Home", "Home location", Color(0xFF2563EB), "🏠")) }
             meetingPoints.forEach { mp ->
@@ -393,6 +400,18 @@ fun OfflineMapScreen(
             }
         }
     }
+    // People move and their positions age.
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(people) { while (true) { now = System.currentTimeMillis(); delay(10_000) } }
+    val others = remember(people, sharing.saved.deviceId) { people.filter { it.id != sharing.saved.deviceId } }
+    val markers = remember(placeMarkers, others, now, imperial) {
+        placeMarkers + others.map { p ->
+            val old = p.isStale(now)
+            MapMarker("who${p.id}", p.lat, p.lon, if (old) "${p.name} · ${personAge(p, now)}" else p.name, personDetail(p, now, imperial), personColor(p, now), p.initials, p)
+        }
+    }
+    val tapMarkers by androidx.compose.runtime.rememberUpdatedState(markers)
+    var showPeople by remember { mutableStateOf(false) }
     // Every place, with or without a position, for the places list and editing.
     val places = remember(meetingPoints, waypoints, home) {
         buildList {
@@ -721,11 +740,11 @@ fun OfflineMapScreen(
                             pdfOffset += pan
                         }
                     }
-                    .pointerInput(markers, activePdf?.id, pdfBitmap, pictures, taught) {
+                    .pointerInput(activePdf?.id, pdfBitmap, pictures, taught) {
                         detectTapGestures(
                             onTap = { p ->
                                 val g = activePdf?.georef
-                                val hit = markers.filter { g?.inside(it.lat, it.lon) == true }
+                                val hit = tapMarkers.filter { g?.inside(it.lat, it.lon) == true }
                                     .mapNotNull { m -> pdfToScreen(m.lat, m.lon)?.let { m to (it - p).getDistance() } }
                                     .minByOrNull { it.second }?.takeIf { it.second < 48f }?.first
                                 if (planner.open) { pdfScreenToLatLon(p)?.let { planTap(GeoPos(it.first, it.second), hit) }; return@detectTapGestures }
@@ -765,10 +784,10 @@ fun OfflineMapScreen(
                             zoom = newZoom
                         }
                     }
-                    .pointerInput(markers, pictures, taught) {
+                    .pointerInput(pictures, taught) {
                         detectTapGestures(
                             onTap = { p ->
-                                val hit = markers.minByOrNull { (latLonToScreen(it.lat, it.lon) - p).getDistance() }
+                                val hit = tapMarkers.minByOrNull { (latLonToScreen(it.lat, it.lon) - p).getDistance() }
                                     ?.takeIf { (latLonToScreen(it.lat, it.lon) - p).getDistance() < 48f }
                                 if (planner.open) { planTap(screenToLatLon(p).let { GeoPos(it.first, it.second) }, hit); return@detectTapGestures }
                                 selected = hit
@@ -807,6 +826,14 @@ fun OfflineMapScreen(
                             drawEnlarged(parent, sx, sy, sw, sh, left, top, ts, ts)
                             break
                         }
+                    }
+                }
+                val metre = (256.0 * 2.0.pow(zoom.toDouble()) / 40075016.686)
+                others.forEach { p ->
+                    val r = ((p.acc ?: 0.0) * metre / kotlin.math.cos(p.lat * PI / 180)).toFloat()
+                    if (r > 20f) latLonToScreen(p.lat, p.lon).let { c ->
+                        drawCircle(personColor(p, now).copy(alpha = 0.15f), r, c)
+                        drawCircle(personColor(p, now), r, c, style = Stroke(width = 2f))
                     }
                 }
                 drawPlaces(markers, selected, zoom >= 11f) { lat, lon -> latLonToScreen(lat, lon) }
@@ -866,6 +893,7 @@ fun OfflineMapScreen(
                         mx = lonToMx(g.longitude); my = latToMy(g.latitude); if (zoom < 14f) zoom = 15f
                     } else { centerOnFix = true; onToast("Waiting for a GPS fix…") }
                 }) { Icon(Icons.Filled.MyLocation, "My location") }
+                if (sharing.hub) SmallFloatingActionButton(onClick = { showPeople = true }, modifier = Modifier.testTag("map_people_button")) { Icon(Icons.Filled.People, "People") }
                 if (home != null) SmallFloatingActionButton(onClick = {
                     if (pdfMode) {
                         if (activePdf?.georef?.inside(home.first, home.second) == true) pdfCenterOn(home.first, home.second)
@@ -900,12 +928,16 @@ fun OfflineMapScreen(
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         // Another place starts without the selection made on the last one.
-                        key(ll) {
+                        key(selected?.person?.id ?: ll) {
                             SelectableColumn(Modifier.fillMaxWidth(), spacing = 4.dp) {
                                 // Full-width lines: a long press beside the text selects it too, not only one on its letters.
                                 val line = Modifier.fillMaxWidth()
                                 Text(title, style = MaterialTheme.typography.titleMedium, modifier = line)
                                 Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = line)
+                                gps?.takeIf { selected?.person != null }?.let { g ->
+                                    val (km, brg) = ReadyCalc.distanceBearing(g.latitude, g.longitude, ll.first, ll.second)
+                                    Text("${distance(km * 1000, imperial)} from you · bearing ${brg.roundToInt()}° true", style = MaterialTheme.typography.bodyMedium, modifier = line)
+                                }
                                 val position = formatLatLon(ll.first, ll.second)
                                 Text(position, style = MaterialTheme.typography.bodyMedium, modifier = line.copyOnLongPress(position))
                                 runCatching { ReadyCalc.toMgrs(ll.first, ll.second) }.getOrNull()?.let { Text("MGRS $it", style = MaterialTheme.typography.bodyMedium, modifier = line.copyOnLongPress(it)) }
@@ -937,6 +969,14 @@ fun OfflineMapScreen(
             }
         }
     }
+
+    if (showPeople) PeopleSheet(
+        others = others, mine = people.firstOrNull { it.id == sharing.saved.deviceId }, sharing = sharing, now = now, imperial = imperial,
+        from = gps?.let { it.latitude to it.longitude },
+        onAllowed = { hasLocationPermission = true },
+        onShow = { p -> showPeople = false; if (goTo(p.lat, p.lon)) { selected = markers.firstOrNull { it.key == "who${p.id}" }; pressed = null; pressedLabel = null } },
+        onDismiss = { showPeople = false }
+    )
 
     if (showRoutes) RoutesSheet(
         routes = routes, imperial = imperial, onPlan = { startPlanning() },
@@ -1243,9 +1283,17 @@ private fun DrawScope.drawPlaces(markers: List<MapMarker>, selected: MapMarker?,
         textSize = 34f
         textAlign = android.graphics.Paint.Align.CENTER
     }
+    val initialsPaint = android.graphics.Paint(glyphPaint).apply { textSize = 24f; color = android.graphics.Color.WHITE; isFakeBoldText = true }
     markers.forEach { m ->
         val p = toScreen(m.lat, m.lon) ?: return@forEach
         if (p.x < -50 || p.y < -50 || p.x > size.width + 50 || p.y > size.height + 50) return@forEach
+        if (m.person != null) {
+            drawCircle(Color.White, radius = 27f, center = p)
+            drawCircle(m.color, radius = 23f, center = p)
+            drawContext.canvas.nativeCanvas.drawText(m.glyph, p.x, p.y + 9f, initialsPaint)
+            drawContext.canvas.nativeCanvas.drawText(m.label, p.x + 34f, p.y + 10f, labelPaint)
+            return@forEach
+        }
         drawCircle(Color.White, radius = 24f, center = p)
         drawCircle(m.color, radius = 24f, center = p, style = Stroke(width = 5f))
         drawContext.canvas.nativeCanvas.drawText(m.glyph, p.x, p.y + 12f, glyphPaint)

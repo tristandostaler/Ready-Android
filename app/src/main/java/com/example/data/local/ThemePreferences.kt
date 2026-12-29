@@ -164,6 +164,9 @@ data class ReminderSettings(
     val intervalHours: Int = 24
 )
 
+/** "Share my position". [deviceId]: how the Hub tells this phone from the others. [forget]: turned off, but the Hub was not told yet. */
+data class PositionSharing(val on: Boolean = false, val name: String = "", val deviceId: String = "", val forget: Boolean = false)
+
 data class VaultLockSettings(
     val enabled: Boolean = false,
     val lockEntireApp: Boolean = false // false = protects Documents/Cash & Household/Medical; true = protects entire app
@@ -353,6 +356,10 @@ class ThemePreferences(private val context: Context) {
     private val keyRemindLowStock = booleanPreferencesKey("ready_remind_low_stock")
     private val keyInstantAlerts = booleanPreferencesKey("ready_instant_alerts")
     private val keyPositionAlerts = booleanPreferencesKey("ready_position_alerts")
+    private val keySharePosition = booleanPreferencesKey("ready_share_position")
+    private val keyShareName = stringPreferencesKey("ready_share_name")
+    private val keyShareDevice = stringPreferencesKey("ready_share_device")
+    private val keyShareForget = booleanPreferencesKey("ready_share_forget")
     private val keyReadAlerts = stringSetPreferencesKey("ready_read_alerts")
     private val keyUnsentReads = stringSetPreferencesKey("ready_unsent_read_alerts")
     private val keyRemindIntervalHours = intPreferencesKey("ready_remind_interval_hours")
@@ -360,7 +367,8 @@ class ThemePreferences(private val context: Context) {
     private val keyVaultLockFullApp = booleanPreferencesKey("ready_vault_lock_full_app")
 
     // What "Export phone data" carries over: settings the Hub does not have. Logins, passcodes and API keys stay out.
-    private val phoneStrings = listOf(keyThemeMode, keyAccent, keyDefaultMap, keyAiMode, keyAiLocalPreset, keyAiLocalUrl, keyAiLocalModel, keyAiHubModel)
+    // Whether the position is shared stays out too: a new phone asks again, and is another device.
+    private val phoneStrings = listOf(keyThemeMode, keyAccent, keyDefaultMap, keyAiMode, keyAiLocalPreset, keyAiLocalUrl, keyAiLocalModel, keyAiHubModel, keyShareName)
     private val phoneFlags = listOf(
         keyDarkMode, keyCompactMode, keyShowAssistant, keyShowDashKpis, keyShowDashAreas, keyShowDashScenarios, keyShowDashAlerts,
         keyLargeReaderText, keyRemindersEnabled, keyRemindExpiring, keyRemindTasks, keyRemindGenerators, keyRemindHubAlerts,
@@ -568,6 +576,32 @@ class ThemePreferences(private val context: Context) {
             it[keyReadAlerts] = it[keyReadAlerts].orEmpty() - ended
             it[keyUnsentReads] = it[keyUnsentReads].orEmpty().filter { u -> u.drop(1) !in ended }.toSet()
         }
+    }
+
+    val positionSharing: Flow<PositionSharing> = context.dataStore.data.map {
+        PositionSharing(it[keySharePosition] ?: false, it[keyShareName].orEmpty(), it[keyShareDevice].orEmpty(), it[keyShareForget] ?: false)
+    }
+
+    suspend fun getPositionSharing(): PositionSharing = positionSharing.first()
+
+    suspend fun startPositionSharing(name: String) {
+        context.dataStore.edit {
+            it[keySharePosition] = true
+            it[keyShareName] = name.trim().take(60)
+            if (it[keyShareDevice].isNullOrEmpty()) it[keyShareDevice] = java.util.UUID.randomUUID().toString()
+            it[keyShareForget] = false
+        }
+    }
+
+    suspend fun stopPositionSharing() {
+        context.dataStore.edit {
+            if (it[keySharePosition] == true) it[keyShareForget] = true
+            it[keySharePosition] = false
+        }
+    }
+
+    suspend fun positionForgotten() {
+        context.dataStore.edit { it[keyShareForget] = false }
     }
 
     suspend fun setPositionAlerts(on: Boolean) {

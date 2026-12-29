@@ -118,7 +118,7 @@ class HubAlertService : Service() {
     }
 }
 
-/** Picks instant alerts up again after a restart of the phone or an update of the app. */
+/** Picks instant alerts and position sharing up again after a restart of the phone or an update of the app. */
 class HubAlertRestartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
@@ -126,6 +126,7 @@ class HubAlertRestartReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.Default).launch {
             try {
                 HubAlertService.sync(context, ThemePreferences(context.applicationContext).getReminderSettingsSnapshot())
+                PositionShareService.sync(context, onScreen = false)
             } finally {
                 pending.finish()
             }

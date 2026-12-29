@@ -100,6 +100,7 @@ Everything is under `app/src/main/java/com/example/`.
 | `ui/screens/MapRoutes.kt` | The planner on the map: draws the part of the map around a leg into a picture (tiles or GeoPDF), works out legs one by one, touch editing, the panel and the list of saved routes |
 | `data/local/ReadyCalc.kt` | Field calculators, and `parsePosition`: reads a typed position (lat/lon in any common form, MGRS, UTM). Ported from the Hub's `shared/calculators.mjs`: change both, and keep `PositionParsingTest.kt` and the Hub's `test/positions.test.mjs` the same |
 | `data/local/` | Room database and DAOs, DataStore preferences (`ThemePreferences.kt`: Hub connection, AI, household and look), built-in templates and guides, calculators, map files, exports |
+| `data/repository/PeoplePositions.kt`, `notifications/PositionShareService.kt`, `ui/screens/MapPeople.kt` | People on the map: when to send a position and which one is better (ported from the Hub's `shared/peoplepositions.mjs`: change both, and keep both test files the same), the foreground service that shares it, and the People sheet |
 | `data/repository/GeneratorRuns.kt` | When a generator is due for a test run: its own `run_every_days`, else the household's recurring task, else 30 days. Ported from the Hub's `shared/generatorruns.mjs`: change both, and keep both test files the same |
 | `notifications/`, `widget/`, `security/` | Reminders (WorkManager; they notify from the dashboard's list, `ReadyReadinessCalculator.planAlerts`), instant alerts (`HubAlertService`: a foreground service on the Hub's `/api/alerts/stream`), home-screen readiness widget, app lock and backup encryption |
 
@@ -124,7 +125,9 @@ Everything is under `app/src/main/java/com/example/`.
   They are a cached snapshot, never records. `hubAlerts` in the repository adds what the phone asked itself (`place_alerts`). Do not store Home Assistant addresses or entity ids.
   "Mark as read" (`readAlerts` in the preferences) is shared through the Hub (`/api/alerts/read`) and forgotten once a check no longer finds the alert.
   Never send the Hub the mark of an alert of only where the phone is, and never send a sensor's late.
-- **The phone's position** goes only to the weather services, rounded to 2 decimals (about 1 km), and is stored rounded. Never send it to the Hub, log it or export it.
+- **The phone's position** for alerts goes only to the weather services, rounded to 2 decimals (about 1 km), and is stored rounded. Never log or export it.
+  The one thing that sends it to the Hub, exact, is "Share my position" (`PositionShareService`), off until the user turns it on. Turning it off deletes it
+  from the Hub, retried until the Hub answers. The choice and the device id are not in `PhoneTransfer`, so a new phone never starts sharing by itself.
 - **Photos:** `photo_id` is negative until a sync has uploaded the picture; `HubPhotos` then rewrites it everywhere. Never send a
   negative one to the Hub. A photo in the vault (`photo_vault_id`) is not shown outside the vault page.
 - **Linked places:** a waypoint and the meeting points linked to it (`waypoint_id`) share coordinates.

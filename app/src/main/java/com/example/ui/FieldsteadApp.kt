@@ -1132,7 +1132,19 @@ fun FieldsteadApp(
                             val online by viewModel.isOnline.collectAsStateWithLifecycle()
                             val defaultMap by viewModel.defaultMap.collectAsStateWithLifecycle()
                             val routes by viewModel.routes.collectAsStateWithLifecycle()
+                            val people by viewModel.people.collectAsStateWithLifecycle()
+                            val sharing by viewModel.positionSharing.collectAsStateWithLifecycle()
+                            val peopleError by viewModel.peopleError.collectAsStateWithLifecycle()
+                            val memberNames by viewModel.members.collectAsStateWithLifecycle()
+                            val mapLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                            LaunchedEffect(mapLifecycle) { mapLifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.followPeople() } }
                             com.example.ui.screens.OfflineMapScreen(
+                                people = people,
+                                sharing = com.example.ui.screens.SharingState(
+                                    hub = serverConfig.isConfigured, saved = sharing, error = peopleError,
+                                    names = memberNames.filter { it.kind !in listOf("dog", "cat", "other_pet") }.map { it.name },
+                                    onStart = viewModel::startPositionSharing, onStop = viewModel::stopPositionSharing
+                                ),
                                 defaultMapPref = defaultMap,
                                 onSetDefaultMap = { key, label ->
                                     viewModel.setDefaultMap(key)

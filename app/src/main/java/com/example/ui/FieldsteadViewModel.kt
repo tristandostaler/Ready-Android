@@ -2325,6 +2325,28 @@ class FieldsteadViewModel(
 
     // ---------------- offline map ----------------
 
+    val people: StateFlow<List<com.example.data.repository.PersonPosition>> = repository.people
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val peopleError: StateFlow<String> = repository.peopleError
+    val positionSharing: StateFlow<com.example.data.local.PositionSharing> = themePreferences.positionSharing
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.data.local.PositionSharing())
+
+    /** While the map is on screen: keeps everyone's position up to date. Runs until cancelled. */
+    suspend fun followPeople() {
+        while (true) {
+            if (serverConfig.value.isConfigured) repository.refreshPeople()
+            kotlinx.coroutines.delay(4000)
+        }
+    }
+
+    fun startPositionSharing(name: String) {
+        viewModelScope.launch { repository.startPositionSharing(name) }
+    }
+
+    fun stopPositionSharing() {
+        viewModelScope.launch { repository.stopPositionSharing() }
+    }
+
     val hubMaps: StateFlow<List<FieldsteadRepository.HubMap>> = repository.hubMaps
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

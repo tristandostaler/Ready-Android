@@ -101,6 +101,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -174,6 +176,7 @@ class FieldsteadRepository(
 ) {
     companion object {
         private const val HUB_ALERTS = "hub_alerts"
+        private const val PEOPLE = "people_positions"
 
         /** What the phone asked the weather services itself: {"home": …, "here": …}, see HubAlerts.parsePlace. */
         private const val PLACE_ALERTS = "place_alerts"
@@ -1182,6 +1185,7 @@ class FieldsteadRepository(
                 }
                 if (rev != null) first = false
                 // The plan revision does not change with alerts and sensors, so they need a look of their own.
+                if (rev != null) forgetPosition()
                 if (rev != null && System.currentTimeMillis() - hubAlertsAskedAt >= 60_000L) refreshHubAlerts()
             }
             if (_isNetworkOnline.value && System.currentTimeMillis() - placesAskedAt >= PLACE_CHECK_MS) {
@@ -1457,6 +1461,10 @@ class FieldsteadRepository(
 
     suspend fun disconnectServer() {
         withContext(Dispatchers.IO) {
+            // Last chance to ask this Hub to forget where the phone is; it does by itself after a day.
+            kotlinx.coroutines.withTimeoutOrNull(5000L) { stopPositionSharing() }
+            themePreferences.stopPositionSharing()
+            themePreferences.positionForgotten()
             themePreferences.disconnectServer()
             mutationDao.clearAll()
             conflictDao.clearAll()
@@ -2786,6 +2794,69 @@ class FieldsteadRepository(
                 runCatching { withHubSession(cfg) { pushPendingPlanSettings(it, saveCookie) } }
             }
         }
+    }
+
+    // ---------------- Where people are ----------------
+
+    /** Everyone who shares their position on the Hub, as last heard. */
+    val people: Flow<List<PersonPosition>> = snapshotDao.observeSnapshot(PEOPLE).map { PeoplePositions.parse(it?.payloadJson, it?.updatedAtMillis ?: 0L) }
+
+    private val _peopleError = MutableStateFlow("")
+    /** Why the positions could not be sent or read; empty when all is well. */
+    val peopleError: StateFlow<String> = _peopleError.asStateFlow()
+
+    /** One at a time: a position on its way must not reach the Hub after the request to forget it. */
+    private val positionLock = Mutex()
+
+    private suspend fun askPeople(path: String = "", method: String = "GET", body: JSONObject? = null): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val cfg = themePreferences.getServerConfigSnapshot()
+            if (!cfg.isConfigured || !_isNetworkOnline.value) throw ReadyApiException("Offline", isNetworkError = true)
+            val answer = withHubSession(cfg) { c ->
+                apiClient.request(c, saveCookie, "/api/people$path", method, body = body?.toString()?.toRequestBody("application/json".toMediaType())) { it.body?.string().orEmpty() }
+            }
+            snapshotDao.upsert(CachedSnapshotEntity(PEOPLE, answer, System.currentTimeMillis()))
+            _peopleError.value = ""
+            Result.success(Unit)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val api = e as? ReadyApiException
+            _peopleError.value = when {
+                api?.isNetworkError == true -> "Your Hub is out of reach. Positions are updated when it can be reached again."
+                api?.statusCode == 404 -> "Update your Hub to version 1.62 or later to share positions."
+                else -> e.message ?: "The Hub did not answer"
+            }
+            Result.failure(e)
+        }
+    }
+
+    suspend fun refreshPeople(): Result<Unit> {
+        forgetPosition()
+        return askPeople()
+    }
+
+    /** Sends where this phone is, exactly as measured. Only while sharing is on. */
+    suspend fun sendPosition(fix: PositionFix): Result<Unit> = positionLock.withLock {
+        val s = themePreferences.getPositionSharing()
+        if (!s.on) return@withLock Result.failure(IllegalStateException("Sharing is off"))
+        fun JSONObject.opt(key: String, v: Double?) = apply { if (v != null && v.isFinite()) put(key, v) }
+        askPeople("/${s.deviceId}", "PUT", JSONObject().put("name", s.name).put("lat", fix.lat).put("lon", fix.lon)
+            .put("age", (System.currentTimeMillis() - fix.at).coerceAtLeast(0) / 1000.0)
+            .opt("acc", fix.acc).opt("alt", fix.alt).opt("speed", fix.speed).opt("heading", fix.heading))
+    }
+
+    suspend fun startPositionSharing(name: String) = themePreferences.startPositionSharing(name)
+
+    suspend fun stopPositionSharing() {
+        themePreferences.stopPositionSharing()
+        forgetPosition()
+    }
+
+    /** Has the Hub forget this phone's position once sharing is off. Asked again by [followHub] until it is done. */
+    private suspend fun forgetPosition() = positionLock.withLock {
+        val s = themePreferences.getPositionSharing()
+        if (!s.on && s.forget && askPeople("/${s.deviceId}", "DELETE").isSuccess) themePreferences.positionForgotten()
     }
 
     @Volatile private var hubAlertsAskedAt = 0L

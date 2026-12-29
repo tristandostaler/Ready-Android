@@ -443,7 +443,7 @@ internal fun DrawScope.drawRoute(planner: RoutePlanner, toScreen: (GeoPos) -> Of
     if (planner.pen.size > 1) drawPath(path(planner.pen), ROUTE_HAND, style = stroke(5.dp.toPx()))
 }
 
-private fun distance(m: Double, imperial: Boolean) = when {
+internal fun distance(m: Double, imperial: Boolean) = when {
     imperial && m < 160 -> "${(m * 3.28084).roundToInt()} ft"
     imperial -> (m / 1609.344).let { if (m < 16_000) String.format(Locale.US, "%.1f mi", it) else "${it.roundToInt()} mi" }
     m < 1000 -> "${m.roundToInt()} m"

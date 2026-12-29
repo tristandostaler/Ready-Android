@@ -16,7 +16,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.ThemePreferences
 import com.example.data.repository.FieldsteadRepository
 import com.example.notifications.HubAlertService
+import com.example.notifications.PositionShareService
 import com.example.notifications.ReadyReminderScheduler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -45,6 +48,13 @@ class MainActivity : FragmentActivity() {
             // Instant alerts start and stop with their settings, and with the Hub this phone is connected to.
             combine(themePreferences.reminderSettings, themePreferences.serverConfig.map { it.isConfigured }) { s, hub -> s to hub }
                 .distinctUntilChanged().collect { (s, _) -> HubAlertService.sync(applicationContext, s) }
+        }
+        lifecycleScope.launch {
+            // Also each time the app comes back on screen: Android may have ended it.
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(themePreferences.positionSharing.map { it.on }, themePreferences.serverConfig.map { it.isConfigured }) { on, hub -> on to hub }
+                    .distinctUntilChanged().collect { PositionShareService.sync(applicationContext, onScreen = true) }
+            }
         }
         val factory = FieldsteadViewModel.Factory(repository, themePreferences)
 

@@ -1,0 +1,172 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.example.data.local.PositionSharing
+import com.example.data.local.PhonePosition
+import com.example.data.repository.PeoplePositions
+import com.example.data.repository.PersonPosition
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/** "Share my position" as the map shows it. [hub]: whether this phone is connected to one; without it there is nobody to share with. */
+data class SharingState(
+    val hub: Boolean = false,
+    val saved: PositionSharing = PositionSharing(),
+    val error: String = "",
+    /** Household members, to pick a name from. */
+    val names: List<String> = emptyList(),
+    val onStart: (name: String) -> Unit = {},
+    val onStop: () -> Unit = {}
+)
+
+private val PERSON_COLORS = listOf(0xFF7C3AED, 0xFFC2410C, 0xFF0F766E, 0xFFBE185D, 0xFF4D7C0F, 0xFFB91C1C, 0xFF0369A1, 0xFFA16207).map { Color(it) }
+
+/** The same colour for a person as in the Hub's browsers; grey when their position is old. */
+internal fun personColor(p: PersonPosition, now: Long): Color =
+    if (p.isStale(now)) Color(0xFF6B7280) else PERSON_COLORS[(p.id.fold(0L) { h, c -> (h * 31 + c.code) and 0xFFFFFFFFL } % PERSON_COLORS.size).toInt()]
+
+internal fun personAge(p: PersonPosition, now: Long): String {
+    val s = (now - p.at).coerceAtLeast(0) / 1000
+    return when {
+        s < 45 -> "now"
+        s < 60 -> "less than a minute ago"
+        s < 3600 -> "${s / 60} min ago"
+        else -> "${s / 3600} h ${s / 60 % 60} min ago"
+    }
+}
+
+internal fun personDetail(p: PersonPosition, now: Long, imperial: Boolean): String = listOfNotNull(
+    personAge(p, now),
+    p.acc?.let { a -> (if (imperial) a * 3.28084 else a).let { "±${if (a < 10) String.format(Locale.US, "%.1f", it) else it.roundToInt().toString()} ${if (imperial) "ft" else "m"}" } }
+).joinToString(" · ")
+
+/** Who shares their position, and the switch to share this phone's. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PeopleSheet(
+    others: List<PersonPosition>, mine: PersonPosition?, sharing: SharingState, now: Long, imperial: Boolean, from: Pair<Double, Double>?,
+    onAllowed: () -> Unit, onShow: (PersonPosition) -> Unit, onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    fun has(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    var allowed by remember { mutableStateOf(PhonePosition.allowed(context)) }
+    var precise by remember { mutableStateOf(has(Manifest.permission.ACCESS_FINE_LOCATION)) }
+    var refused by rememberSaveable { mutableStateOf(false) }
+    var asked by rememberSaveable { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf(sharing.saved.name) }
+    fun look() { allowed = PhonePosition.allowed(context); precise = has(Manifest.permission.ACCESS_FINE_LOCATION) }
+    // It can also be changed in Android's settings.
+    LifecycleResumeEffect(Unit) { look(); onPauseOrDispose { } }
+    val permissions = buildList {
+        add(Manifest.permission.ACCESS_FINE_LOCATION); add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        // For the notification that says that the position is being shared.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+    }.toTypedArray()
+    fun start() { asked = false; onAllowed(); sharing.onStart(name) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        look()
+        refused = !precise
+        if (allowed) start()
+    }
+    val on = sharing.saved.on
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("people_sheet"), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                Text("People", style = MaterialTheme.typography.titleLarge)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Share my position", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Switch(on || asked, { if (it) asked = true else { asked = false; if (on) sharing.onStop() } }, Modifier.testTag("share_position_switch"))
+                }
+            }
+            if (asked && !on) item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(name, { name = it.take(60) }, singleLine = true, label = { Text("Your name on the map") }, modifier = Modifier.fillMaxWidth().testTag("share_position_name"))
+                    if (sharing.names.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(sharing.names) { n -> FilterChip(name == n, { name = n }, { Text(n) }) }
+                    }
+                    Text(
+                        "Everyone who can open your Hub, in a browser or this app, will see exactly where this phone is until you turn this off, also while Ready is closed. It uses GPS all the time, which drains the battery faster. " +
+                            "Your last position stays visible for up to 24 hours when the phone goes quiet.",
+                        style = MaterialTheme.typography.bodySmall, color = muted
+                    )
+                    Button({ if (precise) start() else ask.launch(permissions) }, enabled = name.isNotBlank(), modifier = Modifier.testTag("share_position_start")) { Text("Share") }
+                }
+            }
+            if (on) item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!allowed) Text("Ready may not use this phone's location, so nothing is shared.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    else if (sharing.error.isEmpty()) Text(
+                        if (mine == null) "Finding your position…" else "Shared as ${sharing.saved.name}: ${personDetail(mine, now, imperial)}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (allowed && !precise) Text("Android only gives Ready your approximate position. Allow the precise one to be found within metres.", style = MaterialTheme.typography.bodyMedium)
+                    if (!precise) OutlinedButton({ ask.launch(permissions) }) { Text(if (allowed) "Allow precise location" else "Allow location") }
+                }
+            }
+            if (refused && !precise) item {
+                // After two refusals Android no longer asks.
+                OutlinedButton({ runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) } }) { Text("Change it in Android's settings") }
+            }
+            if (!on && sharing.saved.forget) item { Text("Off. Your last position is removed as soon as your Hub can be reached.", style = MaterialTheme.typography.bodyMedium) }
+            if (sharing.error.isNotEmpty()) item { Text(sharing.error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+            if (others.isEmpty()) item { Text("Nobody else shares their position now.", style = MaterialTheme.typography.bodyMedium, color = muted) }
+            items(others, key = { it.id }) { p ->
+                Row(Modifier.fillMaxWidth().clickable { onShow(p) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.size(38.dp).background(personColor(p, now), CircleShape), contentAlignment = Alignment.Center) { Text(p.initials, color = Color.White, style = MaterialTheme.typography.labelLarge) }
+                    Column(Modifier.weight(1f)) {
+                        Text(p.name, style = MaterialTheme.typography.titleMedium)
+                        val away = from?.let { (lat, lon) -> "${distance(PeoplePositions.metres(lat, lon, p.lat, p.lon), imperial)} away" }
+                        Text(listOfNotNull(if (p.isStale(now)) "Last seen ${personAge(p, now)}" else personDetail(p, now, imperial), away).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = muted)
+                    }
+                }
+            }
+        }
+    }
+}

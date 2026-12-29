@@ -8,12 +8,15 @@
     <!-- Instant alerts: a lasting connection to the Hub, picked up again after a restart. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- "Share my position" (off by default): goes on with the screen off. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <!-- Only for "Alerts where I am" (off by default), while the app is not on screen. Asked for apart, on the Alerts page. -->
+    <!-- For "Alerts where I am" (off by default) while the app is not on screen; asked for apart, on the Alerts page.
+         With it, "Share my position" also starts again by itself after a restart of the phone. -->
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -52,6 +55,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Off unless the user turns on Instant alerts. Keeps a connection to the user's own self-hosted server, to notify at once of safety alerts such as a water leak, smoke or severe weather. The server is on the home network and has no push service." />
         </service>
+
+        <service
+            android:name=".notifications.PositionShareService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
 
         <receiver
             android:name=".notifications.HubAlertRestartReceiver"
