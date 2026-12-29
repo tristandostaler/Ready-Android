@@ -145,8 +145,9 @@ class LibraryMapTest {
         val m = before.add("map.zim")
         val wiki = before.add("sample.zim")
         val end = System.currentTimeMillis() + 15_000
-        while (before.item(wiki.id)!!.fulltext != "ready" && System.currentTimeMillis() < end) Thread.sleep(10)
         val index = File(dir, "index.json")
+        // In the file, which is written just after the list in memory changes.
+        while ("\"fulltext\":\"ready\"" !in index.readText() && System.currentTimeMillis() < end) Thread.sleep(10)
         val old = index.readText()
         // As the version before wrote it: without a word about maps.
         fun strip(v: Any?): Any? = when (v) {

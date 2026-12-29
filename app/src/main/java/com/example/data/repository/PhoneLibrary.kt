@@ -750,7 +750,7 @@ class PhoneLibrary(
         z.suggest(query, limit).forEach { out[it.path] = LibraryHit(item.key, item.title, "zim", it.title, "", it.path) }
         if (item.fulltext == "ready") for ((n, loose) in index.searchArchive(item.id, query, limit)) {
             val e = z.entry(n)
-            val part = runCatching { LibraryPages.excerpt(LibraryPages.text(String(z.content(e, 5_000_000), Charsets.UTF_8)), query) }.getOrDefault("")
+            val part = runCatching { LibraryPages.excerpt(LibraryPages.text(z.html(e, 5_000_000)), query) }.getOrDefault("")
             out[e.full] = out[e.full]?.copy(snippet = part) ?: LibraryHit(item.key, item.title, "zim", e.title, part, e.full, loose = loose)
         }
         return out.values.take(limit)
@@ -775,7 +775,7 @@ class PhoneLibrary(
             val z = zim(item)
             val e = (if (path.isEmpty()) z.main else z.lookup(path)) ?: throw LibraryException("That page is not in this archive. Use a path from search_library.")
             if (!e.mime.startsWith("text/")) throw LibraryException("That is not a page of text. The user can open it on the Library page.")
-            LibraryPages.text(String(z.content(e, 20_000_000), Charsets.UTF_8))
+            LibraryPages.text(z.html(e, 20_000_000))
         } else {
             val n = if (page > 0) page else if (item.kind == "epub" && path.isNotEmpty()) epub(item).spine.indexOf(path) + 1 else 1
             index.page(id, n.coerceAtLeast(1)) ?: throw LibraryException("There is no text for that page. The user can open it on the Library page.")
