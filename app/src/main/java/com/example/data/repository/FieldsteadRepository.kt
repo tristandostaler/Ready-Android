@@ -2907,6 +2907,13 @@ class FieldsteadRepository(
             val before = kept.toString()
             var answered = false
 
+            /** What was known of where the phone was, for [PlaceAlerts.held]: what was read there is not news when it is known again. */
+            fun JSONObject.hold(old: JSONObject?): JSONObject {
+                val items = listOf("items", "held").flatMap { k -> old?.optJSONArray(k)?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty() }
+                if (items.isEmpty()) return this
+                return put("held", org.json.JSONArray(items.distinctBy { it.optString("id") })).put("heldAt", maxOf(old!!.optLong("at"), old.optLong("heldAt")))
+            }
+
             /** Keeps the last alerts when the service does not answer: they may still be on. */
             fun ask(name: String, key: String, lat: Double, lon: Double, service: String?, near: Boolean, fixAt: Long = 0L) {
                 val old = kept.optJSONObject(name)?.takeIf { near }
@@ -2916,7 +2923,8 @@ class FieldsteadRepository(
                 kept.put(name, JSONObject().put("key", key).put("fixAt", fixAt).put("error", a.error)
                     .put("source", if (failed) old?.optString("source").orEmpty() else a.source)
                     .put("at", if (failed) old?.optLong("at") ?: 0L else System.currentTimeMillis())
-                    .put("items", if (failed) old?.optJSONArray("items") ?: org.json.JSONArray() else a.items))
+                    .put("items", if (failed) old?.optJSONArray("items") ?: org.json.JSONArray() else a.items)
+                    .apply { if (name == "here" && a.error.isNotEmpty()) hold(kept.optJSONObject(name)) })
             }
 
             val home = homeToWatch(ReadyPlanSettings.fromJson(observePlanSettings().first()))
@@ -2933,7 +2941,7 @@ class FieldsteadRepository(
                 // In the background Android may not tell: then the last place counts, for a day.
                 val fix = locate(appContext) ?: was?.let { PhonePosition.Fix(it[0], it[1], old!!.optLong("fixAt")) }
                     ?.takeIf { System.currentTimeMillis() - it.at < 24 * 3_600_000L }
-                if (fix == null) kept.put("here", JSONObject().put("error", "Your position is not known. Check that location is on and that Ready may use it."))
+                if (fix == null) kept.put("here", JSONObject().put("error", "Your position is not known. Check that location is on and that Ready may use it.").hold(old))
                 else ask(
                     "here", placeKey(fix.lat, fix.lon), fix.lat, fix.lon, null, fixAt = fix.at,
                     near = was != null && kotlin.math.abs(was[0] - fix.lat) < 0.2 && kotlin.math.abs(was[1] - fix.lon) < 0.2

@@ -50,7 +50,9 @@ data class PlaceAlerts(
     val error: String = "",
     /** When the phone was there. Null for home. */
     val fixAt: Long? = null,
-    val items: List<OfficialAlert> = emptyList()
+    val items: List<OfficialAlert> = emptyList(),
+    /** Alerts no longer shown, because the position is lost or a service does not answer. They may still be on: see [HubAlerts.stillOn]. */
+    val held: List<OfficialAlert> = emptyList()
 )
 
 /** Something a Home Assistant sensor linked in the Hub reports: a warm freezer, falling pressure, no grid power. */
@@ -84,7 +86,9 @@ data class HubAlerts(
     /** The alerts of where the phone is, when it follows them. They are in [official] too. */
     val here: PlaceAlerts? = null,
     /** The [OfficialAlert.readKey] and [SensorAlert.readKey] marked as read, on this phone or anywhere else through the Hub. */
-    val read: Set<String> = emptySet()
+    val read: Set<String> = emptySet(),
+    /** [official] is what the phone found for home long before the Hub said that it has not checked yet. */
+    val homeStale: Boolean = false
 ) {
     fun isRead(a: OfficialAlert) = a.readKey in read
     fun isRead(a: SensorAlert) = a.readKey in read
@@ -101,9 +105,10 @@ data class HubAlerts(
     /** What is still worth remembering of [read]: an alert that ended is news when it comes back. */
     fun stillOn(read: Set<String> = this.read, now: Long = System.currentTimeMillis()): Set<String> {
         val c = current(now)
-        val on = (c.official.map { it.readKey } + c.sensors.map { it.readKey }).toSet()
+        val held = copy(official = here?.held.orEmpty()).current(now).official
+        val on = (c.official.map { it.readKey } + held.map { it.readKey } + c.sensors.map { it.readKey }).toSet()
         // A Hub that has just started has not asked the weather service yet.
-        return read.filter { it in on || (officialAt == null && it.startsWith("official:")) }.toSet()
+        return read.filter { it in on || ((officialAt == null || homeStale) && it.startsWith("official:")) }.toSet()
     }
 
     /**
@@ -112,7 +117,10 @@ data class HubAlerts(
      */
     fun withPlaces(home: PlaceAlerts?, here: PlaceAlerts?): HubAlerts {
         val base = if (home != null && (home.at ?: 0L) > (officialAt ?: 0L)) {
-            copy(source = home.source, officialAt = home.at, officialError = home.error, official = home.items)
+            copy(
+                source = home.source, officialAt = home.at, officialError = home.error, official = home.items,
+                homeStale = officialAt == null && fetchedAt - (home.at ?: 0L) > OLD_AFTER_MS
+            )
         } else if (home != null && officialAt == null && officialError.isEmpty()) copy(officialError = home.error) else this
         if (here == null) return base
         val both = here.items.associateBy { it.key }
@@ -260,7 +268,8 @@ data class HubAlerts(
             val at = j.optLong("at", 0L).takeIf { it > 0L }
             return PlaceAlerts(
                 key = j.text("key"), source = j.text("source"), at = at, error = j.text("error"),
-                fixAt = j.optLong("fixAt", 0L).takeIf { it > 0L }, items = officialItems(j.optJSONArray("items"), at ?: 0L)
+                fixAt = j.optLong("fixAt", 0L).takeIf { it > 0L }, items = officialItems(j.optJSONArray("items"), at ?: 0L),
+                held = officialItems(j.optJSONArray("held"), j.optLong("heldAt", 0L))
             )
         }
 

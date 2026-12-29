@@ -123,6 +123,15 @@ class PlaceAlertsTest {
     }
 
     @Test
+    fun `a hub that has just started does not end what was read`() {
+        val key = place(Triple("danger", "snowfall warning", "Québec")).items.single().readKey
+        val old = PlaceAlerts(at = now - 5 * 3_600_000L)
+        assertEquals("the phone's own look at home is hours old", setOf(key), HubAlerts(fetchedAt = now).withPlaces(old, null).stillOn(setOf(key), now))
+        assertEquals("a fresh look without it: over", emptySet<String>(), HubAlerts(fetchedAt = now).withPlaces(place(), null).stillOn(setOf(key), now))
+        assertEquals("the hub looked: over", emptySet<String>(), HubAlerts(fetchedAt = now, officialAt = now).withPlaces(old, null).stillOn(setOf(key), now))
+    }
+
+    @Test
     fun `no alerts is only said once checked`() {
         assertTrue(HubAlerts().quietText(home = false).contains("off"))
         assertTrue(HubAlerts().quietText(home = true).contains("not checked yet"))
@@ -204,6 +213,24 @@ class PlaceAlertsTest {
             fix = null
             assertTrue("Android does not tell in the background: the last place counts", repo.refreshPlaceAlerts())
             assertEquals(listOf("Home and where you are"), repo.hubAlerts.first().official.map { it.placeText })
+
+            // Read, then the position is lost for more than a day, as when the app was closed.
+            fix = PhonePosition.Fix(45.51, -73.57, now - 25 * 3_600_000L)
+            repo.refreshPlaceAlerts()
+            val wind = repo.hubAlerts.first().official.first { it.event == "Wind warning" }
+            repo.setAlertRead(wind.readKey, true)
+            fix = null
+            repeat(2) { repo.refreshPlaceAlerts() }
+            assertEquals("not shown while the place is not known", listOf("Home"), repo.hubAlerts.first().official.map { it.placeText })
+            fix = PhonePosition.Fix(45.51, -73.57, now)
+            down = true
+            repo.refreshPlaceAlerts()
+            down = false
+            repo.refreshPlaceAlerts()
+            assertTrue("still read once it is known again", repo.hubAlerts.first().let { a -> a.isRead(a.official.first { it.event == "Wind warning" }) })
+            fix = PhonePosition.Fix(46.81, -71.21, now)
+            repo.refreshPlaceAlerts()
+            assertFalse("left behind: forgotten", wind.readKey in repo.hubAlerts.first().read)
 
             repo.setPositionAlerts(false)
             assertNull(repo.hubAlerts.first().here)
