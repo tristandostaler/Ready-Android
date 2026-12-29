@@ -369,7 +369,9 @@ class ZimFile(private val bytes: FileBytes) : Closeable {
      * Ready does not run. Null for ordinary archives.
      */
     val documents: List<Doc>? by lazy {
-        if (!modern || titles.n > 10) return@lazy null
+        if (!modern) return@lazy null
+        channel().ifEmpty { null }?.let { return@lazy it }
+        if (titles.n > 10) return@lazy null
         val list = ArrayList<Doc>()
         fun add(e: Entry?, title: String, about: String = "", author: String = "") {
             if (e != null) resolve(e).let { list.add(Doc(title, about, author, it.full, it.mime)) }
@@ -405,6 +407,59 @@ class ZimFile(private val bytes: FileBytes) : Closeable {
         list.ifEmpty { null }
     }
 
+    /**
+     * The videos of a channel saved with Kiwix's youtube2zim: "videos/<id>/video.webm", described by "videos/<slug>.json",
+     * where the slug ends with the start of the id. "index/<slug>" has the title. Empty for other archives.
+     */
+    private fun channel(): List<Doc> {
+        if (find('C', "channel.json") == null) return emptyList()
+        val files = ArrayList<Pair<String, Entry>>()
+        val slugs = HashMap<String, MutableList<String>>()
+        var i = lowerBound('C', "videos/")
+        while (i < count && files.size < 5000) {
+            val e = entry(i++)
+            if (e.ns != 'C' || !e.path.startsWith("videos/")) break
+            val parts = e.path.split('/')
+            if (parts.size > 2) { if (e.redirect == null && (e.mime.startsWith("video/") || e.mime.startsWith("audio/"))) files.add(parts[1] to e) }
+            else if (parts[1].endsWith(".json")) parts[1].dropLast(5).let { slugs.getOrPut(it.takeLast(4)) { ArrayList() }.add(it) }
+        }
+        return files.map { (id, e) ->
+            val near = slugs[id.take(4)].orEmpty()
+            val slug = if (near.size < 2) near.firstOrNull() else near.firstOrNull { s -> find('C', "videos/$s.json")?.let { "\"$id\"" in String(content(resolve(it), 1024 * 1024), Charsets.UTF_8) } == true }
+            val title = slug?.let { find('C', "index/$it")?.title }?.takeIf { !it.startsWith("index/") } ?: slug?.dropLast(5)?.replace(Regex("[-_]+"), " ")?.trim() ?: id
+            Doc(title, "", "", e.full, e.mime)
+        }.sortedBy { d -> Regex("\\d+").replace(d.title.lowercase()) { it.value.padStart(12, '0') } }
+    }
+
+    /** What to show in place of a front page that is only a script: [path] is the page the archive offers instead, if any. */
+    class Front(val path: String?)
+
+    /** Null when the front page shows something by itself. */
+    val front: Front? by lazy {
+        val m = main?.takeIf { it.mime.startsWith("text/html") } ?: return@lazy null
+        val html = try { String(content(m, 5 * 1024 * 1024), Charsets.UTF_8) } catch (e: LibraryException) { return@lazy null }
+        // The maps of maps2zim have a hidden error message in their page.
+        if (!LibraryPages.needsScript(html) && meta("Scraper")?.startsWith("maps2zim", true) != true) return@lazy null
+        for (block in NOSCRIPT.findAll(html)) for (link in LINK.findAll(block.groupValues[1])) {
+            val href = link.groupValues[1]
+            if (Regex("^([a-z][a-z0-9+.-]*:|/)", RegexOption.IGNORE_CASE).containsMatchIn(href)) continue
+            val path = runCatching { java.net.URI("http://x/" + LibraryPages.encodePath(m.path)).resolve(href).path.removePrefix("/") }.getOrNull() ?: continue
+            val e = find(m.ns, path)?.let(::resolve) ?: continue
+            if (e.index != m.index && e.mime.startsWith("text/html")) return@lazy Front(e.full)
+        }
+        Front(null)
+    }
+
+    /** The page to show for one that only sends the reader to the script: its plain copy where there is one. */
+    fun plain(e: Entry): String? {
+        val to = front?.path ?: return null
+        val name = e.path.removePrefix("index/")
+        if (name == e.path || '/' in name) return null
+        val dir = to.substring(2, to.lastIndexOf('/') + 1)
+        val slug = java.text.Normalizer.normalize(e.title, java.text.Normalizer.Form.NFKD).replace(Regex("[\\u0300-\\u036f]"), "").lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+        return listOf(name, "${name.substringBefore('_')}_$slug").firstNotNullOfOrNull { find('C', "$dir$it.html") }?.full
+    }
+
     /** Throws when the archive's pages use a compression Ready does not read. */
     fun checkReadable(samples: Int = 8) {
         val seen = HashSet<Int>()
@@ -424,6 +479,8 @@ class ZimFile(private val bytes: FileBytes) : Closeable {
         private const val REDIRECT = 0xffff
         private const val MAX_CLUSTER = 128 * 1024 * 1024
         private const val CACHE_BYTES = 24L * 1024 * 1024
+        private val NOSCRIPT = Regex("<noscript\\b[^>]*>([\\s\\S]*?)</noscript\\s*>", RegexOption.IGNORE_CASE)
+        private val LINK = Regex("<a\\b[^>]*\\shref\\s*=\\s*[\"']([^\"'#?]+)", RegexOption.IGNORE_CASE)
         private val DOC_MIME = Regex("^(application/(pdf|epub)|video/(mp4|webm|ogg)|audio/)")
         private val GENERIC_NAME = Regex("^(video|audio|index|file)\\.", RegexOption.IGNORE_CASE)
 

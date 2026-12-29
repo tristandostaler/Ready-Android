@@ -9,6 +9,7 @@ import com.example.data.local.ServerConfig
 import com.example.data.model.LibraryItem
 import com.example.data.remote.ReadyApiClient
 import com.example.data.repository.HubVault
+import com.example.data.repository.LibrarySource
 import com.example.data.repository.LibraryTarget
 import com.example.data.repository.PhoneLibrary
 import com.example.data.repository.source
@@ -189,6 +190,27 @@ class PhoneLibraryTest {
         for (bad in listOf("old.zim", "page.pdf", "gone.zim")) assertTrue(bad, runCatching { lib.preview("$base/$bad") }.exceptionOrNull() is LibraryException)
         assertTrue("nothing was added", lib.items.value.isEmpty())
         assertEquals("nothing is left in the cache", emptyList<File>(), lib.opened.listFiles().orEmpty().toList())
+    }
+
+    @Test
+    fun showsArchivesWhoseFrontPageIsOnlyAScript() = runBlocking {
+        val lib = library()
+        suspend fun source(name: String) = lib.source(lib.import(uri(file(name)), false).let { i -> until("read") { lib.item(i.id)?.isReady == true }; lib.item(i.id)!! })
+        fun page(s: LibrarySource, path: String) = libraryResponse(s, Uri.parse(LIBRARY_ORIGIN + path), null, false).data.readBytes().decodeToString()
+
+        val videos = source("script-videos.zim")
+        assertTrue(page(videos, videos.home()).contains("How to store water"))
+        assertEquals(LibraryTarget.Page("C/videos/ab-12345678/video.webm"), videos.find("C/videos/ab-12345678/video.webm"))
+        assertEquals("C/videos/ab-12345678/video.webm", videos.search("store water").first().path)
+
+        val books = source("script-books.zim")
+        assertEquals(LibraryTarget.Page("C/plain/books.html"), books.find(books.home()))
+        assertEquals(LibraryTarget.Page("C/plain/book_the-art-of-fire.html"), books.find("C/index/book_7"))
+
+        val app = source("script-app.zim")
+        assertTrue(page(app, app.home()).contains("Ready cannot show this item"))
+        assertTrue(page(app, "C/sim.html").contains("Ready cannot show this item"))
+        assertTrue(page(app, "C/about.html").contains("About these simulations"))
     }
 
     private fun pdf(name: String) = File(javaClass.getResource("/pdf/$name")!!.toURI())

@@ -57,6 +57,25 @@ object LibraryPages {
             "<h1>${escape(zim.meta("Title").orEmpty())}</h1><p>${escape(zim.meta("Description").orEmpty())}</p><ul>$items</ul>"
     }
 
+    private val NOT_SHOWN = Regex("<(script|style|noscript|head|title)\\b[\\s\\S]*?</\\1\\s*>", IC)
+    private val SOMETHING = Regex("<(a|img|picture|svg|video|audio|object|iframe|input|table)\\b", IC)
+
+    /** Whether a page is empty until its script has run. */
+    fun needsScript(html: String): Boolean {
+        if (!html.contains("<script", ignoreCase = true) || META_REFRESH.containsMatchIn(html)) return false
+        val body = html.replace(Regex("<!--[\\s\\S]*?-->"), "").replace(NOT_SHOWN, "")
+        return !SOMETHING.containsMatchIn(body) && body.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().length < 80
+    }
+
+    /** Shown in place of a page that is only a script. */
+    fun scriptPage(zim: ZimFile, dark: Boolean = false): String {
+        val title = escape(zim.meta("Title").orEmpty())
+        return "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>${title.ifEmpty { "Cannot be shown" }}</title>" +
+            "<style>${READER_CSS}body{font-family:sans-serif}${if (dark) DARK_CSS else ""}</style><h1>$title</h1><p><b>Ready cannot show this item.</b></p>" +
+            "<p>It is made as an app: its pages are drawn by scripts (JavaScript), and Ready never runs scripts from downloaded files, to keep your data safe. Downloading it will not change that.</p>" +
+            "<p>To use it, open its file (.zim) in the free Kiwix app, from kiwix.org.</p>"
+    }
+
     private val SKIPPED = setOf("script", "style", "head", "title", "template", "noscript")
     private val BLOCKS = setOf("p", "div", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table", "section", "article", "header", "footer", "blockquote", "br", "dt", "dd", "td", "th")
     private val ENTITIES = mapOf("amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to " ", "euro" to "€", "pound" to "£", "copy" to "©", "reg" to "®", "ndash" to "–", "mdash" to "—", "hellip" to "…", "deg" to "°", "times" to "×")

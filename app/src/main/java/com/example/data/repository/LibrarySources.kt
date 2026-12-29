@@ -66,16 +66,26 @@ class ZimSource(private val library: PhoneLibrary, private val zim: ZimFile, ove
     override suspend fun home() = zim.main?.full ?: zim.titles.takeIf { it.n > 0 }?.at(0)?.let { zim.resolve(it).full } ?: throw LibraryException("This archive has no pages")
 
     override suspend fun find(path: String): LibraryTarget {
-        val e = zim.lookup(path) ?: throw LibraryException("That page is not in this archive")
+        val asked = zim.lookup(path) ?: throw LibraryException("That page is not in this archive")
+        val e = instead(asked)?.let(zim::lookup) ?: asked
         return if (SHOWN.containsMatchIn(e.mime)) LibraryTarget.Page(e.full)
         else LibraryTarget.Document(e.full, e.mime, zim.documents?.firstOrNull { it.path == e.full }?.title ?: e.title)
     }
 
+    /** The page the archive offers in place of one that is only a script. */
+    private fun instead(e: ZimFile.Entry): String? =
+        if (!e.mime.startsWith("text/html") || zim.documents != null) null else if (e.index == zim.main?.index) zim.front?.path else zim.plain(e)
+
     override fun load(path: String, from: Long?, to: Long?, dark: Boolean): LibraryContent? {
-        val e = zim.lookup(path) ?: return null
+        val asked = zim.lookup(path) ?: return null
+        val e = instead(asked)?.let(zim::lookup) ?: asked
         // The front page of a collection is made by a script that is not run here: show the same list without it.
         if (zim.documents != null && e.index == zim.main?.index) return html(LibraryPages.list(zim, dark))
-        if (e.mime.startsWith("text/html")) return html(LibraryPages.prepare(String(zim.content(e, 50_000_000), Charsets.UTF_8), dark = dark))
+        if (e.mime.startsWith("text/html")) {
+            val page = String(zim.content(e, 50_000_000), Charsets.UTF_8)
+            if (zim.documents == null && zim.front != null && (e.index == zim.main?.index || LibraryPages.needsScript(page))) return html(LibraryPages.scriptPage(zim, dark))
+            return html(LibraryPages.prepare(page, dark = dark))
+        }
         val size = zim.blob(e).size
         if (from == null) return LibraryContent(e.mime, zim.stream(e), size)
         val end = minOf(to ?: (size - 1), size - 1)

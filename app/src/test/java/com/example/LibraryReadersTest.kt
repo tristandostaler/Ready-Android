@@ -69,6 +69,33 @@ class LibraryReadersTest {
     }
 
     @Test
+    fun listsTheVideosOfAChannel() = zim("script-videos.zim").use { z ->
+        assertEquals(
+            listOf("How to store water" to "C/videos/ab-12345678/video.webm", "Make a BIGGER fire" to "C/videos/Zz_9bbbbbbb/video.webm", "Make a fire" to "C/videos/Zz_9aaaaaaa/video.webm", "no page here" to "C/videos/Qq11ccccccc/video.webm"),
+            z.documents!!.map { it.title to it.path }
+        )
+        assertTrue(LibraryPages.list(z).contains("href=\"videos/ab-12345678/video.webm\""))
+    }
+
+    @Test
+    fun knowsAFrontPageThatIsOnlyAScript() {
+        zim("sample.zim").use { z -> assertNull(z.front) }
+        zim("script-books.zim").use { z ->
+            assertEquals("C/plain/books.html", z.front?.path)
+            assertEquals("C/plain/book_the-art-of-fire.html", z.plain(z.lookup("C/index/book_7")!!))
+            assertNull(z.plain(z.lookup("C/7.html")!!))
+        }
+        zim("script-app.zim").use { z ->
+            assertNotNull(z.front)
+            assertNull(z.front?.path)
+            assertTrue(LibraryPages.needsScript(z.text("C/sim.html")))
+            assertFalse(LibraryPages.needsScript(z.text("C/about.html")))
+            assertTrue(LibraryPages.scriptPage(z).contains("Ready cannot show this item"))
+        }
+        assertFalse(LibraryPages.needsScript("<script>1</script><body><p>Short</p><a href=\"x\">Next</a></body>"))
+    }
+
+    @Test
     fun saysWhatIsWrongWithAnArchive() {
         zim("xz.zim").use { z -> assertTrue(assertThrows(LibraryException::class.java) { z.checkReadable() }.message!!.contains("xz")) }
         val cut = File.createTempFile("cut", ".zim").apply { writeBytes(file("sample.zim").readBytes().let { it.copyOf(it.size - 100) }) }
