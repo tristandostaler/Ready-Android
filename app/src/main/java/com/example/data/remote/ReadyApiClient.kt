@@ -38,7 +38,10 @@ data class ConnectionTestResult(
     val sessionCookie: String? = null
 )
 
-class ReadyApiClient {
+class ReadyApiClient(
+    /** For tests: where to ask for a public map tile instead. */
+    private val publicTileAddress: (String) -> String = { it }
+) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val collectionRegex = Regex("^[a-z0-9_]+$")
 
@@ -432,10 +435,10 @@ class ReadyApiClient {
      * One tile from a public tile server. OpenStreetMap's servers need a User-Agent that names the app and
      * links to it; without that they answer 200 with an "Access blocked" picture and an x-blocked header,
      * which must never be shown or cached. Null when it could not be had; empty when the server says there is no
-     * such tile (404).
+     * such tile (404). [onRefused] is called when the server answered but does not give it: too many requests, blocked, or in trouble.
      */
-    fun getPublicTile(url: String): ByteArray? {
-        val req = Request.Builder().url(url)
+    fun getPublicTile(url: String, onRefused: () -> Unit = {}): ByteArray? {
+        val req = Request.Builder().url(publicTileAddress(url))
             .header("User-Agent", PUBLIC_TILE_USER_AGENT)
             .header("Referer", PUBLIC_TILE_REFERER)
             .get().build()
@@ -444,7 +447,7 @@ class ReadyApiClient {
                 when {
                     r.code == 404 -> ByteArray(0)
                     r.isSuccessful && r.header("x-blocked") == null -> r.body?.bytes()?.takeIf { it.isNotEmpty() }
-                    else -> null
+                    else -> { onRefused(); null }
                 }
             }
         } catch (e: IOException) {

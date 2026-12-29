@@ -31,6 +31,9 @@ object OnlineMaps {
     /** New tiles one "Save this area" may download, as on the Hub (`AREA_TILE_LIMIT`): the online map services do not allow bulk downloads. */
     const val AREA_TILE_LIMIT = 10_000
 
+    /** Saving an area stops once the map service has refused this many tiles in a row, as on the Hub (`REFUSALS_LIMIT`). */
+    const val REFUSALS_LIMIT = 20
+
     private const val ESRI = "https://services.arcgisonline.com/arcgis/rest/services"
     // Without blankTile=false Esri sends a "Map data not yet available" picture where it has nothing.
     private const val ESRI_TILE = "MapServer/tile/{z}/{y}/{x}?blankTile=false"

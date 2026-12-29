@@ -7,6 +7,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FieldsteadDatabase
 import com.example.data.local.ThemePreferences
+import com.example.data.remote.ReadyApiClient
 import com.example.data.repository.FieldsteadRepository
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
@@ -49,7 +50,8 @@ class SaveMapAreaTest {
         prefs = ThemePreferences(context)
         repo = FieldsteadRepository(
             context, db, db.survivalGuideDao(), db.readyRecordDao(), db.pendingMutationDao(), db.syncConflictDao(),
-            db.cachedSnapshotDao(), db.readyAiDao(), db.recordHistoryDao(), db.documentAttachmentDao(), prefs
+            db.cachedSnapshotDao(), db.readyAiDao(), db.recordHistoryDao(), db.documentAttachmentDao(), prefs,
+            apiClient = ReadyApiClient { "http://127.0.0.1:${hub.address.port}/" + it.substringAfter("//") }
         )
         hub = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply { executor = threads }
     }
@@ -91,12 +93,47 @@ class SaveMapAreaTest {
 
         val tiles = (0 until 40).map { Triple(10, 5, it) }
         val steps = mutableListOf<Int>()
-        val saved = repo.saveMapTiles("hub1", tiles) { steps += it }
+        val saved = repo.saveMapTiles("hub1", tiles) { steps += it }.also { assertFalse(it.refused) }.saved
 
         assertEquals(12, most.get())
         assertEquals(39, saved)
         assertEquals((1..40).toList(), steps)
         assertFalse(repo.isMapTileCached("hub1", 10, 5, 3))
         assertTrue(repo.isMapTileCached("hub1", 10, 5, 4))
+    }
+
+    /** The street map's service: [answer] gets how many tiles were asked for, this one included. */
+    private fun streetMap(answer: (Int, com.sun.net.httpserver.HttpExchange) -> Unit): AtomicInteger {
+        val asked = AtomicInteger()
+        hub.createContext("/") { x -> answer(asked.incrementAndGet(), x); x.close() }
+        hub.start()
+        context.filesDir.resolve("map_tiles").deleteRecursively()
+        return asked
+    }
+    private fun com.sun.net.httpserver.HttpExchange.tile() { sendResponseHeaders(200, 3); responseBody.write(byteArrayOf(1, 2, 3)) }
+    private val street = (0 until 200).map { Triple(10, 6, it) }
+
+    @Test
+    fun stopsWhenTheMapServiceKeepsRefusing() = runBlocking {
+        val asked = streetMap { n, x ->
+            when {
+                n <= 50 -> x.tile()
+                n % 2 == 0 -> x.sendResponseHeaders(429, -1)
+                else -> { x.responseHeaders.add("x-blocked", "yes"); x.tile() } // "Access blocked", as a picture
+            }
+        }
+        val r = repo.saveMapTiles("osm", street) {}
+        assertTrue(r.refused)
+        assertEquals(50, r.saved)
+        assertTrue("asked ${asked.get()}", asked.get() in 70..110) // not all 200: a good tile that arrives late restarts the count, and those under way end
+    }
+
+    @Test
+    fun goesOnWhenOnlySomeTilesAreRefused() = runBlocking {
+        val asked = streetMap { n, x -> if (n % 2 == 0) x.sendResponseHeaders(503, -1) else x.tile() }
+        val r = repo.saveMapTiles("osm", street) {}
+        assertFalse(r.refused)
+        assertEquals(100, r.saved)
+        assertEquals(200, asked.get())
     }
 }

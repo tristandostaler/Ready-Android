@@ -3765,8 +3765,9 @@ class FieldsteadRepository(
     /**
      * One map tile: from the phone's cache, else from the Hub ("hub<id>") or the service of an online map (its
      * key in [OnlineMaps]) when online, saved for offline use. Null when there is no tile (outside the map, or offline and not cached).
+     * [onRefused] is called when the service of an online map refuses it.
      */
-    suspend fun mapTile(source: String, z: Int, x: Int, y: Int, fetch: Boolean = true): ByteArray? = withContext(Dispatchers.IO) {
+    suspend fun mapTile(source: String, z: Int, x: Int, y: Int, fetch: Boolean = true, onRefused: () -> Unit = {}): ByteArray? = withContext(Dispatchers.IO) {
         // A map file on the phone: read the tile straight from it, no cache needed.
         if (source.startsWith("local")) {
             return@withContext source.removePrefix("local").toLongOrNull()?.let { localMapStore.tile(it, z, x, y) }?.takeIf { it.isNotEmpty() }
@@ -3783,7 +3784,7 @@ class FieldsteadRepository(
         }
         if (!fetch || !_isNetworkOnline.value) return@withContext null
         val bytes: ByteArray? = runCatching {
-            if (online != null) downloadOnlineTile(online, z, x, y)
+            if (online != null) downloadOnlineTile(online, z, x, y, onRefused)
             else {
                 val cfg = themePreferences.getServerConfigSnapshot()
                 if (!cfg.isConfigured) null
@@ -3801,10 +3802,10 @@ class FieldsteadRepository(
      * One tile from an online map's service, with the names drawn on it when they come separately. Empty when the map
      * has no picture there at that zoom, null when it could not be downloaded (all of it: never without its names).
      */
-    private fun downloadOnlineTile(map: OnlineMap, z: Int, x: Int, y: Int): ByteArray? {
-        val tile = apiClient.getPublicTile(map.tileUrl(z, x, y)) ?: return null
+    private fun downloadOnlineTile(map: OnlineMap, z: Int, x: Int, y: Int, onRefused: () -> Unit = {}): ByteArray? {
+        val tile = apiClient.getPublicTile(map.tileUrl(z, x, y), onRefused) ?: return null
         if (tile.isEmpty()) return tile.takeIf { map.hasGaps }
-        val labels = map.labelsUrl(z, x, y)?.let { apiClient.getPublicTile(it) ?: return null }
+        val labels = map.labelsUrl(z, x, y)?.let { apiClient.getPublicTile(it, onRefused) ?: return null }
         return if (labels == null || labels.isEmpty()) tile else overlayTile(tile, labels)
     }
 
@@ -3842,28 +3843,33 @@ class FieldsteadRepository(
         }
     }
 
+    /** [saved]: how many tiles are on the phone. [refused]: stopped early, because the map service kept refusing. */
+    data class SavedTiles(val saved: Int, val refused: Boolean)
+
     /**
-     * Saves tiles for offline use, [SAVE_DOWNLOADS] at a time, and returns how many are on the phone at the end.
+     * Saves tiles for offline use, [SAVE_DOWNLOADS] at a time. Stops when the map service refuses [OnlineMaps.REFUSALS_LIMIT] in a row.
      * [onProgress] gets how many were handled, whether or not they could be had.
      */
-    suspend fun saveMapTiles(source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int) -> Unit): Int {
+    suspend fun saveMapTiles(source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int) -> Unit): SavedTiles {
+        val refusals = java.util.concurrent.atomic.AtomicInteger()
+        val refused = java.util.concurrent.atomic.AtomicBoolean()
         val next = java.util.concurrent.atomic.AtomicInteger()
         val done = java.util.concurrent.atomic.AtomicInteger()
         val saved = java.util.concurrent.atomic.AtomicInteger()
         kotlinx.coroutines.coroutineScope {
             repeat(minOf(SAVE_DOWNLOADS, tiles.size)) {
                 launch {
-                    while (true) {
+                    while (!refused.get()) {
                         val (z, x, y) = tiles.getOrNull(next.getAndIncrement()) ?: break
                         // No picture can also mean the map has none there, which is saved too.
-                        val have = mapTile(source, z, x, y) != null || withContext(Dispatchers.IO) { isMapTileCached(source, z, x, y) }
-                        if (have) saved.incrementAndGet()
+                        val have = mapTile(source, z, x, y, onRefused = { if (refusals.incrementAndGet() >= OnlineMaps.REFUSALS_LIMIT) refused.set(true) }) != null || withContext(Dispatchers.IO) { isMapTileCached(source, z, x, y) }
+                        if (have) { saved.incrementAndGet(); refusals.set(0) }
                         onProgress(done.incrementAndGet())
                     }
                 }
             }
         }
-        return saved.get()
+        return SavedTiles(saved.get(), refused.get())
     }
 
     /** Tiles downloaded at once when saving an area, as on the Hub (`SAVE_DOWNLOADS` in `streetMap.ts`). */
