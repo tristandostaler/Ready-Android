@@ -1083,7 +1083,7 @@ fun OfflineMapScreen(
     }
 
     saveArea?.let { area ->
-        val cap = if (onlineMap != null) OnlineMaps.AREA_TILE_LIMIT else 4000
+        val cap = OnlineMaps.AREA_TILE_LIMIT
         fun countFor(lo: Int, hi: Int) = (lo..hi).sumOf { z -> MapMath.tileCount(area.mx, area.my, area.zoom, area.width, area.height, z) }
         // Start at this zoom plus up to 2 (online maps) or 4 (Hub) closer levels, as many as fit under the cap.
         var range by remember(area) {

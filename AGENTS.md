@@ -165,7 +165,7 @@ Everything is under `app/src/main/java/com/example/`.
   (MBTiles file on the phone) and `pdf<id>` (GeoPDF). Every tile viewed is saved for offline use. A tile that is not on the
   phone is replaced by the closest coarser saved one, enlarged. Every map zooms in to `MapMath.VIEW_MAX_ZOOM` (the Hub's `VIEW_MAX_ZOOM`: change both), far past its own tiles; draw them through `drawEnlarged`, which crops to the view. An empty tile file means the map has no picture
   there at that zoom. The map services forbid bulk downloads: keep the
-  caps on saving an area (`AREA_TILE_LIMIT`, 2,000 tiles, the same as the Hub's) and the identifying User-Agent.
+  caps on saving an area (`AREA_TILE_LIMIT`, 10,000 tiles, the same as the Hub's) and the identifying User-Agent.
 - **Plain HTTP is allowed on purpose**, for Hubs on a home network.
 - **Secrets:** never put passcodes, session cookies or API keys in backups, exports, logs or commits.
   `exportBackupJson` leaves them out; keep it so.
