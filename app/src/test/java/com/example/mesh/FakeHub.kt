@@ -16,6 +16,8 @@ internal class FakeHub {
     /** Seconds since each person was heard from. */
     val ago = HashMap<String, Long>()
     private var rev = 0L
+    /** Null: a Hub before 1.72. Else, for each person, how far they read each conversation. */
+    var reads: HashMap<String, MutableMap<String, Long>>? = HashMap()
     val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/api") { x ->
             val body = x.requestBody.readBytes()
@@ -36,6 +38,12 @@ internal class FakeHub {
             path.startsWith("/messages/devices/") -> { val id = path.substringAfterLast('/'); if (method == "PUT") devices[id] = JSONObject(String(body)) else devices.remove(id); ok(JSONObject().put("people", who()).put("channel", channel())) }
             path == "/messages/files" -> { val id = "%032x".format(files.size + 1); val f = JSONObject().put("id", id).put("name", query.substringAfter("name=")).put("mime", "image/jpeg").put("size", body.size); files[id] = f to body; ok(f) }
             path.startsWith("/messages/files/") -> 200 to files.getValue(path.substringAfterLast('/')).second
+            path == "/messages/read" -> {
+                val b = JSONObject(String(body))
+                val mine = (reads ?: return 404 to "{}".toByteArray()).getOrPut(MessageIds.personKey(devices.getValue(b.getString("device")).getString("name"))) { HashMap() }
+                b.getJSONObject("reads").let { r -> r.keys().forEach { mine[it] = maxOf(mine[it] ?: 0, r.getLong(it)) } }
+                ok(JSONObject())
+            }
             method == "POST" -> {
                 val b = JSONObject(String(body))
                 val d = devices[b.getString("device")] ?: return 409 to "{}".toByteArray()
@@ -55,7 +63,7 @@ internal class FakeHub {
                 val q = query.split('&').associate { it.substringBefore('=') to it.substringAfter('=') }
                 val me = MessageIds.personKey((devices[q["device"]] ?: return 409 to "{}".toByteArray()).getString("name"))
                 val mine = messages.filter { it.getLong("rev") > q.getValue("after").toLong() && (it.isNull("to") || MessageIds.personKey(it.getString("to")) == me || MessageIds.personKey(it.getString("from")) == me) }
-                ok(JSONObject().put("rev", rev).put("more", false).put("messages", JSONArray(mine)).put("people", who()).put("channel", channel()))
+                ok(JSONObject().put("rev", rev).put("more", false).put("messages", JSONArray(mine)).apply { reads?.let { put("reads", JSONObject(it[me].orEmpty() as Map<*, *>)) } }.put("people", who()).put("channel", channel()))
             }
         }
     }

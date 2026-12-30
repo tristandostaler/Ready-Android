@@ -103,6 +103,7 @@ import com.example.data.model.ReadyRoute
 import com.example.data.model.ReadyWaypoint
 import com.example.data.repository.FieldsteadRepository
 import com.example.data.repository.PersonPosition
+import com.example.data.repository.SharedPlace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -239,7 +240,9 @@ data class MapFocus(
     val lon: Double? = null,
     val address: String = "",
     /** The map to show it on, by its source key, such as one opened from the Library. Without a place, the whole map is shown. */
-    val source: String? = null
+    val source: String? = null,
+    /** [label] is the name of the place, such as one somebody sent, and not its address. */
+    val named: Boolean = false
 )
 
 /** Opens the in-app offline map on a place; provided by the app's navigation host. */
@@ -292,7 +295,11 @@ fun OfflineMapScreen(
     /** What the Hub has of the online maps, by their key. */
     hubTiles: Map<String, com.example.data.repository.HubTiles.Status> = emptyMap(),
     hubHasTile: (source: String, z: Int, x: Int, y: Int) -> Boolean = { _, _, _, _ -> false },
-    onCopyHubTiles: (source: String, onProgress: (Int, Int) -> Unit) -> Unit = { _, _ -> }
+    onCopyHubTiles: (source: String, onProgress: (Int, Int) -> Unit) -> Unit = { _, _ -> },
+    /** Puts a place in a new message. */
+    onSend: ((SharedPlace) -> Unit)? = null,
+    /** The map was opened to choose a place for a message. */
+    choosing: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -451,6 +458,8 @@ fun OfflineMapScreen(
     var pressed by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     // What a dropped pin is, when it came from a search ("1 Main St, Town") rather than a long-press.
     var pressedLabel by remember { mutableStateOf<String?>(null) }
+    // The label that is a name: a waypoint saved there gets it.
+    var pressedName by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf<String?>(null) } // "waypoint" | "meeting"
     // The view (centre, zoom, size) captured when "Save this area offline" was tapped.
     var saveArea by remember { mutableStateOf<SaveArea?>(null) }
@@ -657,7 +666,7 @@ fun OfflineMapScreen(
             mx = lonToMx(f.lon); my = latToMy(f.lat); if (zoom < 15f) zoom = 15f
             val marker = markers.firstOrNull { it.key == f.key }
             if (marker != null) { selected = marker; pressed = null; pressedLabel = null }
-            else { selected = null; pressed = f.lat to f.lon; pressedLabel = f.label }
+            else { selected = null; pressed = f.lat to f.lon; pressedLabel = f.label; pressedName = f.label.takeIf { f.named } }
             return
         }
         val query = f.address.ifBlank { f.label }.trim()
@@ -954,6 +963,9 @@ fun OfflineMapScreen(
                 gps = gps?.let { GeoPos(it.latitude, it.longitude) }, home = home?.let { GeoPos(it.first, it.second) },
                 onSave = onSaveRoute, onToast = onToast, modifier = Modifier.align(Alignment.BottomCenter)
             )
+            if (choosing && !planner.open && selected == null && pressed == null) Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp).testTag("map_choosing"), shape = RoundedCornerShape(14.dp), tonalElevation = 4.dp, shadowElevation = 6.dp) {
+                Text("Tap a place, or hold your finger on any spot of the map. Then tap Send in Messages.", Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
+            }
             val info = if (planner.open) null else selected?.let { Triple(it.label, it.sub, it.lat to it.lon) }
                 ?: pressed?.let { Triple("Dropped pin", pressedLabel ?: "Long-press anywhere to drop a pin", it) }
             info?.let { (title, sub, ll) ->
@@ -993,6 +1005,10 @@ fun OfflineMapScreen(
                             }
                         }
                         val place = selected?.let { m -> places.firstOrNull { it.key == m.key } }
+                        // Where somebody is, is theirs to send.
+                        if (onSend != null && selected?.person == null) Button(
+                            { onSend(SharedPlace(ll.first, ll.second, selected?.label ?: pressedLabel?.takeIf { it != GPS_POSITION && it != ENTERED_POSITION }.orEmpty())) }, Modifier.testTag("map_send")
+                        ) { Text("Send in Messages") }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (place != null) {
                                 OutlinedButton(onClick = { editing = place }) { Text(if (place.isHome) "Move" else "Edit") }
@@ -1092,8 +1108,9 @@ fun OfflineMapScreen(
     adding?.let { what ->
         val at = pressed
         if (at != null) {
-            var name by remember(what) { mutableStateOf("") }
-            var address by remember(what) { mutableStateOf(pressedLabel?.takeIf { it != GPS_POSITION && it != ENTERED_POSITION } ?: "") }
+            val given = pressedLabel?.takeIf { it == pressedName }
+            var name by remember(what) { mutableStateOf(given.orEmpty()) }
+            var address by remember(what) { mutableStateOf(pressedLabel?.takeIf { given == null && it != GPS_POSITION && it != ENTERED_POSITION } ?: "") }
             val kinds = if (what == "waypoint") MAP_WAYPOINT_KINDS.map { it.first } else com.example.data.model.ReadyChoices.current.values("meeting_point_kind")
             var kind by remember(what) { mutableStateOf(if (what == "waypoint") "other" else kinds.firstOrNull { it == "neighborhood" } ?: kinds.first()) }
             AlertDialog(
