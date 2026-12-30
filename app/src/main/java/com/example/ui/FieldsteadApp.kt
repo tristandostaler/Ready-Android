@@ -157,6 +157,7 @@ const val ROUTE_MANUALS = "manuals"
 const val ROUTE_LIBRARY = "library"
 const val ROUTE_SHARE = "share_nearby"
 const val ROUTE_STAND_IN = "stand_in"
+const val ROUTE_APP_UPDATE = "app_update"
 const val ROUTE_VAULT = "vault"
 const val ROUTE_ALERTS = "alerts"
 const val ROUTE_MAPS = "maps"
@@ -468,7 +469,8 @@ fun FieldsteadApp(
         overdueTasks = tasks.count { it.isOverdue },
         skills = skills.size,
         history = recordHistory.size,
-        messages = unreadChats.sumOf { it.unread }
+        messages = unreadChats.sumOf { it.unread },
+        updates = if (viewModel.updateWaiting.collectAsStateWithLifecycle().value) 1 else 0
     )
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -545,10 +547,14 @@ fun FieldsteadApp(
                                 Box(Modifier.fillMaxSize().readyAmbientBackground())
                                 return@composable
                             }
+                            val update by viewModel.appUpdater.state.collectAsStateWithLifecycle()
                             DashboardScreen(
                                 planSettings = planSettings,
                                 quietAlertsText = hubAlerts?.quietText(home = planSettings.officialAlerts != "off" && planSettings.homeLat != null && planSettings.homeLon != null),
                                 onReadAlert = { viewModel.setAlertRead(it, true) },
+                                updateCard = update.available?.takeIf { !update.hidden }?.let {
+                                    { com.example.ui.screens.AppUpdateCard(it.version, { navController.navigate(ROUTE_APP_UPDATE) { launchSingleTop = true } }, viewModel.appUpdater::hide) }
+                                },
                                 unreadChats = unreadChats,
                                 onOpenChat = { chat -> navController.navigate("$ROUTE_MESSAGES?chat=${android.net.Uri.encode(chat)}") { launchSingleTop = true } },
                                 householdSettings = householdSettings,
@@ -1260,6 +1266,10 @@ fun FieldsteadApp(
                             val server by viewModel.serverConfig.collectAsStateWithLifecycle()
                             val away by viewModel.hubAway.collectAsStateWithLifecycle()
                             com.example.ui.screens.StandInScreen(viewModel.standInPhones, server.isConfigured, away, onBack = { navController.popBackStack() })
+                        }
+                        composable(ROUTE_APP_UPDATE) {
+                            val daily by viewModel.updateChecks.collectAsStateWithLifecycle()
+                            com.example.ui.screens.AppUpdateScreen(viewModel.appUpdater, daily, viewModel::setUpdateChecks, viewModel::postToast, onBack = { navController.popBackStack() })
                         }
                         composable(ROUTE_SHARE) {
                             com.example.ui.screens.ShareScreen(share = viewModel.nearbyShare, link = viewModel.shareLink, onToast = viewModel::postToast, onBack = { navController.popBackStack() })

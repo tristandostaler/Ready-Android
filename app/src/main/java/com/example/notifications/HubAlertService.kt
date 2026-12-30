@@ -127,6 +127,7 @@ class HubAlertRestartReceiver : BroadcastReceiver() {
             try {
                 HubAlertService.sync(context, ThemePreferences(context.applicationContext).getReminderSettingsSnapshot())
                 runCatching { ReadyReminderScheduler.scheduleHubAlerts(context) }
+                runCatching { AppUpdateWorker.clearIfDone(context, FieldsteadRepository.get(context).appUpdater) }
                 PositionShareService.sync(context, onScreen = false)
                 MeshService.sync(context)
                 NearbyService.sync(context)

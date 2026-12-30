@@ -2187,6 +2187,11 @@ class FieldsteadViewModel(
     val library get() = repository.library
     val nearbyShare = repository.nearbyShare
     val standInPhones = repository.standInPhones
+    val appUpdater get() = repository.appUpdater
+    /** Apart from the rest of its state, which changes many times a second during a download. */
+    val updateWaiting = repository.appUpdater.state.map { it.available != null }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val updateChecks = themePreferences.updateChecks.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+    fun setUpdateChecks(on: Boolean) { viewModelScope.launch { themePreferences.setUpdateChecks(on) } }
     val hubAway = kotlinx.coroutines.flow.combine(repository.hubAway, repository.isNetworkOnline) { away, online -> away || !online }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     /** What another phone shares, from a link that opened the app. */
     val shareLink = MutableStateFlow<com.example.nearby.ShareLink?>(null)

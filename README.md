@@ -34,6 +34,10 @@ You need Android 7.0 or later.
 If the release notes say **Test build**, that APK is signed with a throwaway key: it can't update an installed copy of
 Ready, and later versions can't update it.
 
+From version 1.80, Ready updates itself: it checks for a new version once a day, tells you on the dashboard and with a notification, and
+**More → App update** downloads and installs it. Android asks you to confirm, and the first time to allow Ready to install apps. Your plan stays.
+The daily check can be turned off there.
+
 **Before you uninstall Ready, make a backup** in **Settings & AI → Data & Offline Backup**. Uninstalling deletes
 everything stored on the phone.
 

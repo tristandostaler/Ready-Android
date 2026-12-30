@@ -3961,6 +3961,9 @@ class FieldsteadRepository(
     /** Giving the app and anything in it to phones nearby, and getting it from them. */
     val nearbyShare by lazy { NearbyShare(appContext, repoScope, shareContents, themePreferences, messenger.nearby.wifiBusy) }
 
+    /** New versions of the app itself. */
+    val appUpdater by lazy { AppUpdater(appContext, repoScope) }
+
     /** Reads a file made by [PhoneTransfer], then gets the plan from the Hub if one is connected. */
     suspend fun importPhoneData(from: android.net.Uri, password: String, onProgress: (String, Float) -> Unit): PhoneTransferResult {
         ensureSeeded()
