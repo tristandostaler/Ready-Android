@@ -153,10 +153,16 @@ object ReadyReminderScheduler {
             .build()
     }
 
-    /** Looks for new official alerts and those of the Hub's sensors every 15 minutes, the shortest Android allows. */
-    fun scheduleHubAlerts(context: Context, settings: ReminderSettings) {
+    /**
+     * Looks for new messages on the Hub, official alerts and those of the Hub's sensors every 15 minutes, the shortest Android allows.
+     * Messages need no reminders turned on. Called whenever one of the settings it depends on changes.
+     */
+    suspend fun scheduleHubAlerts(context: Context) {
+        val prefs = ThemePreferences(context.applicationContext)
+        val settings = prefs.getReminderSettingsSnapshot()
+        val messages = prefs.getMessaging().ready && prefs.getServerConfigSnapshot().isConfigured
         val wm = WorkManager.getInstance(context.applicationContext)
-        if (!settings.enabled || !(settings.notifyHubAlerts || settings.notifySensorAlerts)) {
+        if (!messages && (!settings.enabled || !(settings.notifyHubAlerts || settings.notifySensorAlerts))) {
             wm.cancelUniqueWork(HUB_WORK_NAME)
             return
         }
@@ -200,8 +206,8 @@ object ReadyReminderScheduler {
         runCatching { NotificationManagerCompat.from(context).cancel(HUB_NOTIFICATION_ID) }
     }
 
+    /** The reminders of the plan. [scheduleHubAlerts] follows the settings by itself, from MainActivity. */
     fun syncSchedule(context: Context, settings: ReminderSettings) {
-        scheduleHubAlerts(context, settings)
         val wm = WorkManager.getInstance(context.applicationContext)
         if (!settings.enabled) {
             wm.cancelUniqueWork(WORK_NAME)

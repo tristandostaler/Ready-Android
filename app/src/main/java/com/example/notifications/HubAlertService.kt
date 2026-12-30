@@ -126,6 +126,7 @@ class HubAlertRestartReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.Default).launch {
             try {
                 HubAlertService.sync(context, ThemePreferences(context.applicationContext).getReminderSettingsSnapshot())
+                runCatching { ReadyReminderScheduler.scheduleHubAlerts(context) }
                 PositionShareService.sync(context, onScreen = false)
                 MeshService.sync(context)
                 NearbyService.sync(context)
