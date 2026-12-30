@@ -279,7 +279,7 @@ class Messenger(
     private val hubLock = Mutex()
     /** What the Hub was last told about this device. */
     @Volatile private var registered = ""
-    /** How far this person read each conversation, as the Hub last said. Null while that is not known, and with a Hub before 1.71, which does not keep it. */
+    /** How far this person read each conversation, as the Hub last said. Null while that is not known, and with a Hub before 1.72, which does not keep it. */
     @Volatile private var hubReads: Map<String, Long>? = null
 
     /** Something may be ready to go. */

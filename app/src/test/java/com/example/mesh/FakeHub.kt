@@ -16,7 +16,7 @@ internal class FakeHub {
     /** Seconds since each person was heard from. */
     val ago = HashMap<String, Long>()
     private var rev = 0L
-    /** Null: a Hub before 1.71. Else, for each person, how far they read each conversation. */
+    /** Null: a Hub before 1.72. Else, for each person, how far they read each conversation. */
     var reads: HashMap<String, MutableMap<String, Long>>? = HashMap()
     val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/api") { x ->
