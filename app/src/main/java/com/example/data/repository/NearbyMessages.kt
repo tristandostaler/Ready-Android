@@ -130,10 +130,10 @@ internal class NearbyMessages(
                 if (to.isEmpty()) continue
                 val without = air.without(m)
                 // Nobody on the way can make a picture smaller that they cannot see: a small copy goes along.
-                if (f != null && !without && f.mime.startsWith("image/") && f.content.size > MeshFiles.MAX_BYTES - 1500) air.small(m.file)?.let { (mime, b) ->
+                if (f != null && !without && f.mime.startsWith("image/") && f.content.size > MeshFiles.PICTURE_BYTES) air.small(m.file)?.let { (mime, b) ->
                     small = own(Parcel.box(dev, s.name, pair, to, NearBody.Message(m.from, m.time, m.text, NearBody.Attached(f.name.substringBeforeLast('.') + ".webp", mime, f.tag, b))))
                 }
-                val box = Parcel.box(dev, s.name, pair, to, body, radio = !without)
+                val box = Parcel.box(dev, s.name, pair, to, body, radio = !without && small == null)
                 Parcel.pack(family().unhex(), now(), box).also { air.carry(Carried(Parcel.id(it), it.size, now(), box)) }
             }
             // Before it is offered: it can be taken at once.
@@ -161,11 +161,13 @@ internal class NearbyMessages(
     /** Whether the parcel with an id that starts like this is here. */
     fun has(start: String) = nearby.parcels.list().any { it.id.startsWith(start) }
     /** A radio is here now, or someone new listens to it: what this phone carries already may be of use there. */
-    suspend fun carryAll() {
+    suspend fun carryAll() { for (c in carried()) air.carry(c) }
+    /** What this phone carries that would fit on the air, from after [since] in seconds. */
+    fun carried(since: Long = 0): List<Carried> = buildList {
         val families = listOfNotNull(family(), store["channel_old"]).map { it.unhex() }
-        for (o in nearby.parcels.list()) if (o.size <= MeshFiles.MAX_BYTES) {
+        for (o in nearby.parcels.list()) if (o.size <= MeshFiles.MAX_BYTES && o.created > since) {
             val body = runCatching { Parcel.open(families, nearby.parcels.file(o.id).readBytes()) }.getOrNull() ?: continue
-            air.carry(Carried(o.id, o.size, o.created, body))
+            add(Carried(o.id, o.size, o.created, body))
         }
     }
 

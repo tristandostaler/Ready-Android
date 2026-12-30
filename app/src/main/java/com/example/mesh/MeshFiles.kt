@@ -13,8 +13,10 @@ class MeshFile(val id: String, val time: Long, val sender: String, val name: Str
  * whoever misses some can ask for them. In a channel a piece is data of type [MeshAppData.READY]; to one person it is text, `rf1:` and basE91.
  */
 object MeshFiles {
-    /** Bytes of a file after compression. Fifty messages is already minutes on the air, which everyone nearby shares. */
-    const val MAX_BYTES = 8000
+    /** Bytes of a file after compression: what fits in 255 pieces, also when they go as text. */
+    const val MAX_BYTES = 23_000
+    /** A sealed picture up to this size goes as it is, and a larger one as a small copy. */
+    const val PICTURE_BYTES = 6500
     const val TEXT_PREFIX = "rf1:"
     private const val KIND_PIECE = 0x11
     private const val KIND_MISSING = 0x12
@@ -22,6 +24,8 @@ object MeshFiles {
     private const val KIND_HELLO = 0x14
     /** Versions before 1.66 ignore it. */
     private const val KIND_PARCEL = 0x15
+    /** From 1.67. */
+    private const val KIND_HAVE = 0x16
     /** The type of a message too long for one packet, which travels as a file. */
     const val LONG_TEXT = "text/x-ready-message"
     private const val HEAD = 7
@@ -36,6 +40,8 @@ object MeshFiles {
         class Missing(val id: String, val indexes: List<Int>) : Packet()
         /** [name] no longer shares a position. */
         class Stopped(val name: String) : Packet()
+        /** [name] has these of what was said after [since], and may lack the rest. [ids]: 8 hex digits each. */
+        class Have(val name: String, val since: Long, val ids: List<String>) : Packet()
         /** The radio of [name] in the family has the public key [key]: others can now write to them directly. */
         class Hello(val name: String, val key: String, val radioName: String) : Packet()
     }
@@ -73,7 +79,15 @@ object MeshFiles {
         return parts.mapIndexed { i, p -> ByteWriter().u8(KIND_PARCEL).bytes(id.unhex()).u8(i).u8(parts.size).bytes(p).done() }
     }
 
-    fun missing(id: String, indexes: List<Int>) = ByteWriter().u8(KIND_MISSING).bytes(id.unhex()).bytes(indexes.take(150).map { it.toByte() }.toByteArray()).done()
+    fun missing(id: String, indexes: List<Int>) = ByteWriter().u8(KIND_MISSING).bytes(id.unhex()).bytes(indexes.take(80).map { it.toByte() }.toByteArray()).done()
+    /** [all]: ids and times, newest first. Those that do not fit in [room] are left out, and so is their time. [since]: when they all fit. */
+    fun have(name: String, since: Long, all: List<Pair<String, Long>>, room: Int): ByteArray {
+        val n = fitUtf8(name, 40)
+        val fit = (room - 6 - n.size) / 4
+        val w = ByteWriter().u8(KIND_HAVE).u32(all.getOrNull(fit)?.second ?: since).u8(n.size).bytes(n)
+        all.take(fit).forEach { w.bytes(it.first.unhex()) }
+        return w.done()
+    }
     fun stopped(name: String) = ByteWriter().u8(KIND_STOPPED).bytes(fitUtf8(name, 60)).done()
     fun hello(name: String, key: String, radioName: String) = fitUtf8(name, 60).let { ByteWriter().u8(KIND_HELLO).bytes(key.unhex()).u8(it.size).bytes(it).bytes(fitUtf8(radioName, 32)).done() }
 
@@ -86,6 +100,7 @@ object MeshFiles {
                 Packet.Piece(id, i, total, r.rest(), kind == KIND_PARCEL)
             }
             KIND_MISSING -> Packet.Missing(r.bytes(4).hex(), r.rest().map { it.toInt() and 0xFF })
+            KIND_HAVE -> { val since = r.u32(); val name = strictUtf8(r.bytes(r.u8())); Packet.Have(name, since, r.rest().asList().chunked(4).filter { it.size == 4 }.map { it.toByteArray().hex() }) }
             KIND_STOPPED -> Packet.Stopped(strictUtf8(r.rest()))
             KIND_HELLO -> { val key = r.bytes(32).hex(); val name = strictUtf8(r.bytes(r.u8())); Packet.Hello(name, key, strictUtf8(r.rest())) }
             else -> throw MeshFormatException("from a newer Ready")

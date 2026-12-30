@@ -66,12 +66,16 @@ settings, which you choose with the MeshCore app. Then, on each phone:
 |---|---|
 | Messages | To the family's channel, or directly to one person, with a confirmation |
 | Positions | While **Share my position** is on: every 10 minutes, or after 3 if you moved more than 500 m, or at once with **Send now by MeshCore** |
-| Pictures and files | Pictures are shrunk to about 5 KB, other files can be about 8 KB; allow a few minutes. The full picture goes through the Hub |
+| Pictures and files | Pictures are shrunk to about 5 KB, other files can be about 23 KB after compression; allow a few minutes, or a quarter of an hour for the largest. The full picture goes through the Hub |
 
 Everything Ready sends is compressed with MCMP v3. Of the other MeshCore apps, only MeshCore Open Advanced can read such texts; the paper clip
 in a conversation turns compression off. Files and pictures can be read only by Ready. Phones that have both a radio and the Hub pass the family's radio messages on to the Hub.
 
-A radio keeps some messages for a phone that is away from it, but a radio that is off or out of range misses what is sent. Messages to one person say when they were not confirmed, so you can send them again.
+A radio keeps some messages for a phone that is away from it, but a radio that is off or out of range misses what is sent. Messages to one person say when they were not confirmed.
+
+From version 1.67 on, what was missed is sent again by itself once a radio is back on or in range: the family's messages and files of the last day, by any phone that has them, and
+messages to one person that their radio did not confirm. For this, the phones now and then say by radio which messages they have: when a radio connects, when someone is heard again
+after half an hour, and every half hour to three hours while nobody is heard, so it can take that long to notice. Messages sent only through the Hub are left out.
 
 ## Nearby phones (optional)
 
@@ -94,13 +98,13 @@ Phones also pass on where others are, as they got it from the Hub or by radio (v
 chose to share only through the Hub or only by MeshCore: it stays within the family's key, and a position kept off the Hub stays off it.
 
 A phone that also has a MeshCore radio passes on by radio what it gets from nearby phones, and the other way around, so two groups far apart stay in touch. By radio go the family's
-texts of the last 6 hours and positions (as often as with one's own radio), when the Hub does not reach everyone. From version 1.66 on, these go too:
+texts of the last day and positions (as often as with one's own radio), when the Hub does not reach everyone. From version 1.66 on, these go too:
 
-- **pictures and files for the family**: pictures as a small copy, other files up to about 8 KB. Larger ones stay with nearby phones and the Hub;
+- **pictures and files for the family**: pictures as a small copy, other files up to about 23 KB. Larger ones stay with nearby phones and the Hub;
 - **messages to one person**, also pictures and small files, and the confirmation that they arrived. The phones and radios on the way cannot read them. Not those you send with
   **Nearby phones** chosen. The person needs no radio, only a phone near someone who has one. The first message waits until their phone's key has come by, also by radio.
 
-Radio is slow and shared, so a phone passes on at most about 200 packets of these in an hour (a picture is about 35). Phones with a radio need version 1.66 for messages to one person.
+There is no limit on how much a phone passes on. Radio is slow and shared with everyone nearby (a picture is about 35 packets), so many files can keep it busy. Phones with a radio need version 1.66 for messages to one person.
 
 **Relay with other families** (version 1.65 or later, off until you turn it on, under **Nearby phones**) makes a larger mesh, as in Bitchat: over Bluetooth, any phone with Ready that has it on
 carries your family's messages and positions farther, and yours carries theirs. They stay sealed with the family's key, so nobody can read what they carry or see whose it is. It is kept for two days at most, in up to

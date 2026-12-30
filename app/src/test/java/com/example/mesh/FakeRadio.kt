@@ -16,6 +16,8 @@ class FakeAir {
 
 class FakeRadio(private val air: FakeAir, var name: String, seed: Int, private val version: Int = 11) {
     val key = ByteArray(32) { (seed * 7 + it).toByte() }
+    /** Out of range of everyone. */
+    @Volatile var away = false
     val contacts = LinkedHashMap<String, String>()
     val channels = Array(8) { "" to ByteArray(16) }
     private val waiting = ArrayDeque<ByteArray>()
@@ -63,7 +65,7 @@ class FakeRadio(private val air: FakeAir, var name: String, seed: Int, private v
                 val ack = ByteWriter().u32(time * 4 + attempt).done()
                 val n = air.nodes.find { it.key.hex().startsWith(to) }
                 // Like firmware: only from someone it knows.
-                if (n != null && key.hex() in n.contacts && air.heard()) {
+                if (n != null && !away && !n.away && key.hex() in n.contacts && air.heard()) {
                     n.deliver(ByteWriter().u8(16).u8(20).u16(0).bytes(key.copyOf(6)).u8(0xFF).u8(0).u32(time).bytes(text.toByteArray()).done())
                     if (loseConfirmations > 0) loseConfirmations-- else push?.invoke(ByteWriter().u8(0x82).bytes(ack).u32(120).done())
                 }
@@ -74,7 +76,7 @@ class FakeRadio(private val air: FakeAir, var name: String, seed: Int, private v
     }
 
     private fun others(to: (FakeRadio, Int) -> Unit): (ByteArray) -> Unit = { k ->
-        air.nodes.filter { it !== this }.forEach { n -> n.channels.indexOfFirst { it.second.contentEquals(k) }.takeIf { it >= 0 }?.let { to(n, it) } }
+        air.nodes.filter { it !== this && !away && !it.away }.forEach { n -> n.channels.indexOfFirst { it.second.contentEquals(k) }.takeIf { it >= 0 }?.let { to(n, it) } }
     }
 
     fun link(): MeshLink = object : MeshLink {

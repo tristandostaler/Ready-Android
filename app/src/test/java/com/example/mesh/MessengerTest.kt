@@ -63,11 +63,11 @@ class MessengerTest {
     @After fun end() { scope.cancel(); hub?.server?.stop(0) }
     private var hub: FakeHub? = null
 
-    private inner class Phone(val name: String, val radio: FakeRadio?, val hubUrl: String? = null, route: Route = Route.AUTO) {
+    private inner class Phone(val name: String, val radio: FakeRadio?, val hubUrl: String? = null, route: Route = Route.AUTO, silence: Long = 1_800_000, key: String? = null) {
         val choices = MutableStateFlow(MessagingSettings(name, MessageIds.hash(name).repeat(2), if (radio != null) "tcp:radio:1" else "", "", route, route))
         @Volatile var reachable = true
         val news = java.util.Collections.synchronizedList(mutableListOf<ChatMessage>())
-        val store = MessageStore(context, folder.newFolder())
+        val store = MessageStore(context, folder.newFolder()).apply { key?.let { this["channel"] = it } }
         val m = Messenger(
             context, scope, ReadyApiClient(),
             object : HubVault.Hub {
@@ -81,7 +81,7 @@ class MessengerTest {
                 override suspend fun hasHub() = hubUrl != null
                 override suspend fun setRadio(address: String, name: String) { choices.value = choices.value.copy(radio = address, radioName = name) }
             },
-            link = { radio!!.link() }, onNew = { _, _, m -> news += m }, pieceEvery = 5, askAfter = 1500, store = store
+            link = { radio!!.link() }, onNew = { _, _, m -> news += m }, pieceEvery = 5, askAfter = 1500, relayAfter = 200L..700L, silence = silence, store = store
         )
         suspend fun on() = apply { scope.launch { m.runRadio(200) }; until("radio of $name") { m.radio.value.status == RadioState.Status.ON } }
         fun chat(c: String) = store.list(c, 100)
@@ -99,6 +99,75 @@ class MessengerTest {
         assertEquals("a671ce3665afbdce", MessageIds.uid("Zoé Roy", false, 1790000000, "On arrive à 17 h 💧"))
         assertEquals("a671ce3665afbdce", MessageIds.uid("  zoe\u0301  ROY ", false, 1790000000, "On arrive à 17 h 💧"))
         assertEquals("fdb83e0e0a49670a", MessageIds.uid("Alex", true, 1790000000, "file:0a0b0c0d"))
+    }
+
+    @Test
+    fun whatWasMissedComesWhenARadioIsBack() = runBlocking {
+        val ra = FakeRadio(air, "Alex", 1); val rb = FakeRadio(air, "Zoé", 2); val rc = FakeRadio(air, "Sam", 3)
+        val key = "ab".repeat(16)
+        val a = Phone("Alex", ra, silence = 3000, key = key).on(); val c = Phone("Sam", rc, silence = 3000, key = key).on(); val b = Phone("Zoé", rb, silence = 3000, key = key).on()
+        until("know each other") { knows(a, "Zoé") && knows(b, "Alex") && knows(c, "Zoé") }
+        rb.away = true
+        for (i in 1..3) a.m.sendText(Chats.FAMILY, "News $i", Route.AUTO)
+        val note = File(folder.root, "note.bin").apply { writeBytes(ByteArray(12_000).also { java.util.Random(4).nextBytes(it) }) }
+        a.m.sendFile(Chats.FAMILY, Uri.fromFile(note), Route.AUTO).getOrThrow()
+        a.m.sendText(Chats.FAMILY, "Not for the others", Route.AUTO)
+        a.m.sendText(Chats.person("Zoé"), "Only for you", Route.AUTO)
+        b.m.sendText(Chats.FAMILY, "Where are you?", Route.AUTO)
+        until("Sam has all", 30) { c.chat(Chats.FAMILY).count { (it.file?.have ?: 1) > 0 } == 5 }
+        until("not confirmed", 40) { a.chat(Chats.person("Zoé")).single().mesh == Sent.FAILED }
+        c.m.delete(c.chat(Chats.FAMILY).first { it.text == "News 2" })
+        assertTrue(b.texts() == listOf("Where are you?"))
+
+        // Nobody writes anything: the phones find out by themselves.
+        rb.away = false
+        until("caught up", 45) { b.chat(Chats.FAMILY).count { (it.file?.have ?: 1) > 0 } == 6 && "Where are you?" in a.texts() && "Where are you?" in c.texts() }
+        until("to one person", 30) { b.texts(Chats.person("Alex")) == listOf("Only for you") && a.chat(Chats.person("Zoé")).single().mesh == Sent.CONFIRMED }
+        delay(2000)
+        assertEquals("once each, and not what was deleted", listOf(6, 6, 5), listOf(a, b, c).map { it.chat(Chats.FAMILY).size })
+        assertEquals(listOf("Alex"), b.chat(Chats.FAMILY).filter { !it.mine }.map { it.from }.distinct())
+    }
+
+    @Test
+    fun aRadioThatWasOffAsksWhenItConnects() = runBlocking {
+        val a = Phone("Alex", FakeRadio(air, "Alex", 1), silence = 6000, key = "ab".repeat(16)).on()
+        for (i in 1..40) a.m.sendText(Chats.FAMILY, "Message number $i", Route.AUTO)
+        val hubOnly = a.store.add(ChatMessage(0, Chats.FAMILY, "ab".repeat(8), true, "Alex", System.currentTimeMillis() / 1000, "Hub only", null, Sent.CONFIRMED, Sent.NO, "HUB", false, ""), "Family")
+        assertTrue(hubOnly != null)
+        until("said") { a.chat(Chats.FAMILY).count { it.mesh == Sent.SENT } == 40 }
+        val b = Phone("Zoé", FakeRadio(air, "Zoé", 2), silence = 6000, key = "ab".repeat(16)).on()
+        until("all of it, though it does not fit in one list", 30) { b.texts().size == 40 }
+        delay(1000)
+        assertFalse("Hub only" in b.texts())
+    }
+
+    @Test
+    fun rollCallIsRareWhenNothingIsNew() {
+        var t = 1_000_000_000L
+        val min = 60_000L
+        val r = com.example.data.repository.RollCall(1L..1L, 30 * min) { t }
+        fun count(minutes: Int, each: () -> Unit = {}): Int { var n = 0; repeat(minutes) { t += min; if (r.isDue(alone = true)) { n++; r.said() }; each() }; return n }
+        assertFalse(r.isDue(true))
+        r.connected()
+        assertEquals("once at first", 1, count(5))
+        assertTrue("seldom while alone", count(24 * 60) in 6..12)
+        r.heard("Zoé")
+        assertEquals("someone is back", 1, count(2))
+        assertEquals("not while they are heard", 0, count(25) { r.heard("Zoé") })
+        r.same("Zoé"); r.arrived(t - 3600 * 1000)
+        assertEquals("and once more when old ones came", 1, count(20))
+    }
+
+    @Test
+    fun aListOfMessagesFitsAndSaysFromWhen() {
+        val all = (50 downTo 1).map { "%08x".format(it) to 1000L + it }
+        val few = MeshFiles.read(MeshFiles.have("Zoé", 900, all.takeLast(3), 165)) as MeshFiles.Packet.Have
+        assertEquals(listOf("Zoé", 900L, 3), listOf(few.name, few.since, few.ids.size))
+        val many = MeshFiles.have("Zoé", 900, all, 165)
+        assertTrue(many.size <= 165)
+        val p = MeshFiles.read(many) as MeshFiles.Packet.Have
+        assertEquals(all.first { it.first !in p.ids }.second, p.since)
+        assertEquals(all.take(p.ids.size).map { it.first }, p.ids)
     }
 
     @Test
@@ -191,7 +260,7 @@ class MessengerTest {
         a.m.sendFile(Chats.person("Zoé"), Uri.fromFile(note), Route.MESH).getOrThrow()
         until("file to one person", 40) { b.chat(Chats.person("Alex")).any { it.file?.name == "list.txt" } }
         assertEquals(note.readText(), b.store.file(b.chat(Chats.person("Alex")).single().file!!.tag).readText())
-        val big = File(folder.root, "big.bin").apply { writeBytes(ByteArray(20_000).also { java.util.Random(1).nextBytes(it) }) }
+        val big = File(folder.root, "big.bin").apply { writeBytes(ByteArray(30_000).also { java.util.Random(1).nextBytes(it) }) }
         assertTrue(a.m.sendFile(Chats.FAMILY, Uri.fromFile(big), Route.MESH).exceptionOrNull()!!.message!!.contains("Too large"))
     }
 

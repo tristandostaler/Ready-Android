@@ -102,18 +102,17 @@ object MeshRules {
 
 /**
  * Takes what nearby phones brought to the radio. Several phones with a radio may have it: each waits a different moment, and stays silent when another was first. The air is
- * shared, so nothing old goes out, and only so much in an hour. Texts and positions fit in one packet each; everything else is a [Load], sent in pieces.
+ * shared, so nothing old goes out, and nothing twice unless someone lacks it. Texts and positions fit in one packet each; everything else is a [Load], sent in pieces.
  */
 internal class AirRelay(private val store: com.example.data.local.MessageStore, private val wait: LongRange) {
     /** [uid]: of a message; null for a position. */
-    class Out(val uid: String?, val from: String, val text: String, val time: Long, val due: Long, val fix: PositionFix?)
+    class Out(val uid: String?, val from: String, val text: String, val time: Long, val due: Long, val fix: PositionFix?, /** Someone lacks it: also when it was said before. */ val again: Boolean = false)
     private val out = LinkedHashMap<String, Out>()
     private val places = HashMap<String, Pair<PositionFix, Long>>()
-    private val times = ArrayDeque<Long>()
 
-    @Synchronized fun message(uid: String, from: String, text: String, time: Long) {
+    @Synchronized fun message(uid: String, from: String, text: String, time: Long, again: Boolean = false, after: Long = 0) {
         val now = System.currentTimeMillis()
-        if (text.isNotBlank() && now / 1000 - time < FRESH_S) out[uid] = Out(uid, from, text, time, now + wait.random(), null)
+        if (text.isNotBlank() && now / 1000 - time < FRESH_S) out[uid] = Out(uid, from, text, time, now + wait.random() + after, null, again)
     }
     @Synchronized fun position(p: Messenger.HeardPosition, forHub: Boolean) {
         val now = System.currentTimeMillis()
@@ -142,14 +141,12 @@ internal class AirRelay(private val store: com.example.data.local.MessageStore, 
     /** What is due now. It is not offered again. */
     @Synchronized fun next(): Out? {
         val now = System.currentTimeMillis()
-        while (times.isNotEmpty() && now - times.first() > 3600_000L) times.removeFirst()
         val e = out.entries.firstOrNull { it.value.due <= now } ?: return null
         out.remove(e.key)
-        return e.value.takeIf { times.size < PER_HOUR }
+        return e.value
     }
     @Synchronized fun sent(o: Out) {
         val now = System.currentTimeMillis()
-        times.addLast(now)
         if (o.fix != null) {
             val key = MessageIds.personKey(o.from)
             places["p:$key"] = o.fix to now
@@ -165,14 +162,13 @@ internal class AirRelay(private val store: com.example.data.local.MessageStore, 
      * [key]: the message's uid, or the parcel's id. [piece]: the id its pieces carry. [from]: who wrote it. [phone]: of whom it is; [to]: the phones it is for.
      * [message]: where a [Kind.FILE] is in the store.
      */
-    class Load(val kind: Kind, val key: String, val piece: String, val size: Int, val time: Long, val from: String, val phone: String = "", val to: Set<String> = emptySet(), val message: Long = 0) {
+    class Load(val kind: Kind, val key: String, val piece: String, val size: Int, val time: Long, val from: String, val phone: String = "", val to: Set<String> = emptySet(), val message: Long = 0, val again: Boolean = false) {
         var due = 0L
     }
     private val loads = LinkedHashMap<String, Load>()
-    private val pieces = ArrayDeque<Pair<Long, Int>>()
 
     @Synchronized fun load(l: Load) {
-        if (!fresh(l) || l.key in loads || l.kind != Kind.HELLO && l.piece in names("air_done")) return
+        if (!fresh(l) || l.key in loads || l.kind != Kind.HELLO && !l.again && l.piece in names("air_done")) return
         loads[l.key] = l.apply { due = System.currentTimeMillis() + wait.random() }
     }
     private fun fresh(l: Load) = System.currentTimeMillis() / 1000 - l.time < if (l.kind == Kind.HELLO) com.example.nearby.Parcel.KEEP_S else FRESH_S
@@ -182,17 +178,15 @@ internal class AirRelay(private val store: com.example.data.local.MessageStore, 
         val l = loads.values.find { it.piece == piece } ?: return
         if (last) drop(l) else l.due = maxOf(l.due, System.currentTimeMillis() + 2 * wait.last)
     }
-    /** The smallest one that is due, when there is room for it in this hour. It stays until [drop]. */
+    /** The smallest one that is due. It stays until [drop]. */
     @Synchronized fun dueLoad(): Load? {
         val now = System.currentTimeMillis()
         loads.values.removeAll { !fresh(it) }
-        while (pieces.isNotEmpty() && now - pieces.first().first > 3600_000L) pieces.removeFirst()
-        val used = pieces.sumOf { it.second }
-        return loads.values.filter { it.due <= now }.minByOrNull { it.size }?.takeIf { used == 0 || used + it.size / 150 < PIECES_PER_HOUR }
+        return loads.values.filter { it.due <= now }.minByOrNull { it.size }
     }
     @Synchronized fun later(l: Load, ms: Long) { l.due = System.currentTimeMillis() + ms }
     @Synchronized fun drop(l: Load) { loads.remove(l.key) }
-    @Synchronized fun sent(l: Load, n: Int) { drop(l); pieces.addLast(System.currentTimeMillis() to n); if (l.kind == Kind.HELLO) saidHello(l.phone, l.from) else done(l.piece) }
+    @Synchronized fun sent(l: Load) { drop(l); if (l.kind == Kind.HELLO) saidHello(l.phone, l.from) else done(l.piece) }
     /** It was on the air: not again, also after a restart. */
     @Synchronized fun done(piece: String) { loads.values.removeAll { it.piece == piece }; save("air_done", (names("air_done") - piece + piece).toList().takeLast(200).toSet()) }
     /** Milliseconds until something may be due. */
@@ -212,5 +206,39 @@ internal class AirRelay(private val store: com.example.data.local.MessageStore, 
     private fun names(k: String) = store[k]?.split("\n")?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
     private fun save(k: String, v: Set<String>) { if (v != names(k)) store[k] = v.joinToString("\n").ifEmpty { null } }
 
-    private companion object { const val FRESH_S = 6 * 3600L; const val PER_HOUR = 30; const val PIECES_PER_HOUR = 200; const val HELLO_MS = 3 * 86400_000L }
+    companion object { const val FRESH_S = 86400L; private const val HELLO_MS = 3 * 86400_000L }
+}
+
+/**
+ * When to say which messages this phone has, so that others send what it missed: after its radio connects, when someone is heard again after [silence], and now and then while
+ * nobody is heard, as only that finds out that somebody is back. Whoever hears a list that says the same as theirs keeps silent. Times in milliseconds.
+ */
+internal class RollCall(private val wait: LongRange, private val silence: Long, private val now: () -> Long = System::currentTimeMillis) {
+    private var due = 0L
+    private var asked = 0L
+    private var heard = 0L
+    private var quiet = silence
+    private val people = HashMap<String, Long>()
+
+    @Synchronized fun connected() { heard = now(); quiet = silence; due = now() + wait.random() }
+    @Synchronized fun heard(name: String) {
+        val t = now()
+        val before = people.put(MessageIds.personKey(name), t) ?: 0
+        heard = t; quiet = silence
+        if (t - before >= silence && t - asked >= silence / 3 && due == 0L) due = t + wait.random()
+    }
+    /** [name] has something that this phone has not. */
+    @Synchronized fun lacking() { if (due == 0L) due = maxOf(now() + wait.random(), asked + silence / 3) }
+    /** Someone just said what this phone would say. The longer nothing is new, the rarer it is said. */
+    @Synchronized fun same(name: String) {
+        val t = now()
+        if (t - heard >= quiet / 2) quiet = minOf(quiet * 2, silence * 6)
+        people[MessageIds.personKey(name)] = t; heard = t; due = 0
+    }
+    /** A message of [time] came. One from before this phone asked may not have been the only one: it asks again once no more come. */
+    @Synchronized fun arrived(time: Long) { if (asked > 0 && time < asked) due = now() + silence / 6 }
+    /** [alone]: whether silence may mean that someone is out of range. */
+    @Synchronized fun isDue(alone: Boolean): Boolean { val t = now(); return due in 1..t || alone && heard > 0 && t - maxOf(heard, asked) >= quiet }
+    @Synchronized fun said() { val t = now(); if (t - maxOf(heard, asked) >= quiet) quiet = minOf(quiet * 2, silence * 6); asked = t; due = 0 }
+    @Synchronized fun wait(most: Long) = if (due == 0L) most else (due - now()).coerceIn(20, most)
 }

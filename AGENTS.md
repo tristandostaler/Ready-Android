@@ -142,8 +142,10 @@ Everything is under `app/src/main/java/com/example/`.
 - **From nearby phones to the radio** (`AirRelay`): under the name and time of who wrote it, so that it is the same message everywhere. Only what the writer allows (`NearBody.Position.radio`), after a random wait, and not when another radio was first.
   Family files and long texts go as ordinary `MeshFiles` pieces with their writer's name, time and tag. What is sealed for one person (`NearBody.Box`), its confirmation (`Got`) and the phones' keys (`Hello`)
   go as the parcel itself (`MeshFiles.cutParcel`), which older versions ignore; `Messenger.delayOf` decides whether a radio is needed at all. A box that must not go by radio has `NearBody.NO_RADIO` among its keys.
-  Every parcel goes on the air once per phone (`air_done`), keys every 3 days (`air_hello`). Keep `PIECES_PER_HOUR`. A parcel sent by radio is not delivered: only `Got` says so.
-- **MeshCore:** airtime is scarce and shared with strangers. Do not send anything periodic beyond `MeshRules`, or more often. Never log the channel key, message texts or names,
+  Every parcel goes on the air once per phone (`air_done`) unless someone lacks it, keys every 3 days (`air_hello`). There is no hourly limit, by the user's choice. A parcel sent by radio is not delivered: only `Got` says so.
+- **Missed messages** (`RollCall`, `MeshFiles.have`, `Messenger.compare`): a phone says which messages of the last day it has; others send what is not in the list, after a random wait and unless another was first. Only what went by radio or
+  nearby phones is sent, never what was sent through the Hub alone. Deleted messages stay in the list (`air_deleted`), or they would come back.
+- **MeshCore:** the air is shared with strangers. Do not send anything periodic beyond `MeshRules` and `RollCall`, or more often. Never log the channel key, message texts or names,
   and never export the key. A radio has other channels and contacts: only use a free channel slot, and never remove any.
 - **Nearby phones:** only holders of the family's key are answered, except on open connections (`Nearby.run(open = true)`, only with "Relay with other families" on, off by default). There, anyone may be at the other end: say nothing
   of who this phone or its user is, bound whatever they send, and keep their parcels in `Nearby.others`, apart from the family's. Being taken by a stranger is not being delivered. A parcel of the same family message must have the same bytes on every phone (its id is their hash), so `Parcel.pack` stays deterministic:

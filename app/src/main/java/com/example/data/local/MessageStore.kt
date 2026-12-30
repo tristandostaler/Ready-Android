@@ -74,6 +74,10 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     )
     fun waitingForNear() = query("near = ${Sent.WAITING.ordinal}")
     fun byTag(tag: String) = query("file_tag = ?", tag)
+    /** What the family said after [time] and is whole on this phone. */
+    fun familySince(time: Long) = query("chat = 'family' AND time > ? AND (file_tag IS NULL OR have > 0)", "$time")
+    /** Messages of this phone to [chat] that only failed because the other radio was silent. */
+    fun unconfirmed(chat: String, error: String, since: Long) = query("chat = ? AND mine = 1 AND mesh = ${Sent.FAILED.ordinal} AND error = ? AND time > ?", chat, error, "$since", order = "time, id")
     /** Whether a piece of the family's file or long text [id] brings nothing new. */
     fun hasOfFamily(id: String) = byTag(id).any { it.file!!.have > 0 } || query("chat = 'family' AND file_tag IS NULL AND substr(uid, 1, 8) = ?", id).isNotEmpty()
 
