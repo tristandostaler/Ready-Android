@@ -436,10 +436,10 @@ class MessengerTest {
         assertEquals("a position is not a message", 0, b.chat(Chats.FAMILY).size)
         until("on the Hub") { h.people.size == 1 }
         assertEquals("Alex", h.people.values.single().getString("name"))
-        val said = air.packets
+        val said = air.said
         assertTrue(a.m.offerPosition(PositionFix(45.6, -73.5, 8.0, now + 1000), byHub = false))
         delay(200)
-        assertEquals("not again so soon", said, air.packets)
+        assertEquals("not again so soon", said, air.said)
         delay(1100) // the air has seconds
         a.m.offerPosition(PositionFix(45.7, -73.5, 8.0, now + 1000), byHub = false, now = true)
         until("sent now") { b.m.positions.first().single().lat == 45.7 }

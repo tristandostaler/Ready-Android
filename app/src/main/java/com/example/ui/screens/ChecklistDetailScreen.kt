@@ -738,7 +738,7 @@ private fun ListItemEditorDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = qty,
-                            onValueChange = { qty = it.filter { c -> c.isDigit() || c == '.' } },
+                            onValueChange = { qty = com.example.ui.components.decimalInput(it) },
                             label = { Text("Qty") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,

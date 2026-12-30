@@ -234,7 +234,7 @@ fun PowerScreen(
     onExerciseGenerator: (ReadyGenerator) -> Unit,
     onDeleteGenerator: (Long) -> Unit,
     onDeletePowerLoad: (Long) -> Unit,
-    onCreateDevice: (String, String, Int, Int, String) -> Unit,
+    onCreateDevice: (String, String, Int, Int, Double?, String) -> Unit,
     onUpdateDevice: (Long, String, String, Int, Int, Double?, String) -> Unit,
     onDeleteDevice: (Long) -> Unit,
     inventory: List<com.example.data.model.ReadyInventoryItem> = emptyList(),
@@ -646,7 +646,7 @@ fun PowerScreen(
                     }
                     OutlinedTextField(
                         value = watts,
-                        onValueChange = { watts = it.filter { c -> c.isDigit() || c == '.' } },
+                        onValueChange = { watts = com.example.ui.components.decimalInput(it) },
                         label = { Text("Draw Watts (optional)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -660,7 +660,7 @@ fun PowerScreen(
                     onClick = {
                         if (name.isNotBlank()) {
                             if (target == null) {
-                                onCreateDevice(name, batType, cells.toIntOrNull() ?: 2, qty.toIntOrNull() ?: 1, notes)
+                                onCreateDevice(name, batType, cells.toIntOrNull() ?: 2, qty.toIntOrNull() ?: 1, watts.toDoubleOrNull(), notes)
                             } else {
                                 onUpdateDevice(target.id, name, batType, cells.toIntOrNull() ?: 2, qty.toIntOrNull() ?: 1, watts.toDoubleOrNull(), notes)
                             }
@@ -1095,7 +1095,7 @@ fun ShoppingScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = qty,
-                            onValueChange = { qty = it.filter { c -> c.isDigit() || c == '.' } },
+                            onValueChange = { qty = com.example.ui.components.decimalInput(it) },
                             label = { Text("Qty") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,

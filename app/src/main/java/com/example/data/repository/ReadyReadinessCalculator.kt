@@ -196,7 +196,11 @@ object ReadyReadinessCalculator {
         equipmentDocs: List<com.example.data.model.ReadyEquipmentDoc> = emptyList(),
         powerLoads: List<com.example.data.model.ReadyPowerLoad> = emptyList(),
         powerSettings: ReadyNeeds.PowerSettings = ReadyNeeds.PowerSettings(),
-        crisisLog: List<com.example.data.model.ReadyCrisisLogEntry> = emptyList()
+        crisisLog: List<com.example.data.model.ReadyCrisisLogEntry> = emptyList(),
+        /** How many of the 4 ways to stay in touch (PACE) are filled in. */
+        paceCount: Int = 0,
+        /** Changes made here have not reached the Hub yet, so its scores are those of before. */
+        hubIsBehind: Boolean = false
     ): ReadyDashboardMetrics {
         val targetDays = settings.targetDays.coerceAtLeast(1)
         val petKinds = setOf("dog", "cat", "other_pet")
@@ -227,34 +231,30 @@ object ReadyReadinessCalculator {
         val totalScenarioSteps = scenarios.sumOf { it.totalCount }
         val doneScenarioSteps = scenarios.sumOf { it.doneCount }
         val plansScore: Double? = when {
-            scenarios.isEmpty() -> 0.0
-            totalScenarioSteps == 0 -> 0.35
+            totalScenarioSteps == 0 -> null
             else -> doneScenarioSteps.toDouble() / totalScenarioSteps.toDouble()
         }
 
         // Go-bags / Kits & Lists
-        val kitLists = lists.filter { it.list.kind != "shopping" }
+        val kitLists = lists.filter { it.list.kind == "kit" || it.list.kind == "packing" }
         val totalKitItems = kitLists.sumOf { it.totalCount }
         val checkedKitItems = kitLists.sumOf { it.checkedCount }
-        val kitsScore: Double? = if (totalKitItems == 0) 0.0 else checkedKitItems.toDouble() / totalKitItems.toDouble()
+        val kitsScore: Double? = if (totalKitItems == 0) null else checkedKitItems.toDouble() / totalKitItems.toDouble()
 
         // Documents
         // Same as the Hub: each document scores the checks that apply to it (weighted),
         // and the area is the priority-weighted mean (critical 3, high 2, normal 1, low 0.5).
         val docPriorityW = mapOf("critical" to 3.0, "high" to 2.0, "normal" to 1.0, "low" to 0.5)
         val scoredDocs = documents.mapNotNull { d -> d.score()?.let { it to (docPriorityW[d.priority.lowercase()] ?: 1.0) } }
-        val docsScore: Double? = if (documents.isEmpty()) 0.0 else if (scoredDocs.isEmpty()) null else {
+        val docsScore: Double? = if (scoredDocs.isEmpty()) null else {
             scoredDocs.sumOf { it.first * it.second } / scoredDocs.sumOf { it.second }
         }
 
         // Comms
-        val hasIce = contacts.any { it.isIce }
-        val commsScore = listOf(
-            if (contacts.isNotEmpty()) 0.35 else 0.0,
-            if (hasIce) 0.2 else 0.0,
-            if (meetingPoints.isNotEmpty()) 0.25 else 0.0,
-            if (radioChannels.isNotEmpty()) 0.2 else 0.0
-        ).sum().coerceIn(0.0, 1.0)
+        val commsScore = 0.4 * min(1.0, contacts.size / 3.0) +
+            (if (contacts.any { it.role == "out-of-area" }) 0.2 else 0.0) +
+            0.2 * min(1.0, meetingPoints.size / 2.0) +
+            0.2 * (paceCount / 4.0)
 
         // Power & Batteries: battery types covered for the target days, and how long the power stations
         // keep the essentials running (same as the Hub's readiness()).
@@ -274,19 +274,15 @@ object ReadyReadinessCalculator {
         // Maintenance tasks
         val openTasks = tasks.filter { !it.done }
         val overdueTasks = tasks.filter { it.isOverdue }
-        val maintenanceScore: Double? = if (tasks.isEmpty()) null else {
-            val doneRatio = tasks.count { it.done }.toDouble() / tasks.size.toDouble()
-            val overduePenalty = (overdueTasks.size * 0.15).coerceAtMost(0.5)
-            (doneRatio - overduePenalty).coerceIn(0.0, 1.0)
-        }
+        val maintenanceScore: Double? = if (openTasks.isEmpty()) null else 1.0 - overdueTasks.size.toDouble() / openTasks.size
 
         // Skills
         val skillsScore: Double? = if (skills.isEmpty()) null else {
             skills.map { it.levelScore.toDouble() }.average()
         }
 
-        // Blend with server dashboard areas if cached
-        val serverAreaByKey = serverDash?.areas?.associateBy { it.key.lowercase() }.orEmpty()
+        // The Hub's own scores, while they are of the same plan. Only the Hub knows which documents have a copy in the vault.
+        val serverAreaByKey = serverDash?.areas?.associateBy { it.key.lowercase() }.orEmpty().filterKeys { !hubIsBehind || it == "documents" }
         fun resolveScore(key: String, local: Double?): Double? =
             serverAreaByKey[key]?.scorePercent?.let { it / 100.0 } ?: local
         fun resolveDetail(key: String, local: String): String =
@@ -295,10 +291,10 @@ object ReadyReadinessCalculator {
         val allAreas = listOf(
             ReadyAreaMetric("water", "Water", resolveScore("water", waterScore), resolveDetail("water", if (members.isEmpty()) "Add household members" else "${"%.1f".format(waterDaysCovered)} of $targetDays days"), "supplies_water"),
             ReadyAreaMetric("food", "Food", resolveScore("food", foodScore), resolveDetail("food", if (members.isEmpty()) "Add household members" else "${"%.1f".format(foodDaysCovered)} of $targetDays days"), "supplies_food"),
-            ReadyAreaMetric("plans", "Plans", resolveScore("plans", plansScore), resolveDetail("plans", "${scenarios.size} scenarios · $doneScenarioSteps/$totalScenarioSteps do-now"), "scenarios"),
-            ReadyAreaMetric("kits", "Go-bags", resolveScore("kits", kitsScore), resolveDetail("kits", "$checkedKitItems/$totalKitItems items packed"), "checklists"),
+            ReadyAreaMetric("plans", "Plans", resolveScore("plans", plansScore), resolveDetail("plans", if (totalScenarioSteps == 0) "Add a scenario plan" else "$doneScenarioSteps/$totalScenarioSteps prep steps done"), "scenarios"),
+            ReadyAreaMetric("kits", "Go-bags", resolveScore("kits", kitsScore), resolveDetail("kits", if (totalKitItems == 0) "Build a go-bag" else "$checkedKitItems/$totalKitItems items packed"), "checklists"),
             ReadyAreaMetric("documents", "Documents", resolveScore("documents", docsScore), resolveDetail("documents", if (documents.isEmpty()) "Add documents to print" else "${documents.count { it.isComplete }}/${scoredDocs.size} complete"), "documents"),
-            ReadyAreaMetric("comms", "Comms plan", resolveScore("comms", commsScore), resolveDetail("comms", "${contacts.size} contacts · ${radioChannels.size} ch"), "comms"),
+            ReadyAreaMetric("comms", "Comms plan", resolveScore("comms", commsScore), resolveDetail("comms", "${contacts.size} contacts · ${meetingPoints.size} meeting points"), "comms"),
             ReadyAreaMetric("power", "Batteries", resolveScore("power", powerScore), resolveDetail("power", powerArea.detail), "power"),
             ReadyAreaMetric("cash", "Cash", resolveScore("cash", cashScore), resolveDetail("cash", "${cashHave.roundToInt()} / ${cashTarget.roundToInt()} ${settings.currency}"), "cash"),
             ReadyAreaMetric("maintenance", "Maintenance", resolveScore("maintenance", maintenanceScore), resolveDetail("maintenance", if (overdueTasks.isNotEmpty()) "${overdueTasks.size} overdue" else "${openTasks.size} open"), "tasks"),
@@ -306,11 +302,11 @@ object ReadyReadinessCalculator {
         )
         val areas = allAreas.filter { customize.isAreaVisible(it.key) }
 
-        // Weighted overall readiness (weighted toward water & food like Ready's calc.mjs)
+        // The Hub's weights (WEIGHTS in server/calc.mjs): water and food count most.
         val weights = mapOf(
-            "water" to 2.4, "food" to 2.2, "plans" to 1.2, "kits" to 1.2,
-            "documents" to 0.9, "comms" to 1.0, "power" to 1.0, "cash" to 0.8,
-            "maintenance" to 0.8, "skills" to 0.7
+            "water" to 2.0, "food" to 2.0, "plans" to 1.5, "kits" to 1.5,
+            "documents" to 1.0, "comms" to 1.0, "power" to 1.0, "cash" to 1.0,
+            "maintenance" to 0.5, "skills" to 0.5
         )
         var weightedSum = 0.0
         var totalWeight = 0.0
@@ -321,7 +317,7 @@ object ReadyReadinessCalculator {
             totalWeight += w
         }
         val localOverall = if (totalWeight > 0.0) (weightedSum / totalWeight).coerceIn(0.0, 1.0) else 0.0
-        val overall = if (customize.hiddenModules.isEmpty()) {
+        val overall = if (customize.hiddenModules.isEmpty() && !hubIsBehind) {
             serverDash?.overallPercent?.let { it / 100.0 } ?: localOverall
         } else {
             localOverall

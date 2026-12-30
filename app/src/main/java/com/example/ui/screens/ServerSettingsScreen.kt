@@ -197,7 +197,7 @@ fun ServerSettingsScreen(
     var waterPerPersonText by remember { mutableStateOf(householdSettings.waterPerPersonL.toString()) }
     var kcalPerPersonText by remember { mutableStateOf(householdSettings.kcalPerPerson.toString()) }
     var expiryWarnText by remember { mutableStateOf(householdSettings.expiryWarnDays.toString()) }
-    var cashTargetText by remember { mutableStateOf(householdSettings.cashTarget.roundToInt().toString()) }
+    var cashTargetText by remember { mutableStateOf(com.example.ui.components.numberText(householdSettings.cashTarget)) }
     var currency by remember { mutableStateOf(householdSettings.currency) }
     var units by remember { mutableStateOf(householdSettings.units) }
 
@@ -364,7 +364,7 @@ fun ServerSettingsScreen(
         waterPerPersonText = householdSettings.waterPerPersonL.toString()
         kcalPerPersonText = householdSettings.kcalPerPerson.toString()
         expiryWarnText = householdSettings.expiryWarnDays.toString()
-        cashTargetText = householdSettings.cashTarget.roundToInt().toString()
+        cashTargetText = com.example.ui.components.numberText(householdSettings.cashTarget)
         currency = householdSettings.currency
         units = householdSettings.units
     }
@@ -707,7 +707,7 @@ fun ServerSettingsScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
                                     value = waterPerPersonText,
-                                    onValueChange = { waterPerPersonText = it.filter { c -> c.isDigit() || c == '.' } },
+                                    onValueChange = { waterPerPersonText = com.example.ui.components.decimalInput(it) },
                                     label = { Text("Water L/p/day") },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     singleLine = true,
@@ -736,7 +736,7 @@ fun ServerSettingsScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
                                     value = cashTargetText,
-                                    onValueChange = { cashTargetText = it.filter { c -> c.isDigit() } },
+                                    onValueChange = { cashTargetText = com.example.ui.components.decimalInput(it) },
                                     label = { Text("Cash goal") },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     singleLine = true,

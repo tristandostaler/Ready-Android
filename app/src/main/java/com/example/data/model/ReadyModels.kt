@@ -9,6 +9,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 object ReadyCollections {
     const val MEMBERS = "members"
@@ -130,9 +131,13 @@ object ReadyDateUtil {
     }
 
     fun nowIsoUtc(): String {
-        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
         return fmt.format(Date())
     }
+
+    /** "2026-12-30 14:05", here and now, for a moment written as ISO date-time. What is not one is shown as it is. */
+    fun localDateTime(iso: String): String =
+        iso.takeIf { Regex("(Z|[+-]\\d{2}:?\\d{2})$").containsMatchIn(it.trim()) }?.let { HubAlerts.isoMillis(it) }?.let { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(it)) } ?: iso.replace('T', ' ').take(16)
 
     fun millisToIsoDate(millis: Long): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -148,6 +153,11 @@ object ReadyDateUtil {
             null
         }
     }
+
+    // Android's date picker speaks of days as their start in UTC, which is another day in many time zones.
+    private fun utcDay() = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false; timeZone = java.util.TimeZone.getTimeZone("UTC") }
+    fun pickerMillis(iso: String?): Long? = iso?.trim()?.take(10)?.let { runCatching { utcDay().parse(it)?.time }.getOrNull() }
+    fun pickerDate(millis: Long): String = utcDay().format(Date(millis))
 
     fun daysUntilIsoDate(iso: String?, nowMillis: Long = System.currentTimeMillis()): Long? {
         val target = isoDateToMillis(iso) ?: return null
@@ -956,7 +966,7 @@ data class ServerDashboardCache(
                 val overall = if (readiness != null && !readiness.isNull("overall")) {
                     val raw = readiness.optDouble("overall", Double.NaN)
                     if (!raw.isNaN()) {
-                        if (raw <= 1.0) (raw * 100.0).toInt() else raw.toInt()
+                        if (raw <= 1.0) (raw * 100.0).roundToInt() else raw.roundToInt()
                     } else null
                 } else null
 
@@ -981,7 +991,7 @@ data class ServerDashboardCache(
                         val item = areasObj.optJSONObject(k) ?: continue
                         val sc = if (item.isNull("score")) null else {
                             val d = item.optDouble("score", Double.NaN)
-                            if (d.isNaN()) null else (d * 100.0).toInt().coerceIn(0, 100)
+                            if (d.isNaN()) null else (d * 100.0).roundToInt().coerceIn(0, 100)
                         }
                         areas.add(
                             ServerAreaReadiness(

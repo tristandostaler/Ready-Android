@@ -415,7 +415,7 @@ fun FieldsteadApp(
                     }
                 )
                 viewModel.setInventoryCategoryPreselect(
-                    when (routeKey) { "supplies_water" -> "Water"; "supplies_food" -> "Food"; else -> null }
+                    when (routeKey) { "supplies_water" -> "water"; "supplies_food" -> "food"; else -> null }?.let { com.example.data.model.ReadyChoices.current.categoryFor(it) }
                 )
                 navigateTopLevel(ROUTE_INVENTORY)
             }
@@ -769,7 +769,7 @@ fun FieldsteadApp(
                             ScenarioDetailScreen(
                                 bundle = scenarioBundle,
                                 // This scenario's entries plus older ones that were never tied to a scenario (as on the web).
-                                crisisLog = crisisLog.filter { it.scenarioId == null || it.scenarioId == scenarioId },
+                                crisisLog = crisisLog.filter { it.scenarioId == null || it.scenarioId == (scenarioBundle?.scenario?.id ?: scenarioId) },
                                 onBack = { navController.popBackStack() },
                                 onToggleActive = viewModel::toggleScenarioActive,
                                 onUpdateScenario = viewModel::updateScenario,

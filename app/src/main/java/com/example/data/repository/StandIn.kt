@@ -591,7 +591,7 @@ internal class StandIn(private val context: Context, private val db: FieldsteadD
         val k = known(); val n = names(k)
         if (m.op == MutationOp.CREATE || k.seen[n.key(m.collection, m.recordId)].isNullOrEmpty()) return m.batchId
         val u = one(m, n)?.u ?: return m.batchId
-        if (u != m.batchId) queue.update(m.copy(batchId = u))
+        if (u != m.batchId) db.withTransaction { queue.getById(m.id)?.let { queue.update(it.copy(batchId = u)) } }
         u
     }
 

@@ -66,6 +66,13 @@ interface PendingMutationDao {
     @Query("SELECT * FROM pending_mutations ORDER BY id ASC")
     suspend fun getAllOrdered(): List<PendingMutationEntity>
 
+    @Query("SELECT * FROM pending_mutations WHERE id = :id")
+    suspend fun getById(id: Long): PendingMutationEntity?
+
+    /** Not by writing the row back: it may have been changed since it was read. */
+    @Query("UPDATE pending_mutations SET retryCount = retryCount + 1, lastError = :error WHERE id = :id")
+    suspend fun failed(id: Long, error: String)
+
     @Query("SELECT * FROM pending_mutations WHERE collection = :collection AND recordId = :recordId ORDER BY id ASC")
     suspend fun getForRecord(collection: String, recordId: Long): List<PendingMutationEntity>
 
@@ -149,6 +156,12 @@ interface RecordHistoryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entry: RecordHistoryEntity): Long
+
+    @Query("SELECT MIN(recordId) FROM record_history")
+    suspend fun minRecordId(): Long?
+
+    @Query("UPDATE record_history SET recordId = :new WHERE collection = :collection AND recordId = :old")
+    suspend fun renumber(collection: String, old: Long, new: Long)
 
     @Query("UPDATE record_history SET reverted = 1 WHERE id = :id")
     suspend fun markReverted(id: Long)

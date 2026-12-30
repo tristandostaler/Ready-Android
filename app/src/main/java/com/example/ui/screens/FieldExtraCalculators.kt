@@ -61,7 +61,7 @@ private fun f0(v: Double) = String.format(Locale.US, "%,.0f", v)
 private fun NumField(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier, signed: Boolean = false) {
     OutlinedTextField(
         value = value,
-        onValueChange = { s -> onChange(s.filter { it.isDigit() || it == '.' || (signed && it == '-') }.take(12)) },
+        onValueChange = { s -> onChange(com.example.ui.components.decimalInput(s, signed).take(12)) },
         label = { Text(label) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         singleLine = true,

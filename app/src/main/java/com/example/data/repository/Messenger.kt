@@ -992,7 +992,8 @@ class Messenger(
 
     private suspend fun keep(chat: String, title: String, from: String, text: String, time: Long, file: MessageFile? = null, parcel: String? = null) {
         val mine = MessageIds.personKey(from) == MessageIds.personKey(prefs.get().name)
-        val at = minOf(time, System.currentTimeMillis() / 1000 + 60)
+        // The time is part of what tells messages apart, here and on the Hub: a clock that is ahead keeps its own, unless it is all wrong.
+        val at = minOf(time, System.currentTimeMillis() / 1000 + 86_400)
         val m = ChatMessage(
             0, chat, MessageIds.uid(from, chat != Chats.FAMILY, time, file?.let { "file:${it.tag}" } ?: text.trim()), mine, from, at, text.trim(), file,
             hub = if (chat == Chats.FAMILY && hasHub()) Sent.WAITING else Sent.NO, mesh = if (parcel == null) Sent.CONFIRMED else Sent.NO, route = "", viaMesh = parcel == null, error = "",

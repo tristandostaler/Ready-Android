@@ -666,7 +666,7 @@ private fun EquipmentDocDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(d.purchaseDate ?: "", { d = d.copy(purchaseDate = it.ifBlank { null }) }, label = { Text("Bought (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(priceText, { priceText = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("Price") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                    OutlinedTextField(priceText, { priceText = com.example.ui.components.decimalInput(it) }, label = { Text("Price") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
                 }
                 OutlinedTextField(d.store, { d = d.copy(store = it) }, label = { Text("Store") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

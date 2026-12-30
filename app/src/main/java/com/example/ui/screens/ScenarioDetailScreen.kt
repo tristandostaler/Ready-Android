@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AssistChip
+import com.example.data.model.ReadyDateUtil
 import com.example.data.model.ReadyMember
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -654,7 +655,7 @@ fun ScenarioDetailScreen(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 StatusPillBadge(entry.kind.uppercase(), MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer)
-                                                Text(entry.at.take(16).replace("T", " "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(ReadyDateUtil.localDateTime(entry.at), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                 if (entry.isDirty) {
                                                     StatusPillBadge("QUEUED", statusColors.warning, statusColors.warningContainer)
                                                 }

@@ -113,7 +113,7 @@ data class ReadyPlanSettings(
         fun fromJson(j: JSONObject): ReadyPlanSettings {
             fun s(k: String, d: String) = if (!j.has(k) || j.isNull(k)) d else j.optString(k, d)
             fun dOrNull(k: String) = if (!j.has(k) || j.isNull(k)) null else j.optDouble(k).takeIf { !it.isNaN() }
-            fun lOrNull(k: String) = if (!j.has(k) || j.isNull(k)) null else j.optLong(k).takeIf { it > 0 }
+            fun lOrNull(k: String) = if (!j.has(k) || j.isNull(k)) null else j.optLong(k).takeIf { it != 0L }
             val d = ReadyPlanSettings()
             val checkins = runCatching {
                 val raw = j.opt("checkins")
@@ -144,7 +144,7 @@ data class ReadyPlanSettings(
                 checkins = checkins,
                 cardContactsAll = runCatching {
                     val arr = j.optJSONArray("card_contacts_all") ?: org.json.JSONArray()
-                    (0 until arr.length()).mapNotNull { arr.optLong(it).takeIf { v -> v > 0 } }
+                    (0 until arr.length()).mapNotNull { arr.optLong(it).takeIf { v -> v != 0L } }
                 }.getOrDefault(emptyList()),
                 officialAlerts = s("official_alerts", "off"),
                 go = ReadyGoPlan(

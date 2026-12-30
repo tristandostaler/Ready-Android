@@ -261,7 +261,8 @@ class FieldsteadViewModel(
         val inventory: List<ReadyInventoryItem>,
         val lists: List<ReadyListWithItems>,
         val scenarios: List<ReadyScenarioWithSteps>,
-        val plan: ReadyPlanSettings
+        val plan: ReadyPlanSettings,
+        val unsent: Boolean
     )
 
     private data class CoreGroupB(
@@ -339,12 +340,12 @@ class FieldsteadViewModel(
             combine(repository.householdSettings, repository.customizeSettings, repository.observePlanSettings()) { h, cu, p ->
                 Triple(h, cu, ReadyPlanSettings.fromJson(p))
             },
-            repository.cachedServerDashboard,
+            combine(repository.cachedServerDashboard, repository.pendingMutationCount) { d, n -> d to (n > 0) },
             repository.inventoryItems,
             repository.listsWithItems,
             repository.scenariosWithSteps
-        ) { (h, cu, plan), dash, inv, lst, sc ->
-            CoreGroupA(h, cu, dash, inv, lst, sc, plan)
+        ) { (h, cu, plan), (dash, unsent), inv, lst, sc ->
+            CoreGroupA(h, cu, dash, inv, lst, sc, plan, unsent)
         },
         combine(repository.tasks, repository.contacts, repository.meetingPoints, repository.radioChannels, repository.members, ::CoreGroupB),
         combine(
@@ -395,7 +396,9 @@ class FieldsteadViewModel(
             equipmentDocs = c.equipmentDocs,
             powerLoads = c.powerLoads,
             powerSettings = a.plan.power,
-            crisisLog = c.crisisLog
+            crisisLog = c.crisisLog,
+            paceCount = a.plan.run { listOf(pacePrimary, paceAlternate, paceContingency, paceEmergency) }.count { it.isNotBlank() },
+            hubIsBehind = a.unsent
         )
     }.combine(repository.hubAlerts.combine(everyMinute) { alerts, now -> alerts.dashboardAlerts(now) }.distinctUntilChanged()) { metrics, hub ->
         val (notes, urgent) = hub.partition { it.severity == "info" || it.read }
@@ -928,14 +931,18 @@ class FieldsteadViewModel(
 
     // ---------------- Comms, Meeting Points, Radio ----------------
 
-    fun createContact(name: String, role: String, phone: String, radio: String, isIce: Boolean, notes: String) {
+    fun createContact(name: String, role: String, relation: String, phone: String, altPhone: String, email: String, address: String, radio: String, isIce: Boolean, notes: String) {
         viewModelScope.launch {
             repository.createRecordOfflineFirst(
                 ReadyCollections.CONTACTS,
                 JSONObject().apply {
                     put("name", name.trim())
                     put("role", ReadyEnums.contactRole(role))
+                    put("relation", relation.trim())
                     put("phone", phone.trim())
+                    put("alt_phone", altPhone.trim())
+                    put("email", email.trim())
+                    put("address", address.trim())
                     put("radio", radio.trim())
                     put("is_ice", isIce)
                     put("notes", notes.trim())
@@ -981,7 +988,7 @@ class FieldsteadViewModel(
         viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.CONTACTS, id) }
     }
 
-    fun createMeetingPoint(name: String, kind: String, address: String, route: String) {
+    fun createMeetingPoint(name: String, kind: String, address: String, route: String, distanceKm: Double?, notes: String) {
         viewModelScope.launch {
             repository.createRecordOfflineFirst(
                 ReadyCollections.MEETING_POINTS,
@@ -990,6 +997,8 @@ class FieldsteadViewModel(
                     put("kind", ReadyEnums.meetingKind(kind))
                     put("address", address.trim())
                     put("route", route.trim())
+                    if (distanceKm != null) put("distance_km", distanceKm)
+                    put("notes", notes.trim())
                 }
             )
         }
@@ -1086,12 +1095,13 @@ class FieldsteadViewModel(
 
     // ---------------- Household & Meds ----------------
 
-    fun createMember(name: String, kind: String, bloodType: String, allergies: String, medical: String, extras: MemberExtras = MemberExtras()) {
+    fun createMember(name: String, kind: String, bloodType: String, allergies: String, medical: String, notes: String, extras: MemberExtras = MemberExtras()) {
         viewModelScope.launch {
             repository.createRecordOfflineFirst(
                 ReadyCollections.MEMBERS,
                 extras.toJson().apply {
                     put("name", name.trim())
+                    put("notes", notes.trim())
                     put("kind", kind)
                     put("blood_type", bloodType.trim())
                     put("allergies", allergies.trim())
@@ -1122,7 +1132,7 @@ class FieldsteadViewModel(
         viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.MEMBERS, id) }
     }
 
-    fun createMedication(memberId: Long, name: String, dose: String, qty: Double, unit: String, perDay: Double) {
+    fun createMedication(memberId: Long, name: String, dose: String, qty: Double, unit: String, perDay: Double, expiryDate: String?, notes: String) {
         viewModelScope.launch {
             repository.createRecordOfflineFirst(
                 ReadyCollections.MEDICATIONS,
@@ -1133,6 +1143,8 @@ class FieldsteadViewModel(
                     put("qty", qty)
                     put("unit", unit.ifBlank { "tablets" })
                     put("per_day", perDay)
+                    if (!expiryDate.isNullOrBlank()) put("expiry_date", expiryDate.trim())
+                    put("notes", notes.trim())
                     put("counted_on", ReadyDateUtil.todayIso())
                 }
             )
@@ -1204,7 +1216,7 @@ class FieldsteadViewModel(
         }
     }
 
-    fun createDocument(name: String, category: String, priority: String, location: String, extras: DocumentExtras = DocumentExtras()) {
+    fun createDocument(name: String, category: String, priority: String, location: String, notes: String, extras: DocumentExtras = DocumentExtras()) {
         viewModelScope.launch {
             repository.createRecordOfflineFirst(
                 ReadyCollections.DOCUMENTS,
@@ -1213,6 +1225,7 @@ class FieldsteadViewModel(
                     put("category", ReadyEnums.documentCategory(category))
                     put("priority", priority)
                     put("location", location.trim())
+                    put("notes", notes.trim())
                 })
             )
         }
@@ -1236,7 +1249,7 @@ class FieldsteadViewModel(
         viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.DOCUMENTS, id) }
     }
 
-    fun createCashStash(location: String, amount: Double, currency: String, denominations: String) {
+    fun createCashStash(location: String, amount: Double, currency: String, denominations: String, notes: String) {
         viewModelScope.launch {
             repository.createRecordOfflineFirst(
                 ReadyCollections.CASH_STASHES,
@@ -1245,6 +1258,7 @@ class FieldsteadViewModel(
                     put("amount", amount)
                     put("currency", currency.ifBlank { "USD" })
                     put("denominations", denominations.trim())
+                    put("notes", notes.trim())
                 }
             )
         }
@@ -1655,7 +1669,7 @@ class FieldsteadViewModel(
         viewModelScope.launch { repository.deleteRecordOfflineFirst(ReadyCollections.SKILLS, id) }
     }
 
-    fun createPowerDevice(name: String, batteryType: String, cells: Int, qty: Int, notes: String) {
+    fun createPowerDevice(name: String, batteryType: String, cells: Int, qty: Int, watts: Double?, notes: String) {
         viewModelScope.launch {
             repository.createRecordOfflineFirst(
                 ReadyCollections.POWER_DEVICES,
@@ -1664,6 +1678,7 @@ class FieldsteadViewModel(
                     put("battery_type", batteryType.ifBlank { "AA" })
                     put("batteries_per_set", cells.coerceAtLeast(1))
                     put("quantity", qty.coerceAtLeast(1))
+                    if (watts != null) put("watts", watts)
                     put("notes", notes.trim())
                 }
             )

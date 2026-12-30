@@ -58,7 +58,7 @@ object ReadySyncConflictHelper {
         return when (v) {
             is Number -> {
                 val d = v.toDouble()
-                if (d % 1.0 == 0.0) d.toLong().toString() else "%.4f".format(d).trimEnd('0').trimEnd('.')
+                if (d % 1.0 == 0.0) d.toLong().toString() else d.toString()
             }
             is Boolean -> v.toString()
             else -> v.toString().trim()

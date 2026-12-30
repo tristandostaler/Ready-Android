@@ -107,6 +107,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
@@ -179,6 +180,9 @@ class FieldsteadRepository(
         private const val HUB_ALERTS = "hub_alerts"
         private const val PEOPLE = "people_positions"
 
+        /** The lowest number given to a record made on this phone. */
+        private const val OFFLINE_ID = "offline_id"
+
         /** What the phone asked the weather services itself: {"home": …, "here": …}, see HubAlerts.parsePlace. */
         private const val PLACE_ALERTS = "place_alerts"
         private const val PLACE_CHECK_MS = 10 * 60_000L
@@ -225,6 +229,11 @@ class FieldsteadRepository(
     private val seedMutex = Mutex()
     private val syncMutex = Mutex()
     private var seeded = false
+    /** The Hub's numbers of records made on this phone, by the number they had here: an open page or form may still hold that one. */
+    private val numbers = MutableStateFlow<Map<Pair<String, Long>, Long>>(emptyMap())
+    private fun numberNow(collection: String, id: Long): Long = if (id < 0L) numbers.value[collection to id] ?: id else id
+    /** The lowest number given out since the app started, as the kept one goes away with the Hub's connection. */
+    @Volatile private var lowestId = 0L
     private val localUndoBatches = java.util.concurrent.ConcurrentHashMap<String, List<LocalUndoAction>>()
 
     private val _isNetworkOnline = MutableStateFlow(checkCurrentNetwork())
@@ -365,7 +374,7 @@ class FieldsteadRepository(
     }
 
     fun observeListWithItems(listId: Long): Flow<ReadyListWithItems?> =
-        listsWithItems.map { all -> all.find { it.list.id == listId } }
+        combine(listsWithItems, numbers) { all, _ -> all.find { it.list.id == numberNow(ReadyCollections.LISTS, listId) } ?: all.find { it.list.id == listId } }
 
     val scenariosWithSteps: Flow<List<ReadyScenarioWithSteps>> = combine(
         recordDao.observeCollection(ReadyCollections.SCENARIOS),
@@ -378,7 +387,7 @@ class FieldsteadRepository(
     }
 
     fun observeScenarioWithSteps(scenarioId: Long): Flow<ReadyScenarioWithSteps?> =
-        scenariosWithSteps.map { all -> all.find { it.scenario.id == scenarioId } }
+        combine(scenariosWithSteps, numbers) { all, _ -> all.find { it.scenario.id == numberNow(ReadyCollections.SCENARIOS, scenarioId) } ?: all.find { it.scenario.id == scenarioId } }
 
     val crisisLog: Flow<List<ReadyCrisisLogEntry>> =
         recordDao.observeCollection(ReadyCollections.CRISIS_LOG)
@@ -620,9 +629,13 @@ class FieldsteadRepository(
 
     // ---------------- Offline-First Local Write + Outbox Queue ----------------
 
-    private suspend fun allocateOfflineId(): Long {
-        val minId = recordDao.minRecordId() ?: 0L
-        return if (minId < 0L) minId - 1L else -1L
+    /** A number for a new record. Never one that was used before: pages, the history and the Hub's answers may still mean the old record by it. */
+    private suspend fun allocateOfflineId(): Long = database.withTransaction {
+        val kept = snapshotDao.getSnapshot(OFFLINE_ID)?.payloadJson?.toLongOrNull() ?: 0L
+        val id = minOf(minOf(kept, lowestId), minOf(recordDao.minRecordId() ?: 0L, historyDao.minRecordId() ?: 0L)) - 1L
+        snapshotDao.upsert(CachedSnapshotEntity(OFFLINE_ID, id.toString()))
+        lowestId = id
+        id
     }
 
     private fun extractRecordTitle(collection: String, payload: JSONObject): String {
@@ -642,6 +655,16 @@ class FieldsteadRepository(
         /** For a record of another phone: what the Hub is not told, and the record is kept as it is. The caller syncs. */
         phoneOnly: JSONObject? = null
     ): Long = withContext(Dispatchers.IO) {
+        val connected = themePreferences.getServerConfigSnapshot().isConfigured
+        val id = database.withTransaction { createHere(collection, JSONObject(fields.toString()), recordHistory, source, phoneOnly, connected) }
+        if (connected && phoneOnly == null) triggerAutoSyncIfOnline()
+        id
+    }
+
+    // The three ways of writing, each in one transaction: a sync that runs at the same time sees a change with its place in the queue, or neither.
+
+    private suspend fun createHere(collection: String, fields: JSONObject, recordHistory: Boolean, source: String, phoneOnly: JSONObject?, connected: Boolean): Long {
+        RecordLinks.map(collection, fields) { parent, id -> numberNow(parent, id) }
         val localId = allocateOfflineId()
         val stored = JSONObject(fields.toString()).apply { put("id", localId) }
         phoneOnly?.keys()?.forEach { stored.put(it, phoneOnly.get(it)) }
@@ -678,8 +701,7 @@ class FieldsteadRepository(
                 )
             )
         }
-        val cfg = themePreferences.getServerConfigSnapshot()
-        if (cfg.isConfigured) {
+        if (connected) {
             mutationDao.insert(
                 PendingMutationEntity(
                     collection = collection,
@@ -690,9 +712,8 @@ class FieldsteadRepository(
                     createdAtMillis = now
                 )
             )
-            if (phoneOnly == null) triggerAutoSyncIfOnline()
         }
-        localId
+        return localId
     }
 
     suspend fun patchRecordOfflineFirst(
@@ -704,7 +725,14 @@ class FieldsteadRepository(
         /** False when the caller sees to it, or the Hub is known to be away. */
         sync: Boolean = true
     ) = withContext(Dispatchers.IO) {
-        val existing = recordDao.getByKey(collection, recordId) ?: return@withContext
+        val connected = themePreferences.getServerConfigSnapshot().isConfigured
+        val done = database.withTransaction { patchHere(collection, numberNow(collection, recordId), JSONObject(changes.toString()), recordHistory, source, connected) }
+        if (done && connected && sync) triggerAutoSyncIfOnline()
+    }
+
+    private suspend fun patchHere(collection: String, recordId: Long, changes: JSONObject, recordHistory: Boolean, source: String, connected: Boolean): Boolean {
+        val existing = recordDao.getByKey(collection, recordId) ?: return false
+        RecordLinks.map(collection, changes) { parent, id -> numberNow(parent, id) }
         val previousJson = existing.payloadJson
         val merged = runCatching { JSONObject(existing.payloadJson) }.getOrDefault(JSONObject())
         val keys = changes.keys()
@@ -737,8 +765,7 @@ class FieldsteadRepository(
         }
         if (changes.has("lat") || changes.has("lon")) moveLinkedPlaces(collection, recordId, merged)
 
-        val cfg = themePreferences.getServerConfigSnapshot()
-        if (cfg.isConfigured) {
+        if (connected) {
             val existingMutations = mutationDao.getForRecord(collection, recordId)
             val pendingCreate = existingMutations.firstOrNull { it.op == MutationOp.CREATE }
             val pendingUpdate = existingMutations.lastOrNull { it.op == MutationOp.UPDATE }
@@ -768,6 +795,8 @@ class FieldsteadRepository(
                         pendingUpdate.copy(payloadJson = patchBody.toString(), lastError = null)
                     )
                 }
+                // Made before a Hub was set up: the first sync replaces it, so there is nothing the Hub could change.
+                recordId < 0L -> { }
                 else -> {
                     mutationDao.insert(
                         PendingMutationEntity(
@@ -781,8 +810,8 @@ class FieldsteadRepository(
                     )
                 }
             }
-            if (sync) triggerAutoSyncIfOnline()
         }
+        return true
     }
 
     // A waypoint and the meeting points linked to it (waypoint_id) share coordinates. The Hub moves them together
@@ -829,7 +858,26 @@ class FieldsteadRepository(
         source: String = "manual",
         sync: Boolean = true
     ) = withContext(Dispatchers.IO) {
-        val existing = recordDao.getByKey(collection, recordId) ?: return@withContext
+        val connected = themePreferences.getServerConfigSnapshot().isConfigured
+        val queued = database.withTransaction { deleteHere(collection, numberNow(collection, recordId), recordHistory, source, connected) }
+        if (sync && queued == true) triggerAutoSyncIfOnline()
+        if (sync && queued == false) repoScope.launch { standIn.noteDeleted() }
+    }
+
+    /** What belongs to a list or a scenario, and goes with it. */
+    private suspend fun partsOf(collection: String, id: Long): List<ReadyRecordEntity> {
+        val (parts, link) = when (collection) {
+            ReadyCollections.LISTS -> ReadyCollections.LIST_ITEMS to "list_id"
+            ReadyCollections.SCENARIOS -> ReadyCollections.SCENARIO_STEPS to "scenario_id"
+            else -> return emptyList()
+        }
+        return recordDao.getAllForCollection(parts).filter { runCatching { JSONObject(it.payloadJson).optLong(link) }.getOrDefault(0L) == id }
+    }
+
+    /** Whether the Hub is to be told; null when there was nothing to delete. */
+    private suspend fun deleteHere(collection: String, recordId: Long, recordHistory: Boolean, source: String, connected: Boolean): Boolean? {
+        val existing = recordDao.getByKey(collection, recordId) ?: return null
+        val parts = partsOf(collection, recordId)
         val previousObj = runCatching { JSONObject(existing.payloadJson) }.getOrDefault(JSONObject())
         val now = System.currentTimeMillis()
         if (recordHistory) {
@@ -841,47 +889,34 @@ class FieldsteadRepository(
                     op = MutationOp.DELETE,
                     source = source,
                     previousJson = existing.payloadJson,
-                    afterJson = "",
+                    // Kept for undo.
+                    afterJson = parts.filter { !it.isDeleted }.takeIf { it.isNotEmpty() }?.let { l ->
+                        JSONObject().put("parts", JSONArray(l.map { p -> JSONObject(p.payloadJson).put("id", p.recordId) })).toString()
+                    }.orEmpty(),
                     createdAtMillis = now
                 )
             )
         }
 
-        // Cascade locally for parent-child collections
-        if (collection == ReadyCollections.LISTS) {
-            recordDao.getAllForCollection(ReadyCollections.LIST_ITEMS)
-                .filter { runCatching { JSONObject(it.payloadJson).optLong("list_id") }.getOrDefault(0L) == recordId }
-                .forEach { child ->
-                    recordDao.upsert(child.copy(isDeleted = true, isDirty = true))
-                    if (child.recordId < 0L) {
-                        standIn.deleting(child.collection, child.recordId)
-                        mutationDao.deleteForRecord(ReadyCollections.LIST_ITEMS, child.recordId)
-                    }
-                }
-        } else if (collection == ReadyCollections.SCENARIOS) {
-            recordDao.getAllForCollection(ReadyCollections.SCENARIO_STEPS)
-                .filter { runCatching { JSONObject(it.payloadJson).optLong("scenario_id") }.getOrDefault(0L) == recordId }
-                .forEach { child ->
-                    recordDao.upsert(child.copy(isDeleted = true, isDirty = true))
-                    if (child.recordId < 0L) {
-                        standIn.deleting(child.collection, child.recordId)
-                        mutationDao.deleteForRecord(ReadyCollections.SCENARIO_STEPS, child.recordId)
-                    }
-                }
-        } else if (collection == ReadyCollections.DOCUMENTS) {
+        val gone = !connected || recordId < 0L
+        parts.forEach { part ->
+            if (part.recordId < 0L) standIn.deleting(part.collection, part.recordId)
+            mutationDao.deleteForRecord(part.collection, part.recordId)
+            if (gone || part.recordId < 0L) recordDao.deleteByKey(part.collection, part.recordId)
+            else recordDao.upsert(part.copy(isDeleted = true, isDirty = true))
+        }
+        if (collection == ReadyCollections.DOCUMENTS) {
             val attached = docAttachmentDao.getForDocument(recordId)
             attached.forEach { deleteDocumentAttachmentFile(it) }
             docAttachmentDao.deleteForDocument(recordId)
         }
 
-        val cfg = themePreferences.getServerConfigSnapshot()
-        if (!cfg.isConfigured || recordId < 0L) {
+        if (gone) {
             // Never synced to server: remove immediately & cancel pending mutations
             standIn.deleting(collection, recordId)
             recordDao.deleteByKey(collection, recordId)
             mutationDao.deleteForRecord(collection, recordId)
-            if (sync) repoScope.launch { standIn.noteDeleted() }
-            return@withContext
+            return false
         }
 
         recordDao.upsert(existing.copy(isDeleted = true, isDirty = true, updatedAtMillis = now))
@@ -897,61 +932,75 @@ class FieldsteadRepository(
                 createdAtMillis = now
             )
         )
-        if (sync) triggerAutoSyncIfOnline()
+        return true
+    }
+
+    /** Brings back a deleted record as it was in [before], with what went with it. */
+    private suspend fun restoreHere(collection: String, recordId: Long, before: JSONObject, parts: List<JSONObject>, connected: Boolean) {
+        val now = System.currentTimeMillis()
+        /** Back in its place, when the Hub does not know yet that it was deleted. */
+        suspend fun inPlace(col: String, id: Long, json: JSONObject): Boolean {
+            val rec = recordDao.getByKey(col, id)?.takeIf { it.isDeleted && connected } ?: return false
+            mutationDao.deleteForRecord(col, id)
+            val base = runCatching { JSONObject(rec.basePayloadJson) }.getOrNull()
+            val change = Versions.diff(base ?: JSONObject(), json)
+            recordDao.upsert(rec.copy(payloadJson = JSONObject(json.toString()).put("id", id).toString(), isDeleted = false, isDirty = base == null || change.length() > 0, updatedAtMillis = now))
+            if (change.length() > 0) mutationDao.insert(PendingMutationEntity(collection = col, recordId = id, op = MutationOp.UPDATE, payloadJson = change.toString(), batchId = UUID.randomUUID().toString(), createdAtMillis = now))
+            return true
+        }
+        suspend fun anew(col: String, id: Long, json: JSONObject): Long =
+            createHere(col, JSONObject(json.toString()).apply { listOf("id", "created_at", "updated_at").forEach(::remove) }, false, "manual", null, connected)
+                .also { new -> renumber(col, id, new) }
+
+        val here = inPlace(collection, recordId, before)
+        val id = if (here) recordId else anew(collection, recordId, before)
+        val (partCol, link) = if (collection == ReadyCollections.LISTS) ReadyCollections.LIST_ITEMS to "list_id" else ReadyCollections.SCENARIO_STEPS to "scenario_id"
+        parts.forEach { p ->
+            val partId = p.optLong("id")
+            p.put(link, id)
+            if (!(here && inPlace(partCol, partId, p))) { recordDao.deleteByKey(partCol, partId); anew(partCol, partId, p) }
+        }
     }
 
     suspend fun revertHistoryEntry(historyId: Long): Result<String> = withContext(Dispatchers.IO) {
+        val connected = themePreferences.getServerConfigSnapshot().isConfigured
+        val res = database.withTransaction { revertHere(historyId, connected) }
+        if (res.isSuccess && connected) triggerAutoSyncIfOnline()
+        res
+    }
+
+    private suspend fun revertHere(historyId: Long, connected: Boolean): Result<String> {
         val entry = historyDao.getById(historyId)
-            ?: return@withContext Result.failure(IllegalArgumentException("History entry not found"))
-        if (entry.reverted) {
-            return@withContext Result.failure(IllegalStateException("Already undone"))
-        }
-        when (entry.op) {
+            ?: return Result.failure(IllegalArgumentException("History entry not found"))
+        if (entry.reverted) return Result.failure(IllegalStateException("Already undone"))
+        val id = numberNow(entry.collection, entry.recordId)
+        val current = recordDao.getByKey(entry.collection, id)?.takeIf { !it.isDeleted }
+        val before = runCatching { JSONObject(entry.previousJson) }.getOrNull()
+        val done = when (entry.op) {
             MutationOp.CREATE -> {
-                deleteRecordOfflineFirst(entry.collection, entry.recordId, recordHistory = false)
-                historyDao.markReverted(historyId)
-                Result.success("Removed ${entry.recordTitle}")
+                if (current == null) return Result.failure(IllegalStateException("${entry.recordTitle} is no longer there"))
+                deleteHere(entry.collection, id, false, "manual", connected)
+                "Removed ${entry.recordTitle}"
             }
             MutationOp.UPDATE -> {
-                val prevObj = runCatching { JSONObject(entry.previousJson) }.getOrNull()
-                    ?: return@withContext Result.failure(IllegalStateException("Previous snapshot unavailable"))
-                prevObj.remove("id")
-                patchRecordOfflineFirst(entry.collection, entry.recordId, prevObj, recordHistory = false)
-                historyDao.markReverted(historyId)
-                Result.success("Restored previous version of ${entry.recordTitle}")
+                if (before == null) return Result.failure(IllegalStateException("Previous snapshot unavailable"))
+                if (current == null) return Result.failure(IllegalStateException("${entry.recordTitle} is no longer there"))
+                // Only what this change touched, as on the Hub: other fields may have been edited since.
+                val after = runCatching { JSONObject(entry.afterJson) }.getOrNull()
+                patchHere(entry.collection, id, if (after == null) before.apply { remove("id") } else Versions.diff(after, before), false, "manual", connected)
+                "Restored previous version of ${entry.recordTitle}"
             }
             MutationOp.DELETE -> {
-                val prevObj = runCatching { JSONObject(entry.previousJson) }.getOrNull()
-                    ?: return@withContext Result.failure(IllegalStateException("Deleted snapshot unavailable"))
-                val existing = recordDao.getByKey(entry.collection, entry.recordId)
-                if (existing != null && existing.isDeleted) {
-                    val now = System.currentTimeMillis()
-                    recordDao.upsert(existing.copy(payloadJson = entry.previousJson, isDeleted = false, isDirty = true, updatedAtMillis = now))
-                    mutationDao.deleteForRecord(entry.collection, entry.recordId)
-                    val cfg = themePreferences.getServerConfigSnapshot()
-                    if (cfg.isConfigured) {
-                        val restorePayload = JSONObject(entry.previousJson).apply { remove("id") }
-                        mutationDao.insert(
-                            PendingMutationEntity(
-                                collection = entry.collection,
-                                recordId = entry.recordId,
-                                op = MutationOp.UPDATE,
-                                payloadJson = restorePayload.toString(),
-                                batchId = UUID.randomUUID().toString(),
-                                createdAtMillis = now
-                            )
-                        )
-                        triggerAutoSyncIfOnline()
-                    }
-                } else {
-                    prevObj.remove("id")
-                    createRecordOfflineFirst(entry.collection, prevObj, recordHistory = false)
-                }
-                historyDao.markReverted(historyId)
-                Result.success("Restored ${entry.recordTitle}")
+                if (before == null) return Result.failure(IllegalStateException("Deleted snapshot unavailable"))
+                if (current != null) return Result.failure(IllegalStateException("${entry.recordTitle} is already back"))
+                val parts = runCatching { JSONObject(entry.afterJson).getJSONArray("parts").let { a -> (0 until a.length()).map(a::getJSONObject) } }.getOrDefault(emptyList())
+                restoreHere(entry.collection, id, before, parts, connected)
+                "Restored ${entry.recordTitle}"
             }
-            else -> Result.failure(IllegalArgumentException("Unsupported operation ${entry.op}"))
+            else -> return Result.failure(IllegalArgumentException("Unsupported operation ${entry.op}"))
         }
+        historyDao.markReverted(historyId)
+        return Result.success(done)
     }
 
     suspend fun clearHistory() = withContext(Dispatchers.IO) {
@@ -1552,10 +1601,12 @@ class FieldsteadRepository(
     suspend fun resolveConflictUseLocal(conflictId: Long): Result<String> = withContext(Dispatchers.IO) {
         val conflict = conflictDao.getById(conflictId)
             ?: return@withContext Result.failure(IllegalArgumentException("Conflict not found"))
-        if (conflict.localDeleted()) {
+        // As it is here now: it may have been changed since the conflict was found.
+        val mine = recordDao.getByKey(conflict.collection, conflict.recordId)
+        if (mine?.isDeleted ?: conflict.localDeleted()) {
             return@withContext resolveConflictWithMergedJson(conflictId, "", deleteRecord = true)
         }
-        resolveConflictWithMergedJson(conflictId, conflict.localJson, deleteRecord = false)
+        resolveConflictWithMergedJson(conflictId, mine?.payloadJson ?: conflict.localJson, deleteRecord = false)
     }
 
     suspend fun resolveConflictWithMergedJson(
@@ -1779,7 +1830,9 @@ class FieldsteadRepository(
                 var pushedCount = 0
                 var newConflictCount = 0
 
-                for (mutation in queue) {
+                for (queued in queue) {
+                    // As it is now: it may have been changed or taken back since the list was read.
+                    val mutation = mutationDao.getById(queued.id) ?: continue
                     val resolvedRecordId = idRemap[mutation.collection to mutation.recordId] ?: mutation.recordId
                     var resolvedPayload = withSentParents(mutation.collection, resolvedRecordId, rewriteForeignKeys(mutation.collection, mutation.payloadJson, idRemap))
 
@@ -1790,7 +1843,7 @@ class FieldsteadRepository(
 
                     if (HubPhotos.hasUnsent(resolvedPayload)) {
                         if (hubKeepsPhotos) {
-                            mutationDao.update(mutation.copy(retryCount = mutation.retryCount + 1, lastError = "Its photo could not be sent yet"))
+                            mutationDao.failed(mutation.id, "Its photo could not be sent yet")
                             continue
                         }
                         // An older Hub: the photo stays on the phone, the rest goes.
@@ -1825,32 +1878,18 @@ class FieldsteadRepository(
                                 }
                                 if (realId > 0L) {
                                     idRemap[mutation.collection to mutation.recordId] = realId
-                                    val localCreated = recordDao.getByKey(mutation.collection, mutation.recordId)
-                                        ?.let { runCatching { JSONObject(it.payloadJson) }.getOrNull() }
-                                        ?: runCatching { JSONObject(resolvedPayload) }.getOrNull()
-                                    recordDao.deleteByKey(mutation.collection, mutation.recordId)
-                                    val createdStr = withLocalOnlyFields(created, localCreated).toString()
-                                    recordDao.upsert(
-                                        ReadyRecordEntity(
-                                            collection = mutation.collection,
-                                            recordId = realId,
-                                            payloadJson = createdStr,
-                                            basePayloadJson = createdStr,
-                                            updatedAtMillis = System.currentTimeMillis(),
-                                            isDirty = false,
-                                            isDeleted = false
-                                        )
-                                    )
-                                    remapChildRecordsInRoom(mutation.collection, mutation.recordId, realId)
-                                    if (mutation.collection == ReadyCollections.DOCUMENTS) docAttachmentDao.moveToDocument(mutation.recordId, realId)
+                                    settleNew(mutation, realId, created)
                                     standIn.numbered(mutation.batchId, mutation.collection, realId)
                                 }
-                                mutationDao.deleteById(mutation.id)
                                 pushedCount++
                             }
 
                             MutationOp.UPDATE -> {
-                                if (resolvedRecordId <= 0L) continue
+                                if (resolvedRecordId <= 0L) {
+                                    // Left by an older version of the app: the Hub never had this record, so it could never be sent.
+                                    if (queue.none { it.op == MutationOp.CREATE && it.collection == mutation.collection && it.recordId == mutation.recordId }) mutationDao.deleteById(mutation.id)
+                                    continue
+                                }
                                 val localRec = recordDao.getByKey(mutation.collection, resolvedRecordId)
                                 val localObj = localRec?.let { runCatching { JSONObject(it.payloadJson) }.getOrNull() }
                                 val baseObj = localRec?.basePayloadJson?.takeIf { it.isNotBlank() }
@@ -1867,7 +1906,7 @@ class FieldsteadRepository(
                                     when (val v = standIn.verdict(mutation, hubRaw, arrived)) {
                                         StandIn.Verdict.TakeHub -> {
                                             if (hubObj == null) recordDao.deleteByKey(mutation.collection, resolvedRecordId)
-                                            else recordDao.upsert(ReadyRecordEntity(mutation.collection, resolvedRecordId, hubObj.toString(), basePayloadJson = hubObj.toString()))
+                                            else settleAnswer(mutation, resolvedRecordId, hubRaw)
                                             mutationDao.deleteById(mutation.id)
                                             continue
                                         }
@@ -1898,19 +1937,7 @@ class FieldsteadRepository(
 
                                 // Check 2: Already identical to Hub -> auto-converge
                                 if (localObj != null && ReadySyncConflictHelper.jsonObjectsEquivalent(localObj, hubObj)) {
-                                    val hubStr = hubObj.toString()
-                                    recordDao.upsert(
-                                        ReadyRecordEntity(
-                                            collection = mutation.collection,
-                                            recordId = resolvedRecordId,
-                                            payloadJson = hubStr,
-                                            basePayloadJson = hubStr,
-                                            updatedAtMillis = System.currentTimeMillis(),
-                                            isDirty = false,
-                                            isDeleted = false
-                                        )
-                                    )
-                                    mutationDao.deleteById(mutation.id)
+                                    settleAnswer(mutation, resolvedRecordId, hubRaw)
                                     continue
                                 }
 
@@ -1947,19 +1974,7 @@ class FieldsteadRepository(
                                     changesJson = resolvedPayload,
                                     batchId = batch
                                 )
-                                val updatedStr = withLocalOnlyFields(updated, localObj).toString()
-                                recordDao.upsert(
-                                    ReadyRecordEntity(
-                                        collection = mutation.collection,
-                                        recordId = resolvedRecordId,
-                                        payloadJson = updatedStr,
-                                        basePayloadJson = updatedStr,
-                                        updatedAtMillis = System.currentTimeMillis(),
-                                        isDirty = false,
-                                        isDeleted = false
-                                    )
-                                )
-                                mutationDao.deleteById(mutation.id)
+                                settleAnswer(mutation, resolvedRecordId, updated)
                                 standIn.delivered(batch, mutation.collection, resolvedRecordId)
                                 pushedCount++
                             }
@@ -2009,18 +2024,12 @@ class FieldsteadRepository(
                                         if (e.statusCode != 404) throw e
                                     }
                                 }
-                                recordDao.deleteByKey(mutation.collection, mutation.recordId)
-                                mutationDao.deleteById(mutation.id)
+                                settleDeleted(mutation, resolvedRecordId)
                                 pushedCount++
                             }
                         }
                     } catch (e: ReadyApiException) {
-                        mutationDao.update(
-                            mutation.copy(
-                                retryCount = mutation.retryCount + 1,
-                                lastError = e.message ?: "Sync failed"
-                            )
-                        )
+                        mutationDao.failed(mutation.id, e.message ?: "Sync failed")
                         if (e.isNetworkError || e.statusCode == 401) {
                             throw e
                         }
@@ -2051,14 +2060,17 @@ class FieldsteadRepository(
                 val now = System.currentTimeMillis()
 
                 if (settingsObj != null) {
-                    val stillPending = pendingPlanSettings()
-                    val pk = stillPending.keys()
-                    while (pk.hasNext()) { val k = pk.next(); settingsObj.put(k, stillPending.get(k)) }
-                    keepHubSettings(settingsObj)
+                    database.withTransaction {
+                        val stillPending = pendingPlanSettings()
+                        stillPending.keys().forEach { k -> settingsObj.put(k, stillPending.get(k)) }
+                        keepHubSettings(settingsObj)
+                    }
                     adoptHubAiInstructions(settingsObj, activeConfig.effectiveBaseUrl)
                 }
 
-                if (dataObj != null) {
+                // One transaction: Room tells observers only once it commits, so the dashboard goes straight from the old figures
+                // to the new ones instead of flashing the emptied or half-filled database, and nothing the user changes meanwhile is lost.
+                if (dataObj != null) database.withTransaction {
                     val protectedKeys = (
                         mutationDao.getAllOrdered().map { it.collection to it.recordId } +
                             conflictDao.getAll().map { it.collection to it.recordId }
@@ -2092,64 +2104,61 @@ class FieldsteadRepository(
                         fields.keys().forEach { keepPhoneField(key.first, key.second, it, fields.get(it)) }
                     }
 
-                    // Delete and re-insert in ONE transaction: Room tells observers only once it commits, so the
-                    // dashboard goes straight from the old figures to the new ones instead of flashing the
-                    // emptied or half-filled database (wrong numbers for a moment on every launch sync).
-                    database.withTransaction {
-                        // Hub is the source of truth: replace ALL non-queued local data (including starter seed data!)
-                        // while keeping queued offline mutations & open conflicts intact.
-                        recordDao.deleteAllClean()
-                        // Also remove any stale non-queued dirty records (e.g., local edits made before connecting that aren't in the queue)
-                        if (isInitialConnect) {
-                            ReadyCollections.ALL_SYNCED.forEach { col ->
-                                recordDao.getAllForCollection(col).forEach { rec ->
-                                    if ((rec.collection to rec.recordId) !in protectedKeys) {
-                                        recordDao.deleteByKey(rec.collection, rec.recordId)
-                                    }
+                    // Hub is the source of truth: replace ALL non-queued local data (including starter seed data!)
+                    // while keeping queued offline mutations & open conflicts intact.
+                    recordDao.deleteAllClean()
+                    // Also remove any stale non-queued dirty records (e.g., local edits made before connecting that aren't in the queue)
+                    if (isInitialConnect) {
+                        ReadyCollections.ALL_SYNCED.forEach { col ->
+                            recordDao.getAllForCollection(col).forEach { rec ->
+                                if ((rec.collection to rec.recordId) !in protectedKeys) {
+                                    recordDao.deleteByKey(rec.collection, rec.recordId)
                                 }
                             }
                         }
+                    }
 
-                        val keys = dataObj.keys()
-                        while (keys.hasNext()) {
-                            val colName = keys.next()
-                            val arr: JSONArray = dataObj.optJSONArray(colName) ?: continue
-                            val toUpsert = mutableListOf<ReadyRecordEntity>()
-                            for (i in 0 until arr.length()) {
-                                val row = arr.optJSONObject(i) ?: continue
-                                val id = row.optLong("id", -1L)
-                                if (id <= 0L) continue
-                                if ((colName to id) in protectedKeys) continue
-                                localOnlyFields[colName to id]?.let { old ->
-                                    val oldKeys = old.keys()
-                                    while (oldKeys.hasNext()) {
-                                        val k = oldKeys.next()
-                                        if (!row.has(k)) {
-                                            row.put(k, old.get(k))
-                                            keepPhoneField(colName, id, k, old.get(k))
-                                        }
+                    val keys = dataObj.keys()
+                    while (keys.hasNext()) {
+                        val colName = keys.next()
+                        val arr: JSONArray = dataObj.optJSONArray(colName) ?: continue
+                        val toUpsert = mutableListOf<ReadyRecordEntity>()
+                        for (i in 0 until arr.length()) {
+                            val row = arr.optJSONObject(i) ?: continue
+                            val id = row.optLong("id", -1L)
+                            if (id <= 0L) continue
+                            if ((colName to id) in protectedKeys) continue
+                            localOnlyFields[colName to id]?.let { old ->
+                                val oldKeys = old.keys()
+                                while (oldKeys.hasNext()) {
+                                    val k = oldKeys.next()
+                                    if (!row.has(k)) {
+                                        row.put(k, old.get(k))
+                                        keepPhoneField(colName, id, k, old.get(k))
                                     }
                                 }
-                                val rowStr = row.toString()
-                                toUpsert.add(
-                                    ReadyRecordEntity(
-                                        collection = colName,
-                                        recordId = id,
-                                        payloadJson = rowStr,
-                                        basePayloadJson = rowStr,
-                                        updatedAtMillis = now,
-                                        isDirty = false,
-                                        isDeleted = false
-                                    )
+                            }
+                            val rowStr = row.toString()
+                            toUpsert.add(
+                                ReadyRecordEntity(
+                                    collection = colName,
+                                    recordId = id,
+                                    payloadJson = rowStr,
+                                    basePayloadJson = rowStr,
+                                    updatedAtMillis = now,
+                                    isDirty = false,
+                                    isDeleted = false
                                 )
-                            }
-                            if (toUpsert.isNotEmpty()) {
-                                recordDao.upsertAll(toUpsert)
-                            }
+                            )
+                        }
+                        if (toUpsert.isNotEmpty()) {
+                            recordDao.upsertAll(toUpsert)
                         }
                     }
                     snapshotDao.upsert(CachedSnapshotEntity(PhoneTransfer.FIELDS, phoneFields.toString(), now))
                     snapshotDao.upsert(CachedSnapshotEntity(PhoneTransfer.FIELDS_IMPORTED, "{}", now))
+                }
+                if (dataObj != null) {
                     hubRev = finalBootstrap.optString("rev")
                     standIn.synced(finalBootstrap.optLong("at"))
                 }
@@ -2197,6 +2206,81 @@ class FieldsteadRepository(
         }
     }
 
+    // The Hub's answers. Each takes its time to come, and the user may have gone on changing the record meanwhile: that stays, on top of the answer, and goes with the next sync.
+
+    /** What [now] sets that [sent] did not. */
+    private fun setSince(sent: PendingMutationEntity, now: PendingMutationEntity): JSONObject {
+        if (now.payloadJson == sent.payloadJson) return JSONObject()
+        val before = runCatching { JSONObject(sent.payloadJson) }.getOrDefault(JSONObject())
+        val after = runCatching { JSONObject(now.payloadJson) }.getOrDefault(JSONObject())
+        return JSONObject().apply { after.keys().forEach { k -> if (!before.has(k) || before.get(k).toString() != after.get(k).toString()) put(k, after.get(k)) } }
+    }
+
+    private suspend fun keepAnswer(collection: String, id: Long, full: JSONObject, since: JSONObject) {
+        val time = System.currentTimeMillis()
+        val mine = JSONObject(full.toString()).apply { since.keys().forEach { put(it, since.get(it)) } }
+        recordDao.upsert(ReadyRecordEntity(collection, id, mine.toString(), time, isDirty = since.length() > 0, basePayloadJson = full.toString()))
+        // Another change than the one the Hub has, so with an id of its own.
+        if (since.length() > 0) mutationDao.insert(PendingMutationEntity(collection = collection, recordId = id, op = MutationOp.UPDATE, payloadJson = since.toString(), batchId = UUID.randomUUID().toString(), createdAtMillis = time))
+    }
+
+    /** The Hub took the change [m], and says [hub]. */
+    private suspend fun settleAnswer(m: PendingMutationEntity, id: Long, hub: JSONObject): Unit = database.withTransaction {
+        val rec = recordDao.getByKey(m.collection, id)
+        val full = withLocalOnlyFields(hub, rec?.let { runCatching { JSONObject(it.payloadJson) }.getOrNull() })
+        val now = mutationDao.getById(m.id)
+        if (now == null) {
+            // Deleted meanwhile: that goes next, and the Hub's copy did not change by anyone else.
+            if (rec != null && mutationDao.getForRecord(m.collection, id).isNotEmpty()) recordDao.upsert(rec.copy(basePayloadJson = full.toString()))
+        } else {
+            mutationDao.deleteById(m.id)
+            keepAnswer(m.collection, id, full, setSince(m, now))
+        }
+    }
+
+    /** The Hub made the new record of [m], number [id]. */
+    private suspend fun settleNew(m: PendingMutationEntity, id: Long, hub: JSONObject) {
+        val connected = themePreferences.getServerConfigSnapshot().isConfigured
+        database.withTransaction {
+            val rec = recordDao.getByKey(m.collection, m.recordId)
+            val now = mutationDao.getById(m.id)
+            if (now == null) {
+                // The Hub was disconnected, or the record was deleted meanwhile, and the Hub has to hear of that.
+                if (rec != null || !connected) return@withTransaction
+                renumber(m.collection, m.recordId, id)
+                recordDao.upsert(ReadyRecordEntity(m.collection, id, hub.toString(), isDirty = true, isDeleted = true, basePayloadJson = hub.toString()))
+                mutationDao.insert(PendingMutationEntity(collection = m.collection, recordId = id, op = MutationOp.DELETE, payloadJson = "{}", batchId = UUID.randomUUID().toString()))
+                return@withTransaction
+            }
+            val mine = runCatching { JSONObject(rec?.payloadJson ?: now.payloadJson) }.getOrNull()
+            recordDao.deleteByKey(m.collection, m.recordId)
+            mutationDao.deleteById(m.id)
+            renumber(m.collection, m.recordId, id)
+            keepAnswer(m.collection, id, withLocalOnlyFields(hub, mine), setSince(m, now).also { RecordLinks.map(m.collection, it) { p, i -> numberNow(p, i) } })
+        }
+    }
+
+    /** The Hub deleted what [m] says. */
+    private suspend fun settleDeleted(m: PendingMutationEntity, id: Long) {
+        val connected = themePreferences.getServerConfigSnapshot().isConfigured
+        database.withTransaction {
+            val rec = recordDao.getByKey(m.collection, id)
+            val parts = partsOf(m.collection, id)
+            parts.filter { it.isDeleted }.forEach { recordDao.deleteByKey(it.collection, it.recordId) }
+            if (mutationDao.getById(m.id) != null || rec == null || rec.isDeleted) {
+                recordDao.deleteByKey(m.collection, id)
+                mutationDao.deleteById(m.id)
+            } else if (connected) {
+                // Undone meanwhile: the Hub gets it again, as a new one.
+                mutationDao.deleteForRecord(m.collection, id)
+                recordDao.deleteByKey(m.collection, id)
+                val back = parts.filter { !it.isDeleted }
+                back.forEach { mutationDao.deleteForRecord(it.collection, it.recordId) }
+                restoreHere(m.collection, id, JSONObject(rec.payloadJson), back.map { JSONObject(it.payloadJson).put("id", it.recordId) }, true)
+            }
+        }
+    }
+
     /** The Hub has the new record of [m] already, as [hub]. What was changed here since goes on top. False when the user has to decide, at the next sync. */
     private suspend fun settleCreated(m: PendingMutationEntity, id: Long, hub: JSONObject, cfg: ServerConfig, onNewCookie: suspend (String) -> Unit, arrived: suspend (String) -> Boolean): Boolean {
         val rec = recordDao.getByKey(m.collection, m.recordId)
@@ -2212,21 +2296,24 @@ class FieldsteadRepository(
         val sure = joined !== mine || joined == null
         val diff = joined?.let { Versions.diff(full, withLocalOnlyFields(it, full)) }?.takeIf { it.length() > 0 }
         val now = System.currentTimeMillis()
-        recordDao.deleteByKey(m.collection, m.recordId)
-        renumber(m.collection, m.recordId, id)
-        mutationDao.deleteById(m.id)
-        standIn.numbered(m.batchId, m.collection, id)
-        if (diff == null) {
-            recordDao.upsert(ReadyRecordEntity(m.collection, id, full.toString(), now, basePayloadJson = full.toString()))
+        if (diff == null || mutationDao.getById(m.id) == null) {
+            settleNew(m, id, hub)
+            standIn.numbered(m.batchId, m.collection, id)
             return true
         }
-        recordDao.upsert(ReadyRecordEntity(m.collection, id, withLocalOnlyFields(joined, full).put("id", id).toString(), now, isDirty = true, basePayloadJson = if (sure) full.toString() else ""))
-        val next = PendingMutationEntity(collection = m.collection, recordId = id, op = MutationOp.UPDATE, payloadJson = diff.toString(), batchId = batch.takeIf { it != m.batchId } ?: UUID.randomUUID().toString(), createdAtMillis = now)
-        val queued = next.copy(id = mutationDao.insert(next))
+        val queued = database.withTransaction {
+            // Changed again while the Hub was asked: that goes along.
+            mutationDao.getById(m.id)?.let { now -> setSince(m, now).let { since -> since.keys().forEach { k -> joined.put(k, since.get(k)); diff.put(k, since.get(k)) } } }
+            recordDao.deleteByKey(m.collection, m.recordId)
+            renumber(m.collection, m.recordId, id)
+            mutationDao.deleteById(m.id)
+            recordDao.upsert(ReadyRecordEntity(m.collection, id, withLocalOnlyFields(joined, full).put("id", id).toString(), now, isDirty = true, basePayloadJson = if (sure) full.toString() else ""))
+            val next = PendingMutationEntity(collection = m.collection, recordId = id, op = MutationOp.UPDATE, payloadJson = diff.toString(), batchId = batch.takeIf { it != m.batchId } ?: UUID.randomUUID().toString(), createdAtMillis = now)
+            next.copy(id = mutationDao.insert(next))
+        }
+        standIn.numbered(m.batchId, m.collection, id)
         if (!sure) return false
-        val updated = withLocalOnlyFields(apiClient.updateRecord(cfg, onNewCookie, m.collection, id, diff.toString(), queued.batchId), joined).toString()
-        recordDao.upsert(ReadyRecordEntity(m.collection, id, updated, now, basePayloadJson = updated))
-        mutationDao.deleteById(queued.id)
+        settleAnswer(queued, id, apiClient.updateRecord(cfg, onNewCookie, m.collection, id, diff.toString(), queued.batchId))
         standIn.delivered(queued.batchId, m.collection, id)
         return true
     }
@@ -2256,6 +2343,13 @@ class FieldsteadRepository(
 
     /** A record got the Hub's number: whatever points at it follows. */
     internal suspend fun renumber(collection: String, old: Long, new: Long) {
+        if (old < 0L) numbers.update { it + ((collection to old) to new) }
+        historyDao.renumber(collection, old, new)
+        val children = RecordLinks.children(collection)
+        historyDao.getRecent().filter { it.collection in children && ("$old" in it.previousJson || "$old" in it.afterJson) }.forEach { h ->
+            fun moved(json: String) = runCatching { JSONObject(json) }.getOrNull()?.takeIf { j -> RecordLinks.map(h.collection, j) { p, i -> if (p == collection && i == old) new else i } }?.toString() ?: json
+            historyDao.insert(h.copy(previousJson = moved(h.previousJson), afterJson = if (h.op == MutationOp.DELETE) h.afterJson else moved(h.afterJson)))
+        }
         remapChildRecordsInRoom(collection, old, new)
         if (collection == ReadyCollections.DOCUMENTS) docAttachmentDao.moveToDocument(old, new)
     }
@@ -2394,26 +2488,24 @@ class FieldsteadRepository(
     private suspend fun undoLocalAiBatch(batchId: String): Result<Unit> = withContext(Dispatchers.IO) {
         val actions = localUndoBatches.remove(batchId)
             ?: return@withContext Result.failure(IllegalStateException("Undo history expired for this batch"))
-        actions.asReversed().forEach { act ->
+        runCatching { actions.asReversed().forEach { action ->
+            val act = action.copy(recordId = numberNow(action.collection, action.recordId))
             if (act.previousEntity == null) {
                 deleteRecordOfflineFirst(act.collection, act.recordId)
             } else {
                 val prevObj = runCatching { JSONObject(act.previousEntity.payloadJson) }.getOrNull()
                 if (prevObj != null) {
                     val cur = recordDao.getByKey(act.collection, act.recordId)
-                    if (cur == null) {
-                        recordDao.upsert(act.previousEntity)
-                        val cfg = themePreferences.getServerConfigSnapshot()
-                        if (cfg.isConfigured) {
-                            mutationDao.deleteForRecord(act.collection, act.recordId)
-                        }
+                    if (cur == null || cur.isDeleted) {
+                        // With what went with it, which the history has.
+                        historyDao.getRecent().firstOrNull { it.op == MutationOp.DELETE && !it.reverted && it.collection == act.collection && it.recordId == act.recordId }
+                            ?.let { revertHistoryEntry(it.id).getOrThrow() } ?: throw IllegalStateException("What was deleted can no longer be brought back")
                     } else {
                         patchRecordOfflineFirst(act.collection, act.recordId, prevObj)
                     }
                 }
             }
-        }
-        Result.success(Unit)
+        } }
     }
 
     suspend fun prepareChatForMessage(
@@ -2892,6 +2984,7 @@ class FieldsteadRepository(
     internal suspend fun setPendingPlanSettings(o: JSONObject) = snapshotDao.upsert(CachedSnapshotEntity("settings_pending", o.toString(), System.currentTimeMillis()))
 
     suspend fun savePlanSettings(changes: JSONObject, sync: Boolean = true) = withContext(Dispatchers.IO) {
+        database.withTransaction {
         val now = System.currentTimeMillis()
         val current = runCatching { JSONObject(snapshotDao.getSnapshot("settings")?.payloadJson ?: "{}") }.getOrDefault(JSONObject())
         val pending = pendingPlanSettings()
@@ -2903,6 +2996,7 @@ class FieldsteadRepository(
         }
         snapshotDao.upsert(CachedSnapshotEntity("settings", current.toString(), now))
         snapshotDao.upsert(CachedSnapshotEntity("settings_pending", pending.toString(), now))
+        }
         val cfg = themePreferences.getServerConfigSnapshot()
         if (sync && cfg.isConfigured && _isNetworkOnline.value) {
             repoScope.launch {
@@ -3215,39 +3309,33 @@ class FieldsteadRepository(
             apiClient.updateSettings(cfg, onNewCookie, pending.toString())
         }
         // Only clear what was sent; anything edited meanwhile stays queued.
-        val after = pendingPlanSettings()
-        val sent = pending.keys()
-        while (sent.hasNext()) {
-            val k = sent.next()
-            if (after.has(k) && after.get(k).toString() == pending.get(k).toString()) after.remove(k)
+        database.withTransaction {
+            val after = pendingPlanSettings()
+            pending.keys().forEach { k -> if (after.has(k) && after.get(k).toString() == pending.get(k).toString()) after.remove(k) }
+            setPendingPlanSettings(after)
         }
-        snapshotDao.upsert(CachedSnapshotEntity("settings_pending", after.toString(), System.currentTimeMillis()))
     }
 
     // ---------------- Household Settings Sync & Backup / Import ----------------
 
     suspend fun saveHouseholdSettingsOfflineFirst(settings: HouseholdSettings) = withContext(Dispatchers.IO) {
+        val before = forHub(themePreferences.getHouseholdSettingsSnapshot())
         themePreferences.saveHouseholdSettings(settings)
-        val cfg = themePreferences.getServerConfigSnapshot()
-        if (cfg.isConfigured && _isNetworkOnline.value) {
-            repoScope.launch {
-                runCatching {
-                    val payload = JSONObject().apply {
-                        put("household_name", settings.householdName.trim().ifBlank { "My Household" })
-                        put("location", settings.location.trim())
-                        put("climate", settings.climate.trim().ifBlank { "temperate" })
-                        put("target_days", settings.targetDays.coerceIn(1, 365))
-                        // water/kcal per person and expiry warning days are phone-only: the Hub rejects the
-                        // whole update when it sees a setting it doesn't know.
-                        put("cash_target", settings.cashTarget.coerceAtLeast(0.0))
-                        put("currency", settings.currency.trim().uppercase().ifBlank { "USD" })
-                        put("units", if (settings.isImperial) "imperial" else "metric")
-                    }
-                    withHubSession(cfg) { apiClient.updateSettings(it, saveCookie, payload.toString()) }
-                }
-            }
-        }
+        if (!themePreferences.getServerConfigSnapshot().isConfigured) return@withContext
+        // Only what changed: someone else may have changed the rest on the Hub. Kept until the Hub has it.
+        val changes = Versions.diff(before, forHub(settings))
+        if (changes.length() > 0) savePlanSettings(changes)
     }
+
+    /** Those of the household's settings that the Hub has. It refuses all of them when it sees one it does not know, or a climate it does not know. */
+    private fun forHub(settings: HouseholdSettings) = JSONObject()
+        .put("household_name", settings.householdName.trim().ifBlank { "My Household" })
+        .put("location", settings.location.trim())
+        .put("climate", settings.climate.trim().lowercase().takeIf { it in setOf("temperate", "hot", "cold", "arid", "tropical") } ?: "temperate")
+        .put("target_days", settings.targetDays.coerceIn(1, 365))
+        .put("cash_target", settings.cashTarget.coerceAtLeast(0.0))
+        .put("currency", settings.currency.trim().uppercase().ifBlank { "USD" })
+        .put("units", if (settings.isImperial) "imperial" else "metric")
 
     /**
      * Exports all offline Ready collections and household/customize preferences as a portable JSON backup.

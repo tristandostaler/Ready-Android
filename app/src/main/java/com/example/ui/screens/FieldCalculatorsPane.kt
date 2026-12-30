@@ -421,7 +421,7 @@ private fun WaterPurificationCalculatorCard(isImperial: Boolean) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = volumeInput,
-                    onValueChange = { volumeInput = it.filter { c -> c.isDigit() || c == '.' }.take(6) },
+                    onValueChange = { volumeInput = com.example.ui.components.decimalInput(it).take(6) },
                     label = { Text(if (useGallons) "Water (gal)" else "Water (L)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -546,7 +546,7 @@ private fun BatteryAndSolarCalculatorCard(powerStations: List<ReadyPowerStation>
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = batteryWh,
-                    onValueChange = { batteryWh = it.filter { c -> c.isDigit() || c == '.' }.take(7) },
+                    onValueChange = { batteryWh = com.example.ui.components.decimalInput(it).take(7) },
                     label = { Text("Battery (Wh)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -554,7 +554,7 @@ private fun BatteryAndSolarCalculatorCard(powerStations: List<ReadyPowerStation>
                 )
                 OutlinedTextField(
                     value = loadWatts,
-                    onValueChange = { loadWatts = it.filter { c -> c.isDigit() || c == '.' }.take(6) },
+                    onValueChange = { loadWatts = com.example.ui.components.decimalInput(it).take(6) },
                     label = { Text("Load (W)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -565,7 +565,7 @@ private fun BatteryAndSolarCalculatorCard(powerStations: List<ReadyPowerStation>
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = solarWatts,
-                    onValueChange = { solarWatts = it.filter { c -> c.isDigit() || c == '.' }.take(6) },
+                    onValueChange = { solarWatts = com.example.ui.components.decimalInput(it).take(6) },
                     label = { Text("Solar Array (W)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -573,7 +573,7 @@ private fun BatteryAndSolarCalculatorCard(powerStations: List<ReadyPowerStation>
                 )
                 OutlinedTextField(
                     value = peakSunHours,
-                    onValueChange = { peakSunHours = it.filter { c -> c.isDigit() || c == '.' }.take(4) },
+                    onValueChange = { peakSunHours = com.example.ui.components.decimalInput(it).take(4) },
                     label = { Text("Peak Sun (h/d)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -670,7 +670,7 @@ private fun GeneratorFuelCalculatorCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = tankSize,
-                    onValueChange = { tankSize = it.filter { c -> c.isDigit() || c == '.' }.take(5) },
+                    onValueChange = { tankSize = com.example.ui.components.decimalInput(it).take(5) },
                     label = { Text("Tank ($unitLbl)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -678,7 +678,7 @@ private fun GeneratorFuelCalculatorCard(
                 )
                 OutlinedTextField(
                     value = burnRate,
-                    onValueChange = { burnRate = it.filter { c -> c.isDigit() || c == '.' }.take(5) },
+                    onValueChange = { burnRate = com.example.ui.components.decimalInput(it).take(5) },
                     label = { Text("Burn ($unitLbl/h)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -689,7 +689,7 @@ private fun GeneratorFuelCalculatorCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = hoursPerDay,
-                    onValueChange = { hoursPerDay = it.filter { c -> c.isDigit() || c == '.' }.take(4) },
+                    onValueChange = { hoursPerDay = com.example.ui.components.decimalInput(it).take(4) },
                     label = { Text("Run hrs / day") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -697,7 +697,7 @@ private fun GeneratorFuelCalculatorCard(
                 )
                 OutlinedTextField(
                     value = storedFuel,
-                    onValueChange = { storedFuel = it.filter { c -> c.isDigit() || c == '.' }.take(6) },
+                    onValueChange = { storedFuel = com.example.ui.components.decimalInput(it).take(6) },
                     label = { Text("Stored ($unitLbl)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -776,7 +776,7 @@ private fun PropaneHeatingCalculatorCard() {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = tankLbs,
-                    onValueChange = { tankLbs = it.filter { c -> c.isDigit() || c == '.' }.take(5) },
+                    onValueChange = { tankLbs = com.example.ui.components.decimalInput(it).take(5) },
                     label = { Text("Tank (lb)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -792,7 +792,7 @@ private fun PropaneHeatingCalculatorCard() {
                 )
                 OutlinedTextField(
                     value = hoursPerDay,
-                    onValueChange = { hoursPerDay = it.filter { c -> c.isDigit() || c == '.' }.take(4) },
+                    onValueChange = { hoursPerDay = com.example.ui.components.decimalInput(it).take(4) },
                     label = { Text("Hrs/day") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -870,7 +870,7 @@ private fun PackWeightCalculatorCard(isImperial: Boolean) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = bodyWeight,
-                    onValueChange = { bodyWeight = it.filter { c -> c.isDigit() || c == '.' }.take(5) },
+                    onValueChange = { bodyWeight = com.example.ui.components.decimalInput(it).take(5) },
                     label = { Text("Body ($unitLbl)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -878,7 +878,7 @@ private fun PackWeightCalculatorCard(isImperial: Boolean) {
                 )
                 OutlinedTextField(
                     value = baseGearWeight,
-                    onValueChange = { baseGearWeight = it.filter { c -> c.isDigit() || c == '.' }.take(5) },
+                    onValueChange = { baseGearWeight = com.example.ui.components.decimalInput(it).take(5) },
                     label = { Text("Gear ($unitLbl)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -886,7 +886,7 @@ private fun PackWeightCalculatorCard(isImperial: Boolean) {
                 )
                 OutlinedTextField(
                     value = waterLiters,
-                    onValueChange = { waterLiters = it.filter { c -> c.isDigit() || c == '.' }.take(4) },
+                    onValueChange = { waterLiters = com.example.ui.components.decimalInput(it).take(4) },
                     label = { Text("Water (L)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -1006,7 +1006,7 @@ private fun WindChillHeatIndexCalculatorCard(isImperial: Boolean) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = tempInput,
-                    onValueChange = { tempInput = it.filter { c -> c.isDigit() || c == '.' || c == '-' }.take(6) },
+                    onValueChange = { tempInput = com.example.ui.components.decimalInput(it, signed = true).take(6) },
                     label = { Text(if (isImperial) "Temp (°F)" else "Temp (°C)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
@@ -1015,7 +1015,7 @@ private fun WindChillHeatIndexCalculatorCard(isImperial: Boolean) {
                 if (mode == 0) {
                     OutlinedTextField(
                         value = windInput,
-                        onValueChange = { windInput = it.filter { c -> c.isDigit() || c == '.' }.take(5) },
+                        onValueChange = { windInput = com.example.ui.components.decimalInput(it).take(5) },
                         label = { Text(if (isImperial) "Wind (mph)" else "Wind (km/h)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -1024,7 +1024,7 @@ private fun WindChillHeatIndexCalculatorCard(isImperial: Boolean) {
                 } else {
                     OutlinedTextField(
                         value = humidityInput,
-                        onValueChange = { humidityInput = it.filter { c -> c.isDigit() || c == '.' }.take(5) },
+                        onValueChange = { humidityInput = com.example.ui.components.decimalInput(it).take(5) },
                         label = { Text("Humidity (%)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -1415,7 +1415,7 @@ private fun FieldUnitConverterCard() {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = inputValue,
-                    onValueChange = { inputValue = it.filter { c -> c.isDigit() || c == '.' || c == '-' }.take(8) },
+                    onValueChange = { inputValue = com.example.ui.components.decimalInput(it, signed = true).take(8) },
                     label = { Text("Value") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
@@ -1424,7 +1424,7 @@ private fun FieldUnitConverterCard() {
                 if (category == 4) {
                     OutlinedTextField(
                         value = voltageInput,
-                        onValueChange = { voltageInput = it.filter { c -> c.isDigit() || c == '.' }.take(5) },
+                        onValueChange = { voltageInput = com.example.ui.components.decimalInput(it).take(5) },
                         label = { Text("Voltage (V)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,

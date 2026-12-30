@@ -228,9 +228,9 @@ class HubPhotosTest {
             FieldsteadTheme {
                 CompositionLocalProvider(LocalHubPhotos provides repo.photos) {
                     HouseholdScreen(
-                        members = listOf(sam, alex), medications = emptyList(), onBack = {}, onCreateMember = { _, _, _, _, _, _ -> },
+                        members = listOf(sam, alex), medications = emptyList(), onBack = {}, onCreateMember = { _, _, _, _, _, _, _ -> },
                         onUpdateMember = { _, _, _, _, _, _, _, extras -> saved = extras }, onDeleteMember = {},
-                        onCreateMedication = { _, _, _, _, _, _ -> }, onUpdateMedication = { _, _, _, _, _, _, _, _, _ -> },
+                        onCreateMedication = { _, _, _, _, _, _, _, _ -> }, onUpdateMedication = { _, _, _, _, _, _, _, _, _ -> },
                         onUpdateMedQty = { _, _ -> }, onDeleteMedication = {}
                     )
                 }

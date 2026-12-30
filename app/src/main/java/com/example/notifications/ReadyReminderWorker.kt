@@ -74,7 +74,7 @@ object ReadyReminderScheduler {
     private const val HUB_CHANNEL_ID = "ready_hub_alerts"
     private const val NOTE_CHANNEL_ID = "ready_weather_statements"
     private const val HUB_NOTIFICATION_ID = 4103
-    private const val TEST_ALERT_ID = 4105
+    private const val TEST_ALERT_ID = 4110
 
     /** Made when the app opens, so that Android's settings list them before the first alert. */
     fun ensureAlertChannels(context: Context) {

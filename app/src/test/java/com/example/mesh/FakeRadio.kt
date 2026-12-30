@@ -11,6 +11,8 @@ class FakeAir {
     /** Lose this many of the next packets on the air. */
     @Volatile var lose = 0
     @Volatile var packets = 0
+    /** Those with something someone said or where they are; not what phones tell each other by themselves (hello, keys, what they have). */
+    @Volatile var said = 0
     fun heard(): Boolean { packets++; return if (lose > 0) { lose--; false } else true }
 }
 
@@ -63,6 +65,7 @@ class FakeRadio(private val air: FakeAir, var name: String, seed: Int, private v
                 if (version < 11) return err(1)
                 val i = r.u8(); r.u8(); val type = r.u16(); val data = r.rest()
                 require(data.size <= MeshProtocol.MAX_CHANNEL_DATA)
+                if (type != MeshAppData.READY) air.said++
                 if (air.heard()) others { n, at -> n.deliver(ByteWriter().u8(27).u8(20).u16(0).u8(at).u8(0).u16(type).u8(data.size).bytes(data).done()) }(channels[i].second)
                 return ok
             }

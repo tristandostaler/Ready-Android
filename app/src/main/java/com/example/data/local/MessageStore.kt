@@ -214,6 +214,9 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     fun merge(from: String, to: String, title: String) {
         if (db.rawQuery("SELECT 1 FROM chats WHERE chat = ?", arrayOf(from)).use { !it.moveToFirst() }) return
         ensureChat(to, title)
+        // How far each was read is a number of its own: joined, that goes by message.
+        for (chat in listOf(from, to)) db.execSQL("UPDATE messages SET seen = 1 WHERE chat = ? AND mine = 0 AND id <= (SELECT read_id FROM chats WHERE chat = messages.chat)", arrayOf(chat))
+        db.execSQL("UPDATE chats SET read_id = 0 WHERE chat = ?", arrayOf(to))
         db.execSQL("UPDATE OR IGNORE messages SET chat = ?, name = CASE mine WHEN 0 THEN ? ELSE name END WHERE chat = ?", arrayOf(to, title, from))
         db.delete("messages", "chat = ?", arrayOf(from))
         db.delete("chats", "chat = ?", arrayOf(from))

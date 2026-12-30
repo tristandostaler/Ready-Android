@@ -30,6 +30,10 @@ data class ReadyChoices(
         return counts[category] ?: counts.entries.firstOrNull { it.key.equals(category, ignoreCase = true) }?.value
     }
 
+    /** The household's category that counts as [counts]: "Water" may have another name. */
+    fun categoryFor(counts: String): String? =
+        (groups["inventory_category"]?.counts ?: BUILTIN_COUNTS).entries.firstOrNull { it.value == counts }?.key
+
     fun icon(group: String, value: String): String? = groups[group]?.icons?.get(value)
 
     /** Default for collection.field, if the household set one. */

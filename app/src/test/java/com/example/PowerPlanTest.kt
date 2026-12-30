@@ -121,7 +121,7 @@ class PowerPlanTest {
             powerStations = stations, generators = generators, powerLoads = loads, powerDevices = emptyList(),
             onBack = {}, onSaveRecord = { c, id, f -> saved += Triple(c, id, f) }, onUpdateStationCharge = { _, _ -> },
             onDeleteStation = {}, onExerciseGenerator = {}, onDeleteGenerator = {}, onDeletePowerLoad = {},
-            onCreateDevice = { _, _, _, _, _ -> }, onUpdateDevice = { _, _, _, _, _, _, _ -> }, onDeleteDevice = {},
+            onCreateDevice = { _, _, _, _, _, _ -> }, onUpdateDevice = { _, _, _, _, _, _, _ -> }, onDeleteDevice = {},
             inventory = inventory, targetDays = 14, powerSettings = settings
         )
     }

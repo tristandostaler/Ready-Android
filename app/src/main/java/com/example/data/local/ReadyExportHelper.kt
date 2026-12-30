@@ -472,7 +472,7 @@ object ReadyExportHelper {
         writer.drawMutedLine("Write down times, decisions, who checked in and where, radio messages, damage and supplies used.")
         val rows = payload.crisisLog.sortedBy { it.at }.map { r ->
             listOf(
-                r.at.replace('T', ' ').take(16),
+                ReadyDateUtil.localDateTime(r.at),
                 r.who,
                 r.text + (r.amount?.let { " (${String.format(Locale.US, "%.2f", it)} ${payload.household.currency})" } ?: "") + (r.reference.takeIf { it.isNotBlank() }?.let { " #$it" } ?: ""),
                 listOf(r.place, r.channel).filter { it.isNotBlank() }.joinToString(" · ")

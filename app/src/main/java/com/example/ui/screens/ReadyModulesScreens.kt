@@ -413,10 +413,10 @@ fun CommsScreen(
     meetingPoints: List<ReadyMeetingPoint>,
     radioChannels: List<ReadyRadioChannel>,
     onBack: () -> Unit,
-    onCreateContact: (String, String, String, String, Boolean, String) -> Unit,
+    onCreateContact: (String, String, String, String, String, String, String, String, Boolean, String) -> Unit,
     onUpdateContact: (Long, String, String, String, String, String, String, String, String, Boolean, String) -> Unit,
     onDeleteContact: (Long) -> Unit,
-    onCreateMeetingPoint: (String, String, String, String) -> Unit,
+    onCreateMeetingPoint: (String, String, String, String, Double?, String) -> Unit,
     onUpdateMeetingPoint: (Long, String, String, String, String, Double?, String) -> Unit,
     onDeleteMeetingPoint: (Long) -> Unit,
     onCreateRadioChannel: (String, Double, String, String) -> Unit,
@@ -883,7 +883,7 @@ fun CommsScreen(
                 Button(onClick = {
                     if (name.isNotBlank()) {
                         if (target == null) {
-                            onCreateContact(name, role, phone, radio, isIce, notes)
+                            onCreateContact(name, role, relation, phone, altPhone, email, address, radio, isIce, notes)
                         } else {
                             onUpdateContact(target.id, name, role, relation, phone, altPhone, email, address, radio, isIce, notes)
                         }
@@ -923,7 +923,7 @@ fun CommsScreen(
                     OutlinedTextField(value = route, onValueChange = { route = it }, label = { Text("Primary & Alternate Route") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         value = distKm,
-                        onValueChange = { distKm = it.filter { c -> c.isDigit() || c == '.' } },
+                        onValueChange = { distKm = com.example.ui.components.decimalInput(it) },
                         label = { Text("Distance (km, optional)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -936,7 +936,7 @@ fun CommsScreen(
                 Button(onClick = {
                     if (name.isNotBlank()) {
                         if (target == null) {
-                            onCreateMeetingPoint(name, kind, address, route)
+                            onCreateMeetingPoint(name, kind, address, route, distKm.toDoubleOrNull(), notes)
                         } else {
                             onUpdateMeetingPoint(target.id, name, kind, address, route, distKm.toDoubleOrNull(), notes)
                         }
@@ -974,7 +974,7 @@ fun CommsScreen(
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Short Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         value = mhz,
-                        onValueChange = { mhz = it.filter { c -> c.isDigit() || c == '.' } },
+                        onValueChange = { mhz = com.example.ui.components.decimalInput(it) },
                         label = { Text("Frequency (MHz) *") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -999,7 +999,7 @@ fun CommsScreen(
                     if (duplex == "+" || duplex == "-" || duplex == "split") {
                         OutlinedTextField(
                             value = offset,
-                            onValueChange = { offset = it.filter { c -> c.isDigit() || c == '.' } },
+                            onValueChange = { offset = com.example.ui.components.decimalInput(it) },
                             label = { Text(if (duplex == "split") "Transmit frequency (MHz)" else "Offset (MHz)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -1015,7 +1015,7 @@ fun CommsScreen(
                     if (toneMode == "Tone" || toneMode == "TSQL") {
                         OutlinedTextField(
                             value = tone,
-                            onValueChange = { tone = it.filter { c -> c.isDigit() || c == '.' } },
+                            onValueChange = { tone = com.example.ui.components.decimalInput(it) },
                             label = { Text("CTCSS tone (Hz), e.g. 141.3") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -1131,10 +1131,10 @@ fun HouseholdScreen(
     members: List<ReadyMember>,
     medications: List<ReadyMedication>,
     onBack: () -> Unit,
-    onCreateMember: (String, String, String, String, String, MemberExtras) -> Unit,
+    onCreateMember: (String, String, String, String, String, String, MemberExtras) -> Unit,
     onUpdateMember: (Long, String, String, String, String, String, String, MemberExtras?) -> Unit,
     onDeleteMember: (Long) -> Unit,
-    onCreateMedication: (Long, String, String, Double, String, Double) -> Unit,
+    onCreateMedication: (Long, String, String, Double, String, Double, String?, String) -> Unit,
     onUpdateMedication: (Long, Long, String, String, Double, String, Double, String?, String) -> Unit,
     onUpdateMedQty: (ReadyMedication, Double) -> Unit,
     onDeleteMedication: (Long) -> Unit,
@@ -1323,7 +1323,7 @@ fun HouseholdScreen(
                                                 Text(med.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                         }
-                                        TextButton(onClick = { onUpdateMedQty(med, med.qty + 30.0) }) { Text("+30") }
+                                        TextButton(onClick = { onUpdateMedQty(med, med.estimatedLeftToday() + 30.0) }) { Text("+30") }
                                         IconButton(
                                             onClick = { editingMed = med },
                                             modifier = Modifier.testTag("med_edit_${med.id}")
@@ -1354,7 +1354,7 @@ fun HouseholdScreen(
         var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
         var birthDate by remember(target?.id) { mutableStateOf(target?.birthDate ?: "") }
         var sex by remember(target?.id) { mutableStateOf(target?.sex ?: "") }
-        var weight by remember(target?.id) { mutableStateOf(target?.weightKg?.let { "%.1f".format(it).removeSuffix(".0") } ?: "") }
+        var weight by remember(target?.id) { mutableStateOf(com.example.ui.components.numberText(target?.weightKg)) }
         var activity by remember(target?.id) { mutableStateOf(target?.activity ?: "moderate") }
         var kcalOverride by remember(target?.id) { mutableStateOf(target?.caloriesPerDay?.toString() ?: "") }
         var waterOverride by remember(target?.id) { mutableStateOf(target?.waterLPerDay?.toString() ?: "") }
@@ -1406,7 +1406,7 @@ fun HouseholdScreen(
                     }
                     OutlinedTextField(
                         value = weight,
-                        onValueChange = { weight = it.filter { c -> c.isDigit() || c == '.' } },
+                        onValueChange = { weight = com.example.ui.components.decimalInput(it) },
                         label = { Text("Weight (kg)") },
                         supportingText = { Text("Daily calories are calculated from it") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -1429,7 +1429,7 @@ fun HouseholdScreen(
                         )
                         OutlinedTextField(
                             value = waterOverride,
-                            onValueChange = { waterOverride = it.filter { c -> c.isDigit() || c == '.' } },
+                            onValueChange = { waterOverride = com.example.ui.components.decimalInput(it) },
                             label = { Text("Water L/day override") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -1455,7 +1455,7 @@ fun HouseholdScreen(
                             photo = photo
                         )
                         if (target == null) {
-                            onCreateMember(name, kind, blood, allergies, medical, extras)
+                            onCreateMember(name, kind, blood, allergies, medical, notes, extras)
                         } else {
                             onUpdateMember(target.id, name, kind, blood, allergies, medical, notes, extras)
                         }
@@ -1502,7 +1502,7 @@ fun HouseholdScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = qty,
-                                onValueChange = { qty = it.filter { c -> c.isDigit() || c == '.' } },
+                                onValueChange = { qty = com.example.ui.components.decimalInput(it) },
                                 label = { Text("Qty on hand") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
@@ -1519,7 +1519,7 @@ fun HouseholdScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = perDay,
-                                onValueChange = { perDay = it.filter { c -> c.isDigit() || c == '.' } },
+                                onValueChange = { perDay = com.example.ui.components.decimalInput(it) },
                                 label = { Text("Units/day") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
@@ -1542,7 +1542,7 @@ fun HouseholdScreen(
                     enabled = (members.isNotEmpty() || target != null) && name.isNotBlank(),
                     onClick = {
                         if (target == null) {
-                            onCreateMedication(selectedMemberId, name, dose, qty.toDoubleOrNull() ?: 0.0, unit.ifBlank { "tablets" }, perDay.toDoubleOrNull() ?: 1.0)
+                            onCreateMedication(selectedMemberId, name, dose, qty.toDoubleOrNull() ?: 0.0, unit.ifBlank { "tablets" }, perDay.toDoubleOrNull() ?: 1.0, expiry.trim().ifBlank { null }, notes)
                         } else {
                             onUpdateMedication(target.id, selectedMemberId, name, dose, qty.toDoubleOrNull() ?: 0.0, unit.ifBlank { "tablets" }, perDay.toDoubleOrNull() ?: 0.0, expiry.trim().ifBlank { null }, notes)
                         }
@@ -1571,10 +1571,10 @@ fun DocumentsCashScreen(
     onToast: (String) -> Unit,
     onBack: () -> Unit,
     onToggleDocField: (ReadyDocument, String, Boolean) -> Unit,
-    onCreateDocument: (String, String, String, String, DocumentExtras) -> Unit,
+    onCreateDocument: (String, String, String, String, String, DocumentExtras) -> Unit,
     onUpdateDocument: (Long, String, String, String, String, String, DocumentExtras?) -> Unit,
     onDeleteDocument: (Long) -> Unit,
-    onCreateCash: (String, Double, String, String) -> Unit,
+    onCreateCash: (String, Double, String, String, String) -> Unit,
     onUpdateCash: (Long, String, Double, String, String, String) -> Unit,
     onDeleteCash: (Long) -> Unit,
     onAddStandardDocuments: () -> Unit = {},
@@ -2019,7 +2019,7 @@ fun DocumentsCashScreen(
                     if (name.isNotBlank()) {
                         val extras = DocumentExtras(why, copies.toIntOrNull() ?: 0, notNeeded, lastReviewed)
                         if (target == null) {
-                            onCreateDocument(name, category, priority, location, extras)
+                            onCreateDocument(name, category, priority, location, notes, extras)
                         } else {
                             onUpdateDocument(target.id, name, category, priority, location, notes, extras)
                         }
@@ -2052,7 +2052,7 @@ fun DocumentsCashScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = amount,
-                            onValueChange = { amount = it.filter { c -> c.isDigit() || c == '.' } },
+                            onValueChange = { amount = com.example.ui.components.decimalInput(it) },
                             label = { Text("Amount *") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -2081,7 +2081,7 @@ fun DocumentsCashScreen(
                 Button(onClick = {
                     if (location.isNotBlank()) {
                         if (target == null) {
-                            onCreateCash(location, amount.toDoubleOrNull() ?: 0.0, currency, denominations)
+                            onCreateCash(location, amount.toDoubleOrNull() ?: 0.0, currency, denominations, notes)
                         } else {
                             onUpdateCash(target.id, location, amount.toDoubleOrNull() ?: 0.0, currency, denominations, notes)
                         }

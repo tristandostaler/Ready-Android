@@ -10,6 +10,9 @@ private fun JSONObject.s(key: String): String = if (has(key) && !isNull(key)) op
 private fun JSONObject.sOrNull(key: String): String? = s(key).ifBlank { null }
 private fun JSONObject.lOrNull(key: String): Long? =
     if (has(key) && !isNull(key)) optLong(key, -1L).takeIf { it > 0L } else null
+/** A link to a record, which has a negative number until the Hub has it. */
+private fun JSONObject.linkOrNull(key: String): Long? =
+    if (has(key) && !isNull(key)) optLong(key, 0L).takeIf { it != 0L } else null
 private fun JSONObject.dOrNull(key: String): Double? =
     if (has(key) && !isNull(key)) optDouble(key).takeIf { !it.isNaN() } else null
 
@@ -57,7 +60,7 @@ data class ReadyManual(
                 brand = j.s("brand"),
                 model = j.s("model"),
                 itemCollection = j.sOrNull("item_collection"),
-                itemId = j.lOrNull("item_id"),
+                itemId = j.linkOrNull("item_id"),
                 sourceUrl = j.s("source_url"),
                 summary = j.s("summary"),
                 toc = toc,
@@ -136,8 +139,8 @@ data class ReadyEquipmentDoc(
                 name = j.s("name").ifBlank { "Document" },
                 kind = j.s("kind").ifBlank { "Receipt" },
                 itemCollection = j.sOrNull("item_collection"),
-                itemId = j.lOrNull("item_id"),
-                manualId = j.lOrNull("manual_id"),
+                itemId = j.linkOrNull("item_id"),
+                manualId = j.linkOrNull("manual_id"),
                 purchaseDate = j.sOrNull("purchase_date"),
                 store = j.s("store"),
                 price = j.dOrNull("price"),

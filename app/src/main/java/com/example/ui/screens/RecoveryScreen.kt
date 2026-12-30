@@ -133,7 +133,7 @@ fun RecoveryScreen(
                                     Checkbox(checked = e.resolved, onCheckedChange = { onSave(e.id, JSONObject().put("resolved", it)) })
                                     Column(Modifier.weight(1f)) {
                                         Text("${KIND_ICONS[e.kind] ?: "•"} ${e.text}", style = MaterialTheme.typography.bodyMedium, color = if (e.resolved) muted else MaterialTheme.colorScheme.onSurface)
-                                        val meta = listOfNotNull(e.at.take(10), e.who.ifBlank { null }, e.reference.ifBlank { null }?.let { "#$it" }).joinToString(" · ")
+                                        val meta = listOfNotNull(ReadyDateUtil.localDateTime(e.at).take(10), e.who.ifBlank { null }, e.reference.ifBlank { null }?.let { "#$it" }).joinToString(" · ")
                                         Text(meta, style = MaterialTheme.typography.bodySmall, color = muted)
                                         if (e.followUp != null && !e.resolved) {
                                             Text("Follow up ${e.followUp}", style = MaterialTheme.typography.bodySmall, color = if (due(e)) red else muted)

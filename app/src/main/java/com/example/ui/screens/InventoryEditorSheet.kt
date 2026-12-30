@@ -68,13 +68,13 @@ fun InventoryEditorSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var name by remember { mutableStateOf(initialItem?.name ?: "") }
     var category by remember { mutableStateOf(initialItem?.category ?: categories.firstOrNull() ?: "Food") }
-    var quantityText by remember { mutableStateOf(initialItem?.formattedQty() ?: "1") }
-    var targetText by remember { mutableStateOf(initialItem?.formattedTarget() ?: "") }
+    var quantityText by remember { mutableStateOf(initialItem?.let { com.example.ui.components.numberText(it.qty) } ?: "1") }
+    var targetText by remember { mutableStateOf(com.example.ui.components.numberText(initialItem?.targetQty)) }
     var unit by remember { mutableStateOf(initialItem?.unit ?: "pcs") }
     var location by remember { mutableStateOf(initialItem?.location ?: "") }
     var priority by remember { mutableStateOf(initialItem?.priority ?: "normal") }
-    var caloriesText by remember { mutableStateOf(initialItem?.caloriesPerUnit?.toInt()?.toString() ?: "") }
-    var volumeText by remember { mutableStateOf(initialItem?.volumeL?.toString() ?: "") }
+    var caloriesText by remember { mutableStateOf(com.example.ui.components.numberText(initialItem?.caloriesPerUnit)) }
+    var volumeText by remember { mutableStateOf(com.example.ui.components.numberText(initialItem?.volumeL)) }
     var expiryDate by remember { mutableStateOf(initialItem?.expiryDate) }
     var barcode by remember { mutableStateOf(initialItem?.barcode?.ifBlank { prefilledBarcode } ?: prefilledBarcode) }
     var notes by remember { mutableStateOf(initialItem?.notes ?: "") }
@@ -151,7 +151,7 @@ fun InventoryEditorSheet(
             ) {
                 OutlinedTextField(
                     value = quantityText,
-                    onValueChange = { quantityText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    onValueChange = { quantityText = com.example.ui.components.decimalInput(it) },
                     label = { Text("Qty on Hand") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -161,7 +161,7 @@ fun InventoryEditorSheet(
                 )
                 OutlinedTextField(
                     value = targetText,
-                    onValueChange = { targetText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    onValueChange = { targetText = com.example.ui.components.decimalInput(it) },
                     label = { Text("Target Qty") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -191,7 +191,7 @@ fun InventoryEditorSheet(
             ) {
                 OutlinedTextField(
                     value = costText,
-                    onValueChange = { costText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    onValueChange = { costText = com.example.ui.components.decimalInput(it) },
                     label = { Text("Cost / unit") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -208,25 +208,27 @@ fun InventoryEditorSheet(
             }
 
             // Optional Ready Nutrition / Volume Specs for Food, Water, Fuel
-            if (category.equals("Food", true) || category.equals("Water", true) || category.equals("Fuel", true)) {
+            // By what the category counts as: the household may have renamed it.
+            val counts = com.example.data.model.ReadyChoices.current.countsAs(category)
+            if (counts == "food" || counts == "water" || counts == "fuel") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (category.equals("Food", true)) {
+                    if (counts == "food") {
                         OutlinedTextField(
                             value = caloriesText,
-                            onValueChange = { caloriesText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                            onValueChange = { caloriesText = com.example.ui.components.decimalInput(it) },
                             label = { Text("kcal / unit") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    if (category.equals("Water", true) || category.equals("Fuel", true)) {
+                    if (counts == "water" || counts == "fuel") {
                         OutlinedTextField(
                             value = volumeText,
-                            onValueChange = { volumeText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                            onValueChange = { volumeText = com.example.ui.components.decimalInput(it) },
                             label = { Text("Liters / unit") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -463,13 +465,13 @@ fun InventoryEditorSheet(
 
     if (showPurchasedPicker) {
         val purchasedState = rememberDatePickerState(
-            initialSelectedDateMillis = ReadyDateUtil.isoDateToMillis(purchasedDate) ?: System.currentTimeMillis()
+            initialSelectedDateMillis = ReadyDateUtil.pickerMillis(purchasedDate ?: ReadyDateUtil.todayIso())
         )
         DatePickerDialog(
             onDismissRequest = { showPurchasedPicker = false },
             confirmButton = {
                 TextButton(onClick = {
-                    purchasedState.selectedDateMillis?.let { purchasedDate = ReadyDateUtil.millisToIsoDate(it) }
+                    purchasedState.selectedDateMillis?.let { purchasedDate = ReadyDateUtil.pickerDate(it) }
                     showPurchasedPicker = false
                 }) { Text("OK") }
             },
@@ -480,7 +482,7 @@ fun InventoryEditorSheet(
     }
 
     if (showDatePicker) {
-        val initialMillis = ReadyDateUtil.isoDateToMillis(expiryDate)
+        val initialMillis = ReadyDateUtil.pickerMillis(expiryDate)
             ?: (System.currentTimeMillis() + TimeUnit.DAYS.toMillis(365))
         val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
         DatePickerDialog(
@@ -489,7 +491,7 @@ fun InventoryEditorSheet(
                 TextButton(
                     onClick = {
                         datePickerState.selectedDateMillis?.let {
-                            expiryDate = ReadyDateUtil.millisToIsoDate(it)
+                            expiryDate = ReadyDateUtil.pickerDate(it)
                         }
                         showDatePicker = false
                     }

@@ -445,7 +445,7 @@ fun VehiclesRoutesScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = tankLiters,
-                            onValueChange = { tankLiters = it.filter { c -> c.isDigit() || c == '.' } },
+                            onValueChange = { tankLiters = com.example.ui.components.decimalInput(it) },
                             label = { Text("Tank (L)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -463,7 +463,7 @@ fun VehiclesRoutesScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = rangeKm,
-                            onValueChange = { rangeKm = it.filter { c -> c.isDigit() || c == '.' } },
+                            onValueChange = { rangeKm = com.example.ui.components.decimalInput(it) },
                             label = { Text("Full Range (km)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -609,7 +609,7 @@ fun VehiclesRoutesScreen(
                     )
                     OutlinedTextField(
                         value = distKm,
-                        onValueChange = { distKm = it.filter { c -> c.isDigit() || c == '.' } },
+                        onValueChange = { distKm = com.example.ui.components.decimalInput(it) },
                         label = { Text("Distance from home (km)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
