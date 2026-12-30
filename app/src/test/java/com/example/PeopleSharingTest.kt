@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.FamilySharing
 import com.example.data.local.FieldsteadDatabase
 import com.example.data.local.PositionSharing
 import com.example.data.local.ThemePreferences
@@ -105,6 +106,64 @@ class PeopleSharingTest {
             db.close()
             prefs.disconnectServer()
         }
+    }
+
+    @Test
+    fun oneSwitchStopsAllSharingAndBringsItBack() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, FieldsteadDatabase::class.java).build()
+        val prefs = ThemePreferences(context)
+        val repo = FieldsteadRepository(
+            context, db, db.survivalGuideDao(), db.readyRecordDao(), db.pendingMutationDao(), db.syncConflictDao(),
+            db.cachedSnapshotDao(), db.readyAiDao(), db.recordHistoryDao(), db.documentAttachmentDao(), prefs
+        )
+        try {
+            assertFalse("nothing to switch yet", prefs.familySharing.first().any)
+            repo.startPositionSharing("Alex")
+            prefs.setRadio("tcp:127.0.0.1:1", "Alex's radio")
+            prefs.setNearby(bluetooth = true, wifi = false)
+            prefs.setNearRelay(true)
+            prefs.setPositionRoute(Route.NEARBY)
+            val before = prefs.getMessaging()
+            val sharing = prefs.getPositionSharing()
+
+            repo.setFamilySharing(false).join()
+            assertEquals(FamilySharing(off = true, position = true, radio = true, near = true), prefs.familySharing.first())
+            val off = prefs.getMessaging()
+            assertEquals(listOf("", false, false, "Alex"), listOf(off.radio, off.near, off.relays, off.name))
+            assertEquals("what was chosen can still be shown", before.copy(paused = true), off.chosen)
+            assertFalse(prefs.getPositionSharing().on)
+            assertTrue("the Hub is told", prefs.getPositionSharing().forget)
+            assertTrue(repo.sendPosition(PositionFix(45.5, -73.5, 3.0, System.currentTimeMillis())).isFailure)
+            // A choice changed meanwhile does not turn anything on, and is there afterwards.
+            prefs.setNearby(bluetooth = true, wifi = true)
+            assertFalse(prefs.getMessaging().near)
+
+            repo.setFamilySharing(true).join()
+            assertEquals(before.copy(nearWifi = true), prefs.getMessaging())
+            assertEquals(sharing, prefs.getPositionSharing())
+
+            // Turned on again while the others were still being told: it stays on.
+            prefs.pauseSharing()
+            assertTrue("the radio stays to tell them", prefs.getMessaging().radio.isNotEmpty())
+            assertFalse(prefs.getPositionSharing().on)
+            prefs.resumeSharing()
+            prefs.finishPause()
+            assertFalse(prefs.familySharing.first().off)
+        } finally {
+            prefs.resumeSharing(); prefs.stopPositionSharing(); prefs.positionForgotten(); prefs.setRadio("", ""); prefs.setNearby(false, false); prefs.setNearRelay(false); prefs.setPositionRoute(Route.AUTO)
+            db.close()
+        }
+    }
+
+    @Test
+    fun theMapSaysThatSharingIsOff() {
+        var resumed = 0
+        var stopped = 0
+        compose.setContent { PeopleSheet(emptyList(), null, SharingState(hub = true, saved = PositionSharing(false, "Alex", "device-me", paused = true, chosen = true), onStop = { stopped++ }, onResume = { resumed++ }), 0, false, null, {}, {}, {}) }
+        compose.onNodeWithText("so your position is not shared", substring = true).assertExists()
+        compose.onNodeWithTag("family_sharing_resume").performClick()
+        compose.onNodeWithTag("share_position_switch").performClick()
+        assertEquals(listOf(1, 1), listOf(resumed, stopped))
     }
 
     @Test

@@ -2390,6 +2390,11 @@ class FieldsteadViewModel(
         viewModelScope.launch { repository.stopPositionSharing() }
     }
 
+    val familySharing: StateFlow<com.example.data.local.FamilySharing> = themePreferences.familySharing
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.data.local.FamilySharing())
+
+    fun setFamilySharing(on: Boolean) { repository.setFamilySharing(on) }
+
     val messaging: StateFlow<com.example.data.local.MessagingSettings> = themePreferences.messaging
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.data.local.MessagingSettings())
 

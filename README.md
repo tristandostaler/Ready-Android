@@ -158,6 +158,14 @@ carries your family's messages and positions farther, and yours carries theirs. 
 
 It does not connect to Bitchat or other apps.
 
+## Turning all sharing off for a while
+
+**Family sharing**, on the **More** and **Messages** pages (version 1.82 or later), is one switch for **Share my position**, the MeshCore radio and nearby phones. It shows once one of them is set up.
+Turn it off to save battery: nothing of them runs, and it stays off after a restart of the phone. Turn it on again and everything is back as you set it up.
+
+While it is off, your last position is taken back, and messages you send by radio or nearby phones wait. Messages through your Hub still come and go. Alerts and reminders are not affected,
+nor are **Share nearby** and a phone that stands in for the Hub, which have their own **Stop**.
+
 ## What leaves your phone
 
 Your plan is stored on the phone. The app contacts:

@@ -110,6 +110,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.Mutex
@@ -319,6 +320,8 @@ class FieldsteadRepository(
 
     init {
         registerConnectivityMonitor()
+        // The app was ended while family sharing was being turned off.
+        repoScope.launch { runCatching { themePreferences.finishPause() } }
     }
 
     private fun checkCurrentNetwork(): Boolean {
@@ -3216,10 +3219,34 @@ class FieldsteadRepository(
 
     suspend fun stopPositionSharing() {
         themePreferences.stopPositionSharing()
+        tellPositionStopped()
+        forgetPosition()
+    }
+
+    private suspend fun tellPositionStopped() {
         withContext(Dispatchers.IO) { messenger.stopPosition() }
         // Once more after a position that was being sent meanwhile.
         positionLock.withLock { withContext(Dispatchers.IO) { messenger.stopPosition() } }
-        forgetPosition()
+    }
+
+    /**
+     * The one switch for the position, the radio and nearby phones. Off, nothing of them runs, but what was chosen stays, and [on] brings all of it back.
+     * Goes on when the screen that asked is closed.
+     */
+    fun setFamilySharing(on: Boolean): Job = repoScope.launch {
+        if (on) { themePreferences.resumeSharing(); messenger.kick(); return@launch }
+        val shared = themePreferences.pauseSharing()
+        com.example.notifications.PositionShareService.sync(appContext, onScreen = false)
+        if (shared) {
+            launch { forgetPosition() }
+            // The radio and nearby phones stay a few seconds more, to tell the others.
+            tellPositionStopped()
+            messenger.stopTold()
+        }
+        themePreferences.finishPause()
+        // Not left to the screen: it may be closed by now.
+        com.example.notifications.MeshService.sync(appContext)
+        com.example.notifications.NearbyService.sync(appContext)
     }
 
     /** Has the Hub forget this phone's position once sharing is off. Asked again by [followHub] until it is done. */

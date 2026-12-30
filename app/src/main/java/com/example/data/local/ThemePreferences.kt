@@ -165,7 +165,17 @@ data class ReminderSettings(
 )
 
 /** "Share my position". [deviceId]: how the Hub tells this phone from the others. [forget]: turned off, but the Hub was not told yet. */
-data class PositionSharing(val on: Boolean = false, val name: String = "", val deviceId: String = "", val forget: Boolean = false)
+data class PositionSharing(
+    val on: Boolean = false, val name: String = "", val deviceId: String = "", val forget: Boolean = false,
+    /** Family sharing is off ([FamilySharing]): [on] is false whatever the user chose, which is [chosen]. */
+    val paused: Boolean = false, val chosen: Boolean = on
+)
+
+/** The one switch for all that this phone shares with the family: what it covers, and whether it is off. What was chosen stays as it is meanwhile. */
+data class FamilySharing(val off: Boolean = false, val position: Boolean = false, val radio: Boolean = false, val near: Boolean = false) {
+    /** Whether there is something to switch. */
+    val any get() = off || position || radio || near
+}
 
 /** Messages and the MeshCore radio. The name and the device are those of "Share my position". [radio]: a `RadioAddress`, empty without one. */
 data class MessagingSettings(
@@ -175,8 +185,12 @@ data class MessagingSettings(
     /** Messages from phone to phone, over Bluetooth and Wi-Fi Direct. */
     val nearBluetooth: Boolean = false, val nearWifi: Boolean = false,
     /** Whether phones of other families are used to pass on sealed messages, theirs and one's own. */
-    val nearRelay: Boolean = false
+    val nearRelay: Boolean = false,
+    /** Family sharing is off ([FamilySharing]): there is no radio and no nearby phones here, whatever the user chose, which is in [chosen]. */
+    val paused: Boolean = false, private val kept: MessagingSettings? = null
 ) {
+    /** As the user set it up, also while family sharing is off. For showing and planning, never for connecting. */
+    val chosen: MessagingSettings get() = kept ?: this
     val near get() = nearBluetooth || nearWifi
     /** Strangers' phones only meet over Bluetooth: the Wi-Fi network is the family's. */
     val relays get() = nearRelay && nearBluetooth
@@ -377,6 +391,8 @@ class ThemePreferences(private val context: Context) {
     private val keyShareName = stringPreferencesKey("ready_share_name")
     private val keyShareDevice = stringPreferencesKey("ready_share_device")
     private val keyShareForget = booleanPreferencesKey("ready_share_forget")
+    /** Family sharing: absent when on, [LEAVING] while the others are told that the position is no longer shared, then [OFF]. */
+    private val keySharingOff = stringPreferencesKey("ready_family_sharing_off")
     private val keyRadio = stringPreferencesKey("ready_mesh_radio")
     private val keyRadioName = stringPreferencesKey("ready_mesh_radio_name")
     private val keyNearBluetooth = booleanPreferencesKey("ready_near_bluetooth")
@@ -390,6 +406,8 @@ class ThemePreferences(private val context: Context) {
     private val keyRemindIntervalHours = intPreferencesKey("ready_remind_interval_hours")
     private val keyVaultLockEnabled = booleanPreferencesKey("ready_vault_lock_enabled")
     private val keyVaultLockFullApp = booleanPreferencesKey("ready_vault_lock_full_app")
+
+    private companion object { const val LEAVING = "leaving"; const val OFF = "off" }
 
     // What "Export phone data" carries over: settings the Hub does not have. Logins, passcodes and API keys stay out.
     // Whether the position is shared and nearby phones are used stay out too: a new phone asks again, and is another device.
@@ -613,7 +631,37 @@ class ThemePreferences(private val context: Context) {
     }
 
     val positionSharing: Flow<PositionSharing> = context.dataStore.data.map {
-        PositionSharing(it[keySharePosition] ?: false, it[keyShareName].orEmpty(), it[keyShareDevice].orEmpty(), it[keyShareForget] ?: false)
+        val chosen = it[keySharePosition] ?: false
+        val paused = it[keySharingOff] != null
+        PositionSharing(chosen && !paused, it[keyShareName].orEmpty(), it[keyShareDevice].orEmpty(), it[keyShareForget] ?: false, paused, chosen)
+    }
+
+    val familySharing: Flow<FamilySharing> = context.dataStore.data.map {
+        FamilySharing(it[keySharingOff] != null, it[keySharePosition] == true, !it[keyRadio].isNullOrEmpty(), it[keyNearBluetooth] == true || it[keyNearWifi] == true)
+    }
+
+    /** Family sharing off: the position at once, the radio and nearby phones with [finishPause]. Nothing that was chosen changes. True when the position was shared. */
+    suspend fun pauseSharing(): Boolean {
+        var shared = false
+        context.dataStore.edit {
+            if (it[keySharingOff] != null) return@edit
+            it[keySharingOff] = LEAVING
+            shared = it[keySharePosition] == true
+            if (shared) it[keyShareForget] = true
+        }
+        return shared
+    }
+
+    /** Not when it was turned on again meanwhile. */
+    suspend fun finishPause() {
+        context.dataStore.edit { if (it[keySharingOff] == LEAVING) it[keySharingOff] = OFF }
+    }
+
+    suspend fun resumeSharing() {
+        context.dataStore.edit {
+            it.remove(keySharingOff)
+            if (it[keySharePosition] == true) it[keyShareForget] = false
+        }
     }
 
     suspend fun getPositionSharing(): PositionSharing = positionSharing.first()
@@ -639,11 +687,12 @@ class ThemePreferences(private val context: Context) {
     }
 
     val messaging: Flow<MessagingSettings> = context.dataStore.data.map {
-        MessagingSettings(
+        val all = MessagingSettings(
             it[keyShareName].orEmpty(), it[keyShareDevice].orEmpty(), it[keyRadio].orEmpty(), it[keyRadioName].orEmpty(),
             com.example.data.repository.Route.of(it[keyMessageRoute]), com.example.data.repository.Route.of(it[keyPositionRoute]),
-            it[keyNearBluetooth] == true, it[keyNearWifi] == true, it[keyNearRelay] == true
+            it[keyNearBluetooth] == true, it[keyNearWifi] == true, it[keyNearRelay] == true, paused = it[keySharingOff] != null
         )
+        if (it[keySharingOff] == OFF) all.copy(radio = "", radioName = "", nearBluetooth = false, nearWifi = false, nearRelay = false, kept = all) else all
     }
 
     suspend fun getMessaging(): MessagingSettings = messaging.first()

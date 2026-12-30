@@ -446,6 +446,8 @@ class MessengerTest {
         a.m.offerPosition(PositionFix(45.7, -73.5, 8.0, now + 1000), byHub = false, now = true)
         until("sent now") { b.m.positions.first().single().lat == 45.7 }
         a.m.stopPosition()
+        a.m.stopTold()
+        assertEquals("the radio has said it by then", null, a.store["pos_stop"])
         until("gone") { b.m.positions.first().isEmpty() && h.people.isEmpty() }
         // With a Hub, whoever chose only the radio stays off the Hub; in reach of the Hub, Auto leaves the air alone.
         b.choices.value = b.choices.value.copy(positions = Route.MESH)

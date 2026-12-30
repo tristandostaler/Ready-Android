@@ -105,6 +105,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.data.local.ChatInfo
 import com.example.data.local.ChatMessage
+import com.example.data.local.FamilySharing
 import com.example.data.local.MessagingSettings
 import com.example.data.local.Sent
 import com.example.data.repository.Chats
@@ -193,6 +194,7 @@ internal fun sentText(m: ChatMessage): String {
 /** Messages with the family, one person or a radio contact, by the Hub, by MeshCore and from phone to phone. */
 @Composable
 fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<String>, actions: MessagesActions, onBack: () -> Unit, startChat: String? = null, modifier: Modifier = Modifier,
+    sharing: FamilySharing = FamilySharing(), onSharing: (Boolean) -> Unit = {},
     /** What the household has on the map. */
     places: List<PlaceToSend> = emptyList(),
     /** A place chosen on the map, for the next message. [onTaken]: it is in it. */
@@ -225,7 +227,8 @@ fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<Str
     }
     LaunchedEffect(Unit) { while (true) { messenger.refresh(); delay(5000) } }
 
-    val s = settings ?: return
+    // What was chosen, also while family sharing is off.
+    val s = settings?.chosen ?: return
     val title = when (val c = chat) { null -> "Messages"; else -> chatTitle(c, chats, people, radio) }
     BackHandler(chat != null && startChat == null) { chat = null }
     Scaffold(
@@ -234,12 +237,15 @@ fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<Str
     ) { inner ->
         Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
             val c = chat
-            if (c != null && s.ready) ChatPane(messenger, c, s, hubConfigured, chats.find { it.chat == c }, actions, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }, PlaceActions(place, ::setPlace, places, onChooseOnMap, onSaveWaypoint))
-            else ChatList(place, { setPlace(null) }, s, chats, people, radio, hub, hubConfigured, names, peers, nearProblems, otherKey > 0, actions, onOpen = { chat = it }, onRadio = { radioSheet = true }, onNearby = { nearSheet = true })
+            if (c != null && s.ready) Column {
+                if (s.paused && (s.radio.isNotEmpty() || s.near)) SharingOffNote("Family sharing is off. What goes by radio or nearby phones waits until you turn it on.", { onSharing(true) }, Modifier.padding(horizontal = 12.dp))
+                ChatPane(messenger, c, s, hubConfigured, chats.find { it.chat == c }, actions, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }, PlaceActions(place, ::setPlace, places, onChooseOnMap, onSaveWaypoint))
+            }
+            else ChatList(place, { setPlace(null) }, s, chats, people, radio, hub, hubConfigured, names, peers, nearProblems, otherKey > 0, actions, sharing, onSharing, onOpen = { chat = it }, onRadio = { radioSheet = true }, onNearby = { nearSheet = true })
         }
     }
-    if (radioSheet) RadioSheet(messenger, s, radio, hubConfigured, actions) { radioSheet = false }
-    if (nearSheet) NearbySheet(messenger, s, peers, nearProblems, hubConfigured, actions) { nearSheet = false }
+    if (radioSheet) RadioSheet(messenger, s, radio, hubConfigured, actions, { onSharing(true) }) { radioSheet = false }
+    if (nearSheet) NearbySheet(messenger, s, peers, nearProblems, hubConfigured, actions, { onSharing(true) }) { nearSheet = false }
 }
 
 private fun chatTitle(chat: String, chats: List<ChatInfo>, people: List<Person>, radio: RadioState) = when {
@@ -250,7 +256,7 @@ private fun chatTitle(chat: String, chats: List<ChatInfo>, people: List<Person>,
 @Composable
 private fun ChatList(
     place: SharedPlace?, onDropPlace: () -> Unit, s: MessagingSettings, chats: List<ChatInfo>, people: List<Person>, radio: RadioState, hub: HubMessaging, hubConfigured: Boolean, names: List<String>,
-    peers: List<NearPeer>, nearProblems: Map<Way, String>, otherKey: Boolean, actions: MessagesActions, onOpen: (String) -> Unit, onRadio: () -> Unit, onNearby: () -> Unit
+    peers: List<NearPeer>, nearProblems: Map<Way, String>, otherKey: Boolean, actions: MessagesActions, sharing: FamilySharing, onSharing: (Boolean) -> Unit, onOpen: (String) -> Unit, onRadio: () -> Unit, onNearby: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -296,6 +302,7 @@ private fun ChatList(
                 }
             }
         }
+        if (sharing.any) item(key = "family_sharing") { FamilySharingCard(sharing, onSharing) }
         item(key = "ways") {
             var renaming by rememberSaveable { mutableStateOf(false) }
             if (renaming) MyNameDialog(s.name, names, onSave = { renaming = false; scope.launch { actions.setName(it) } }) { renaming = false }
@@ -327,10 +334,10 @@ private fun ChatList(
                             Text("Nearby phones", style = MaterialTheme.typography.titleSmall)
                             if (s.near && peers.isNotEmpty()) Text(peers.map { it.name.ifBlank { "A phone" } }.distinct().joinToString(), style = MaterialTheme.typography.bodySmall, color = muted)
                         }
-                        if (!s.near) ReadyBadge("OFF") else if (peers.isEmpty()) ReadyBadge("SEARCHING", ReadyTone.BLUE) else ReadyBadge("${peers.distinctBy { it.dev }.size} IN REACH", ReadyTone.GREEN)
+                        if (!s.near) ReadyBadge("OFF") else if (s.paused) ReadyBadge("PAUSED", ReadyTone.YELLOW) else if (peers.isEmpty()) ReadyBadge("SEARCHING", ReadyTone.BLUE) else ReadyBadge("${peers.distinctBy { it.dev }.size} IN REACH", ReadyTone.GREEN)
                     }
-                    if (s.near && peers.isEmpty() && otherKey) Text(OTHER_KEY, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    if (s.near) nearProblems.values.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                    if (s.near && !s.paused && peers.isEmpty() && otherKey) Text(OTHER_KEY, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    if (s.near && !s.paused) nearProblems.values.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                     OutlinedButton(onNearby, Modifier.testTag("messages_nearby")) { Text(if (s.near) "Nearby phones" else "Use nearby phones") }
                 }
             }
@@ -379,6 +386,7 @@ internal fun MyNameDialog(current: String, names: List<String>, onSave: (String)
 @Composable
 private fun RadioBadge(s: MessagingSettings, radio: RadioState) = when {
     s.radio.isEmpty() -> ReadyBadge("NONE")
+    s.paused -> ReadyBadge("PAUSED", ReadyTone.YELLOW)
     radio.status == RadioState.Status.ON -> ReadyBadge("CONNECTED", ReadyTone.GREEN)
     radio.status == RadioState.Status.LOST -> ReadyBadge("NOT CONNECTED", ReadyTone.YELLOW)
     else -> ReadyBadge("CONNECTING", ReadyTone.BLUE)
@@ -650,7 +658,7 @@ private fun Bubble(messenger: Messenger, m: ChatMessage, group: Boolean, progres
 /** The radio: finding it, how it is doing, and the key of the family's channel. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RadioSheet(messenger: Messenger, s: MessagingSettings, radio: RadioState, hubConfigured: Boolean, actions: MessagesActions, onDismiss: () -> Unit) {
+private fun RadioSheet(messenger: Messenger, s: MessagingSettings, radio: RadioState, hubConfigured: Boolean, actions: MessagesActions, onResume: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -694,6 +702,7 @@ private fun RadioSheet(messenger: Messenger, s: MessagingSettings, radio: RadioS
     ModalBottomSheet(onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("radio_sheet"), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
             item { Text("MeshCore radio", style = MaterialTheme.typography.titleLarge) }
+            if (s.paused) item { SharingOffNote("Family sharing is off. The radio connects once you turn it on.", onResume) }
             if (s.radio.isEmpty()) {
                 item { Text("A MeshCore radio carries messages, positions and small pictures without internet or phone network. Each person needs one, all with the same radio settings, which you can choose here once it is connected.", color = muted, style = MaterialTheme.typography.bodyMedium) }
                 item { Text("Bluetooth", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall) }
@@ -745,7 +754,7 @@ private fun RadioSheet(messenger: Messenger, s: MessagingSettings, radio: RadioS
                         if (radio.error.isNotEmpty()) Text(radio.error, color = MaterialTheme.colorScheme.error)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (radio.status == RadioState.Status.ON) OutlinedButton({ scope.launch { messenger.announce().onSuccess { actions.onToast("Announced: radios in reach now know yours") }.onFailure { actions.onToast(it.message ?: "Not announced") } } }) { Text("Announce my radio") }
-                            else OutlinedButton({
+                            else if (!s.paused) OutlinedButton({
                                 scope.launch {
                                     // The permission for a USB radio ends when it is unplugged, unless Android was told to remember it.
                                     RadioAddress.parse(s.radio)?.takeIf { it.kind == "usb" }?.let { UsbRadios.allow(context, it) }
@@ -935,7 +944,7 @@ internal fun FamilyKey(
 /** Messages from phone to phone: which ways are on, and who is there. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NearbySheet(messenger: Messenger, s: MessagingSettings, peers: List<NearPeer>, problems: Map<Way, String>, hubConfigured: Boolean, actions: MessagesActions, onDismiss: () -> Unit) {
+private fun NearbySheet(messenger: Messenger, s: MessagingSettings, peers: List<NearPeer>, problems: Map<Way, String>, hubConfigured: Boolean, actions: MessagesActions, onResume: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -948,6 +957,7 @@ private fun NearbySheet(messenger: Messenger, s: MessagingSettings, peers: List<
     ModalBottomSheet(onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("nearby_sheet"), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
             item { Text("Nearby phones", style = MaterialTheme.typography.titleLarge) }
+            if (s.paused) item { SharingOffNote("Family sharing is off. What you choose here works once you turn it on.", onResume) }
             item {
                 Text(
                     "Messages, pictures and files go straight from phone to phone, without internet, Hub or radio. Your family's phones also carry them for each other: a message reaches someone far away through the phones in between, or when somebody walks over. Everyone needs Ready with this turned on.",
@@ -989,7 +999,7 @@ private fun NearbySheet(messenger: Messenger, s: MessagingSettings, peers: List<
                     Switch(s.nearRelay, { on -> scope.launch { actions.setNearRelay(on) } }, Modifier.testTag("nearby_relay"))
                 }
             }
-            if (s.near) item {
+            if (s.near && !s.paused) item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("In reach now", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
                     if (peers.isEmpty()) Text("Nobody yet. It can take a minute after phones come near.", style = MaterialTheme.typography.bodyMedium, color = muted)

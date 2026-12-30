@@ -74,7 +74,9 @@ data class SharingState(
     val radioSentAt: Long = 0,
     /** Whether messages go from phone to phone, and when the position was last given to nearby phones; 0 when it has not been. */
     val near: Boolean = false,
-    val nearSentAt: Long = 0
+    val nearSentAt: Long = 0,
+    /** Turns family sharing on again. */
+    val onResume: () -> Unit = {}
 ) {
     val possible get() = route.canShare(hub, radio, near)
 }
@@ -141,10 +143,15 @@ internal fun PeopleSheet(
                 Text("People", style = MaterialTheme.typography.titleLarge)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Share my position", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    Switch(on || asked, { if (it) asked = true else { asked = false; if (on) sharing.onStop() } }, Modifier.testTag("share_position_switch"))
+                    // While all sharing is off, the choice can only be taken back here.
+                    if (sharing.saved.paused) Switch(sharing.saved.chosen, { if (!it) sharing.onStop() }, Modifier.testTag("share_position_switch"), enabled = sharing.saved.chosen)
+                    else Switch(on || asked, { if (it) asked = true else { asked = false; if (on) sharing.onStop() } }, Modifier.testTag("share_position_switch"))
                 }
             }
-            if (asked && !on) item {
+            if (sharing.saved.paused) item {
+                SharingOffNote(if (sharing.saved.chosen) "Family sharing is off, so your position is not shared. It is again once you turn it on." else "Family sharing is off. Turn it on to share your position.", sharing.onResume)
+            }
+            if (asked && !on && !sharing.saved.paused) item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(name, { name = it.take(60) }, singleLine = true, label = { Text("Your name on the map") }, modifier = Modifier.fillMaxWidth().testTag("share_position_name"))
                     if (sharing.names.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

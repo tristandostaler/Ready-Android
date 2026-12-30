@@ -692,6 +692,8 @@ fun FieldsteadApp(
                                 syncStatus = syncStatus,
                                 menuCounts = menuCounts,
                                 onSyncNow = viewModel::syncNow,
+                                sharing = viewModel.familySharing.collectAsStateWithLifecycle().value,
+                                onSharing = viewModel::setFamilySharing,
                                 onOpen = ::openFromMenu
                             )
                         }
@@ -1165,6 +1167,8 @@ fun FieldsteadApp(
                                 hubConfigured = serverConfig.isConfigured,
                                 names = memberNames.filter { it.kind !in listOf("dog", "cat", "other_pet") }.map { it.name },
                                 actions = viewModel.messagesActions,
+                                sharing = viewModel.familySharing.collectAsStateWithLifecycle().value,
+                                onSharing = viewModel::setFamilySharing,
                                 startChat = entry.arguments?.getString("chat"),
                                 places = remember(waypoints, meetingPoints, planSettings) { com.example.ui.screens.placesToSend(waypoints, meetingPoints, planSettings) },
                                 toSend = placeToSend,
@@ -1203,8 +1207,8 @@ fun FieldsteadApp(
                                     hub = serverConfig.isConfigured, saved = sharing, error = peopleError,
                                     names = memberNames.filter { it.kind !in listOf("dog", "cat", "other_pet") }.map { it.name },
                                     onStart = viewModel::startPositionSharing, onRename = viewModel::setMyName, onStop = viewModel::stopPositionSharing,
-                                    radio = messaging.radio.isNotEmpty(), route = messaging.positions, onRoute = viewModel::setPositionRoute, onSendNow = viewModel::sendPositionNow, radioSentAt = radioSentAt,
-                                    near = messaging.near, nearSentAt = nearSentAt
+                                    radio = messaging.chosen.radio.isNotEmpty(), route = messaging.positions, onRoute = viewModel::setPositionRoute, onSendNow = viewModel::sendPositionNow, radioSentAt = radioSentAt,
+                                    near = messaging.chosen.near, nearSentAt = nearSentAt, onResume = { viewModel.setFamilySharing(true) }
                                 ),
                                 defaultMapPref = defaultMap,
                                 onSetDefaultMap = { key, label ->

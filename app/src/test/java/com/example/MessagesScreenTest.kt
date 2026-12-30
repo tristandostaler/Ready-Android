@@ -97,6 +97,47 @@ class MessagesScreenTest {
         return Uri.fromFile(File(folder.root, "camp.png").apply { outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } })
     }
 
+    @Test
+    fun messagesWaitWhileFamilySharingIsOff() {
+        val on = MessagingSettings("Alex", "alex-1", "tcp:127.0.0.1:1", "Alex's radio", nearBluetooth = true, paused = true)
+        // As the preferences give it.
+        val settings = MutableStateFlow(on)
+        val m = Messenger(
+            context, scope, ReadyApiClient(),
+            object : HubVault.Hub {
+                override suspend fun reachable() = false
+                override suspend fun <T> call(request: suspend (ServerConfig) -> T): T = throw ReadyApiException("away", isNetworkError = true)
+                override suspend fun saveCookie(cookie: String) = Unit
+            },
+            object : Messenger.Choices {
+                override val settings = settings
+                override suspend fun get() = settings.value
+                override suspend fun hasHub() = false
+                override suspend fun setRadio(address: String, name: String) = Unit
+            },
+            link = { error("not while it is off") }, store = MessageStore(context, folder.newFolder())
+        )
+        settings.value = on.copy(radio = "", radioName = "", nearBluetooth = false, kept = on)
+        runBlocking { m.runRadio(); m.sendText(Chats.FAMILY, "See you at the cabin", Route.AUTO) }
+        val sent = m.store.list(Chats.FAMILY, 10).single()
+        assertEquals(listOf(com.example.data.local.Sent.WAITING, com.example.data.local.Sent.WAITING), listOf(sent.mesh, sent.near))
+        val asked = mutableListOf<Boolean>()
+        compose.setContent {
+            FieldsteadTheme { MessagesScreen(m, false, emptyList(), MessagesActions(), {}, sharing = com.example.data.local.FamilySharing(true, position = true, radio = true, near = true), onSharing = { asked += it }) }
+        }
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("family_sharing_switch").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(2, compose.onAllNodesWithText("PAUSED").fetchSemanticsNodes().size)
+        compose.onNodeWithText("brings back your position, the MeshCore radio and nearby phones", substring = true).assertExists()
+        saveScreen(compose, "messages_sharing_off")
+        compose.onNodeWithTag("family_sharing_switch").performClick()
+        compose.onNodeWithTag("chat_family").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("family_sharing_resume").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("See you at the cabin").fetchSemanticsNodes().isNotEmpty() }
+        saveScreen(compose, "chat_sharing_off")
+        compose.onNodeWithTag("family_sharing_resume").performClick()
+        assertEquals(listOf(true, true), asked)
+    }
+
     // A text field in a dialog never goes idle under Robolectric on the tall screen used above.
     @Test
     @Config(qualifiers = "w320dp-h470dp")

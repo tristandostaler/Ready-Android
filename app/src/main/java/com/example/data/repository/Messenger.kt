@@ -205,7 +205,8 @@ class Messenger(
     private suspend fun hasHub() = prefs.hasHub()
 
     private suspend fun put(chat: String, text: String, file: MessageFile?, route: Route) {
-        val s = prefs.get()
+        // While family sharing is off, what goes by radio or nearby phones waits for it.
+        val s = prefs.get().chosen
         val byHub = Chats.onHub(chat) && route != Route.MESH && route != Route.NEARBY && hasHub()
         val byNear = nearFor(chat, route, s)
         // Without the Hub, Auto also uses the radio. What only the radio cannot carry goes by nearby phones.
@@ -255,7 +256,7 @@ class Messenger(
             if (bytes.isEmpty()) throw IOException("That file is empty")
             store.file(tag).writeBytes(bytes)
             val f = MessageFile(name.take(120), mime, bytes.size.toLong(), tag, null, bytes.size.toLong())
-            if (!nearFor(chat, route, prefs.get()) && (route == Route.MESH || !Chats.onHub(chat) || !hasHub())) small(f) // says at once when it is too large
+            if (!nearFor(chat, route, prefs.get().chosen) && (route == Route.MESH || !Chats.onHub(chat) || !hasHub())) small(f) // says at once when it is too large
             put(chat, "", f, route)
         }.onFailure { if (it is CancellationException) throw it }
     }
@@ -313,7 +314,7 @@ class Messenger(
     }
 
     private suspend fun register(s: MessagingSettings) {
-        val key = store["self_key"].orEmpty().takeIf { s.radio.isNotEmpty() }.orEmpty()
+        val key = store["self_key"].orEmpty().takeIf { s.chosen.radio.isNotEmpty() }.orEmpty()
         val what = listOf(s.name, key, store["self_name"], s.deviceId).joinToString("|")
         if (what == registered) return
         val body = JSONObject().put("name", s.name).put("channel_key", channelKey())
@@ -743,7 +744,7 @@ class Messenger(
 
     private val forNear: NearbyMessages.Air = object : NearbyMessages.Air {
         override val on get() = radioOn()
-        override suspend fun without(m: ChatMessage) = m.route == Route.NEARBY.name || prefs.get().radio.isNotEmpty() && keyOf(m.chat) != null
+        override suspend fun without(m: ChatMessage) = m.route == Route.NEARBY.name || prefs.get().chosen.radio.isNotEmpty() && keyOf(m.chat) != null
         override fun small(f: MessageFile) = runCatching { this@Messenger.small(f) }.getOrNull()
         override fun met(name: String) { metNear[MessageIds.personKey(name)] = System.currentTimeMillis() }
         override suspend fun carry(p: NearbyMessages.Carried) {
@@ -1152,6 +1153,15 @@ class Messenger(
         if (store["pos_sent"] != null) { store["pos_sent"] = null; store["pos_stop"] = "1"; meshWake.trySend(Unit) }
     }
 
+    /** After [stopPosition]: waits until those within reach were told, but not for long. */
+    suspend fun stopTold(atMost: Long = 8_000) = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(atMost) {
+            while (radioOn() && store["pos_stop"] != null) delay(100)
+            if (nearby.peers.value.isNotEmpty()) delay(3_000)
+        }
+        Unit
+    }
+
     /** The user has another name now: those who know the position by radio only know it by the old one, which would stay on their maps. */
     fun renamed(old: String, new: String) {
         if (old.isBlank() || MessageIds.personKey(old) == MessageIds.personKey(new) || store["pos_sent"] == null) return
@@ -1175,7 +1185,7 @@ class Messenger(
         near.endOthers(people.map { MessageIds.personKey(it.name) }.toSet(), asked)
     }
     /** After a change of its settings. */
-    suspend fun nearbyChanged() = withContext(Dispatchers.IO) { if (!prefs.get().near) store.forgetNear(); near.kick() }
+    suspend fun nearbyChanged() = withContext(Dispatchers.IO) { if (!prefs.get().chosen.near) store.forgetNear(); near.kick() }
 
     // Last, when everything it uses is there.
     init {

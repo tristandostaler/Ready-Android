@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.CustomizeSettings
+import com.example.data.local.FamilySharing
 import com.example.data.local.HouseholdSettings
 import com.example.data.local.ServerConfig
 import com.example.data.repository.SyncStatusSnapshot
@@ -56,6 +57,8 @@ fun HubScreen(
     syncStatus: SyncStatusSnapshot,
     menuCounts: ReadyMenuCounts,
     onSyncNow: () -> Unit,
+    sharing: FamilySharing = FamilySharing(),
+    onSharing: (Boolean) -> Unit = {},
     onOpen: (route: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -133,6 +136,8 @@ fun HubScreen(
                     }
                 }
             }
+
+            if (sharing.any) item(key = "more_family_sharing") { FamilySharingCard(sharing, onSharing) }
 
             groups.forEach { (groupTitle, rows) ->
                 item(key = "group_$groupTitle") {
