@@ -36,7 +36,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * "Share my position": sends where this phone is to the Hub, a MeshCore radio or both, as precisely as GPS allows, also while the app is closed or
+ * "Share my position": sends where this phone is to the Hub, a MeshCore radio and nearby phones, whichever are used, as precisely as GPS allows, also while the app is closed or
  * the screen is off. Off until the user turns it on; its notification says so for as long as it lasts.
  */
 class PositionShareService : Service() {
@@ -69,13 +69,13 @@ class PositionShareService : Service() {
         }
         scope.launch {
             val prefs = ThemePreferences(applicationContext)
-            if (wanted(prefs) && PhonePosition.allowed(this@PositionShareService)) listen(often = prefs.getServerConfigSnapshot().isConfigured && prefs.getMessaging().positions != Route.MESH) else stopSelf()
+            if (wanted(prefs) && PhonePosition.allowed(this@PositionShareService)) listen(often = prefs.getServerConfigSnapshot().isConfigured && prefs.getMessaging().positions !in listOf(Route.MESH, Route.NEARBY)) else stopSelf()
         }
         return START_STICKY
     }
 
     @SuppressLint("MissingPermission")
-    /** [often]: for the Hub. The radio sends every few minutes, so the GPS can rest in between. */
+    /** [often]: for the Hub. The radio and nearby phones get it every few minutes, so the GPS can rest in between. */
     private fun listen(often: Boolean) {
         if (listening == often) return
         (getSystemService(Context.LOCATION_SERVICE) as? LocationManager)?.removeUpdates(listener)
@@ -151,9 +151,9 @@ class PositionShareService : Service() {
         private const val CHANNEL_ID = "ready_position_sharing"
         private const val NOTIFICATION_ID = 4105
 
-        /** On, and there is a way to send: a Hub or a radio. */
-        private suspend fun wanted(prefs: ThemePreferences) =
-            prefs.getPositionSharing().on && (prefs.getServerConfigSnapshot().isConfigured || prefs.getMessaging().radio.isNotEmpty())
+        /** On, and there is a way to send that the user allows: a Hub, a radio or nearby phones. */
+        private suspend fun wanted(prefs: ThemePreferences) = prefs.getPositionSharing().on &&
+            prefs.getMessaging().let { it.positions.canShare(prefs.getServerConfigSnapshot().isConfigured, it.radio.isNotEmpty(), it.near) }
 
         /** Starts or stops the service to match the settings. [onScreen]: without it, Android wants location allowed "all the time". */
         suspend fun sync(context: Context, onScreen: Boolean) {

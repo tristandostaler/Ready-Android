@@ -166,5 +166,22 @@ class PeopleSharingTest {
         state.value = state.value.copy(hub = false)
         compose.onNodeWithTag("position_route_MESH").assertDoesNotExist()
         compose.onNodeWithTag("position_send_now").assertExists()
+        // With nearby phones as well.
+        state.value = state.value.copy(hub = true, near = true, route = Route.BOTH)
+        compose.onNodeWithText("Through the Hub, by MeshCore and by nearby phones.", substring = true).assertExists()
+        compose.waitForIdle()
+        saveScreen(compose, "people_routes_near")
+        compose.onNodeWithTag("position_route_NEARBY").performClick()
+        assertEquals(Route.NEARBY, chosen.last())
+        state.value = state.value.copy(route = Route.NEARBY)
+        compose.onNodeWithText("Only by nearby phones, and not passed on to the Hub.", substring = true).assertExists()
+        compose.onNodeWithTag("position_send_now").assertDoesNotExist()
+        // Turned off since: nothing goes another way by itself, and there is a way out.
+        state.value = state.value.copy(near = false)
+        compose.onNodeWithText("Nearby phones are off, so nothing is shared.", substring = true).assertExists()
+        compose.onNodeWithTag("position_route_AUTO").assertExists()
+        state.value = state.value.copy(hub = false, radio = false, near = true, route = Route.AUTO)
+        compose.onNodeWithText("By nearby phones.", substring = true).assertExists()
+        compose.onNodeWithTag("position_route_AUTO").assertDoesNotExist()
     }
 }

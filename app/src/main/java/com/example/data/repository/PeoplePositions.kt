@@ -14,7 +14,7 @@ data class PositionFix(
     val alt: Double? = null, val speed: Double? = null, val heading: Double? = null
 )
 
-/** Somebody who shares their position through the Hub or over MeshCore. */
+/** Somebody who shares their position through the Hub, over MeshCore or by nearby phones. */
 data class PersonPosition(val id: String, val name: String, val lat: Double, val lon: Double, val acc: Double?, val alt: Double?, val at: Long) {
     fun isStale(now: Long): Boolean = now - at > PeoplePositions.STALE_S * 1000L
     val initials: String get() = name.trim().split(Regex("\\s+")).take(2).joinToString("") { w -> w.take(w.offsetByCodePoints(0, min(1, w.codePointCount(0, w.length)))) }.uppercase()
@@ -54,7 +54,7 @@ object PeoplePositions {
         return metres(sent.lat, sent.lon, fix.lat, fix.lon) >= 2 || (fix.acc ?: Double.POSITIVE_INFINITY) < (sent.acc ?: Double.POSITIVE_INFINITY) * 0.8
     }
 
-    /** One list of who is where: for each person the latest of what the Hub knows and what the radio heard. */
+    /** One list of who is where: for each person the latest of what the Hub knows and what the radio or nearby phones brought. */
     fun join(hub: List<PersonPosition>, heard: List<Messenger.HeardPosition>): List<PersonPosition> {
         val out = hub.toMutableList()
         for (h in heard) {

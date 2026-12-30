@@ -791,7 +791,7 @@ class Messenger(
 
     data class HeardPosition(val name: String, val lat: Double, val lon: Double, val acc: Double?, val at: Long)
 
-    /** Where people said to be over the radio. */
+    /** Where people said to be over the radio, or by nearby phones. */
     val positions: Flow<List<HeardPosition>> = store.changes.map { heardPositions().values.toList() }.flowOn(Dispatchers.IO)
     private val toRelay = java.util.concurrent.ConcurrentHashMap<String, HeardPosition>()
 
@@ -801,12 +801,16 @@ class Messenger(
         o.keys().asSequence().associateWith { k -> o.getJSONObject(k).let { HeardPosition(it.getString("name"), it.getDouble("lat"), it.getDouble("lon"), it.optDouble("acc").takeIf { a -> a.isFinite() }, it.getLong("at")) } }.filterValues { it.at > oldest }
     }.getOrDefault(emptyMap())
 
-    private suspend fun setPosition(name: String, p: HeardPosition?, forHub: Boolean) {
+    private val placing = Mutex()
+    /** [at]: since when, for someone who stopped. */
+    private suspend fun setPosition(name: String, p: HeardPosition?, forHub: Boolean, at: Long = Long.MAX_VALUE): Unit = placing.withLock {
         val key = MessageIds.personKey(name)
         if (key == MessageIds.personKey(prefs.get().name)) return
         val all = heardPositions()
         // A slower copy does not move anyone back.
         if (p != null && (all[key]?.at ?: 0) >= p.at) return
+        // They share it again since.
+        if (p == null && (all[key]?.at ?: 0) > at) return
         val now = if (p == null) all - key else all + (key to p)
         store["positions"] = JSONObject().apply { now.forEach { (k, v) -> put(k, JSONObject().put("name", v.name).put("lat", v.lat).put("lon", v.lon).put("at", v.at).apply { v.acc?.let { put("acc", it) } }) } }.toString()
         if (forHub && hasHub()) { toRelay[key] = p ?: HeardPosition(name, 0.0, 0.0, null, 0); hubWake.trySend(Unit) }
@@ -821,7 +825,7 @@ class Messenger(
     /** Sends where this phone is over the radio, if it is time to. [byHub]: the Hub has it. True when it is on its way. */
     suspend fun offerPosition(fix: PositionFix, byHub: Boolean, now: Boolean = false): Boolean {
         val s = prefs.get()
-        if (!radioOn() || s.name.isBlank() || s.positions == Route.HUB && hasHub()) return false
+        if (!radioOn() || s.name.isBlank() || s.positions == Route.NEARBY || s.positions == Route.HUB && hasHub()) return false
         if (s.positions == Route.AUTO && byHub && !away(Chats.FAMILY)) return false
         val t = System.currentTimeMillis()
         if (!now && !MeshRules.worthSending(positionSent, _positionSentAt.value, fix, t)) return true
@@ -831,15 +835,26 @@ class Messenger(
         return true
     }
 
-    /** Sharing is off: those who heard the position over the radio are told, as soon as the radio is there. */
+    /** Gives nearby phones where this phone is, if it is time to; those who come later get the last one. [byHub]: the Hub has it. True when they are used. */
+    suspend fun offerNearby(fix: PositionFix, byHub: Boolean, now: Boolean = false): Boolean {
+        val s = prefs.get()
+        if (!s.near || !s.ready || s.positions == Route.MESH || s.positions == Route.HUB && hasHub()) { near.withholdPosition(); return false }
+        near.offerPosition(fix, s.name, forHub = !byHub && (s.positions != Route.NEARBY || !hasHub()), now)
+        return true
+    }
+    /** When this phone's position was last given to nearby phones; 0 when it has not been. */
+    val nearPositionAt: StateFlow<Long> get() = near.positionAt
+
+    /** Sharing is off: those who heard the position over the radio or from nearby phones are told, as soon as they can be reached. */
     fun stopPosition() {
+        near.stopPosition()
         positionDue = null; positionSent = null; _positionSentAt.value = 0
         if (store["pos_sent"] != null) { store["pos_sent"] = null; store["pos_stop"] = "1"; meshWake.trySend(Unit) }
     }
 
     // ---------------- nearby phones ----------------
 
-    private val near = NearbyMessages(store, scope, prefs, ::channelKey) { chat, title, from, text, time, file, parcel -> keep(chat, title, from, text, time, file, parcel) }
+    private val near = NearbyMessages(store, scope, prefs, ::channelKey, { chat, title, from, text, time, file, parcel -> keep(chat, title, from, text, time, file, parcel) }, ::setPosition)
     /** The phones of the family within reach, and what they carry for each other. `NearbyService` connects them. */
     val nearby get() = near.nearby
     /** After a change of its settings. */

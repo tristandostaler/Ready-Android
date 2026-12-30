@@ -57,7 +57,7 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             // Also each time the app comes back on screen: Android may have ended it.
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(themePreferences.positionSharing.map { it.on }, themePreferences.serverConfig.map { it.isConfigured }, themePreferences.messaging.map { it.radio to it.positions }) { on, hub, mesh -> Triple(on, hub, mesh) }
+                combine(themePreferences.positionSharing.map { it.on }, themePreferences.serverConfig.map { it.isConfigured }, themePreferences.messaging.map { Triple(it.radio, it.positions, it.near) }) { on, hub, mesh -> Triple(on, hub, mesh) }
                     .distinctUntilChanged().collect { PositionShareService.sync(applicationContext, onScreen = true) }
             }
         }

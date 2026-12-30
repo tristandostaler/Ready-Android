@@ -924,7 +924,7 @@ fun OfflineMapScreen(
                         mx = lonToMx(g.longitude); my = latToMy(g.latitude); if (zoom < 14f) zoom = 15f
                     } else { centerOnFix = true; onToast("Waiting for a GPS fix…") }
                 }) { Icon(Icons.Filled.MyLocation, "My location") }
-                if (sharing.hub || sharing.radio) SmallFloatingActionButton(onClick = { showPeople = true }, modifier = Modifier.testTag("map_people_button")) { Icon(Icons.Filled.People, "People") }
+                if (sharing.hub || sharing.radio || sharing.near) SmallFloatingActionButton(onClick = { showPeople = true }, modifier = Modifier.testTag("map_people_button")) { Icon(Icons.Filled.People, "People") }
                 if (home != null) SmallFloatingActionButton(onClick = {
                     if (pdfMode) {
                         if (activePdf?.georef?.inside(home.first, home.second) == true) pdfCenterOn(home.first, home.second)

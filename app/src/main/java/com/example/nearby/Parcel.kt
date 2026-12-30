@@ -53,6 +53,10 @@ sealed class NearBody {
     class Got(val uid: String, val by: String) : NearBody()
     /** The phone [dev] is [name]'s, and has the public key [pub]. */
     class Hello(val dev: String, val name: String, val pub: ByteArray) : NearBody()
+    /** Where the phone [dev], [name]'s, is; without a [spot], it no longer shares that. [forHub]: whether whoever reaches the Hub may pass it on. */
+    class Position(val dev: String, val name: String, val forHub: Boolean, val spot: Spot?) : NearBody()
+    /** [acc] in metres, when known. [time]: seconds. */
+    class Spot(val lat: Double, val lon: Double, val acc: Double?, val time: Long)
 }
 
 class Offer(val id: String, val size: Int, val created: Long)
@@ -117,6 +121,10 @@ object Parcel {
                 is NearBody.Box -> { writeByte(2); writeUTF(b.dev); writeUTF(b.name); bytes(b.pub); writeByte(b.keys.size); b.keys.forEach { (d, k) -> writeUTF(d); bytes(k) }; write(b.sealed) }
                 is NearBody.Got -> { writeByte(3); writeUTF(b.uid); writeUTF(b.by) }
                 is NearBody.Hello -> { writeByte(4); writeUTF(b.dev); writeUTF(b.name); bytes(b.pub) }
+                is NearBody.Position -> {
+                    writeByte(5); writeUTF(b.dev); writeUTF(b.name); writeBoolean(b.forHub); writeBoolean(b.spot != null)
+                    b.spot?.let { writeDouble(it.lat); writeDouble(it.lon); writeDouble(it.acc ?: Double.NaN); writeLong(it.time) }
+                }
             }
         }
     }.toByteArray()
@@ -131,6 +139,7 @@ object Parcel {
                 2 -> NearBody.Box(readUTF(), readUTF(), bytes(), (0 until readUnsignedByte()).associate { readUTF() to bytes() }, rest())
                 3 -> NearBody.Got(readUTF(), readUTF())
                 4 -> NearBody.Hello(readUTF(), readUTF(), bytes())
+                5 -> NearBody.Position(readUTF(), readUTF(), readBoolean(), if (readBoolean()) NearBody.Spot(readDouble(), readDouble(), readDouble().takeIf { it.isFinite() && it >= 0 }, readLong()) else null)
                 else -> throw IOException("From a newer version of Ready")
             }
         }

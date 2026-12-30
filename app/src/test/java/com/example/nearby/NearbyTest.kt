@@ -15,6 +15,8 @@ import com.example.data.repository.Chats
 import com.example.data.repository.HubVault
 import com.example.data.repository.MessageIds
 import com.example.data.repository.Messenger
+import com.example.data.repository.NearRules
+import com.example.data.repository.PositionFix
 import com.example.data.repository.Route
 import com.example.mesh.FakeAir
 import com.example.mesh.FakeHub
@@ -228,6 +230,93 @@ class NearbyTest {
         r.choices.value = r.choices.value.copy(nearBluetooth = false)
         r.m.nearbyChanged()
         assertEquals(listOf(Sent.FAILED, Sent.NO), r.chat().map { it.near })
+    }
+
+    private suspend fun Phone.where(name: String) = m.positions.first().find { it.name == name }
+
+    @Test
+    fun positionsCrossTheFamilyAndOnlyTheLastIsCarried() = runBlocking {
+        val a = Phone("Alex"); val b = Phone("Zoé"); val c = Phone("Sam"); val off = Phone("Mum", near = false)
+        val now = System.currentTimeMillis()
+        val fix = PositionFix(45.5017123, -73.5673124, 8.0, now)
+        assertFalse("turned off", off.m.offerNearby(fix, byHub = false))
+        // With nobody around: the first who comes gets it.
+        assertTrue(a.m.offerNearby(fix, byHub = false))
+        val ab = meet(a, b)
+        until("to the next phone") { b.where("Alex") != null }
+        assertEquals(Messenger.HeardPosition("Alex", 45.5017123, -73.5673124, 8.0, now / 1000 * 1000), b.where("Alex"))
+        assertTrue("not one's own", a.m.positions.first().isEmpty())
+        ab()
+        until("apart") { b.m.nearby.peers.value.isEmpty() }
+        val bc = meet(b, c)
+        until("carried") { c.where("Alex")?.lat == 45.5017123 }
+        // Too soon for another, unless asked for. It takes the place of the one before, on every phone.
+        until("quiet") { listOf(b, c).map { it.m.nearby.parcels.list().size }.distinct().size == 1 }
+        val carried = b.m.nearby.parcels.list().size
+        meet(a, b)
+        a.m.offerNearby(fix.copy(lat = 45.6), byHub = false)
+        a.m.offerNearby(fix.copy(lat = 45.7, at = now + 1000), byHub = false, now = true)
+        until("newer") { b.where("Alex")?.lat == 45.7 && c.where("Alex")?.lat == 45.7 }
+        until("one parcel each") { listOf(a, b, c).all { it.m.nearby.parcels.list().size == carried } }
+        // Sam goes away with it. Alex stops, and Sam hears of it later.
+        bc()
+        until("apart again") { c.m.nearby.peers.value.isEmpty() }
+        a.m.stopPosition()
+        until("gone") { b.where("Alex") == null }
+        assertEquals(45.7, c.where("Alex")!!.lat, 0.0)
+        meet(c, b)
+        until("gone for Sam too") { c.where("Alex") == null }
+        delay(300)
+        assertNull("the old one does not come back", b.where("Alex"))
+        assertEquals(0L, a.m.nearPositionAt.value)
+        // Shared again, then not by this way any more.
+        a.m.offerNearby(fix.copy(lat = 45.8, at = now + 5000), byHub = false)
+        until("again") { c.where("Alex")?.lat == 45.8 }
+        a.choices.value = a.choices.value.copy(positions = Route.MESH)
+        assertFalse(a.m.offerNearby(fix.copy(lat = 45.9), byHub = false, now = true))
+        assertEquals(carried - 1, a.m.nearby.parcels.list().size)
+    }
+
+    @Test
+    fun aPositionReachesTheHubThroughAnotherPhoneUnlessItMustNot() = runBlocking {
+        val h = FakeHub().also { hub = it }
+        val a = Phone("Alex", h.url, h.key); val b = Phone("Zoé", h.url, h.key)
+        b.m.refresh().getOrThrow()
+        a.reachable = false
+        meet(a, b)
+        val id = "mesh-${MessageIds.hash("alex")}"
+        val fix = PositionFix(45.5, -73.5, null, System.currentTimeMillis())
+        a.m.offerNearby(fix, byHub = false)
+        until("on the Hub") { h.people[id]?.getDouble("lat") == 45.5 }
+        // The Hub has it already.
+        a.m.offerNearby(fix.copy(lat = 45.6, at = fix.at + 1000), byHub = true, now = true)
+        until("newer") { b.where("Alex")?.lat == 45.6 }
+        // By nearby phones only.
+        a.choices.value = a.choices.value.copy(positions = Route.NEARBY)
+        a.m.offerNearby(fix.copy(lat = 45.7, at = fix.at + 2000), byHub = false, now = true)
+        until("newest") { b.where("Alex")?.lat == 45.7 }
+        delay(300)
+        assertEquals(45.5, h.people[id]!!.getDouble("lat"), 0.0)
+        assertFalse("not by radio either", a.m.offerPosition(fix, byHub = false, now = true))
+        a.choices.value = a.choices.value.copy(positions = Route.HUB)
+        assertFalse(a.m.offerNearby(fix, byHub = false, now = true))
+        a.m.stopPosition()
+        until("gone from the Hub") { id !in h.people }
+    }
+
+    @Test
+    fun positionRules() {
+        val at = PositionFix(45.5, -73.5, 4.0, 0)
+        val near = at.copy(lat = 45.50005); val far = at.copy(lat = 45.501)
+        assertTrue(NearRules.worthSending(null, 0, at, 0))
+        assertFalse("too soon", NearRules.worthSending(at, 0, far, 59_000))
+        assertTrue("walked", NearRules.worthSending(at, 0, far, 60_000))
+        assertFalse("GPS wobble", NearRules.worthSending(at, 0, near, 4 * 60_000))
+        assertTrue(NearRules.worthSending(at, 0, at, 5 * 60_000))
+        assertTrue(Route.AUTO.canShare(hub = false, radio = false, near = true) && Route.HUB.canShare(hub = false, radio = true, near = false))
+        assertFalse("never by a way that was not chosen", Route.NEARBY.canShare(hub = true, radio = true, near = false) || Route.MESH.canShare(hub = true, radio = false, near = true))
+        val p = Parcel.pack(KEY.unhex(), 5, NearBody.Position("d", "Zoé", true, NearBody.Spot(1.5, -2.5, null, 7)))
+        (Parcel.open(listOf(KEY.unhex()), p) as NearBody.Position).let { assertEquals(listOf("d", "Zoé", true, 1.5, -2.5, null, 7L), listOf(it.dev, it.name, it.forHub, it.spot!!.lat, it.spot!!.lon, it.spot!!.acc, it.spot!!.time)) }
     }
 
     @Test

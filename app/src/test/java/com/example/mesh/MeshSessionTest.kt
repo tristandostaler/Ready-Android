@@ -2,6 +2,8 @@ package com.example.mesh
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,11 +82,12 @@ class MeshSessionTest {
         // The cable cuts the bytes anywhere.
         private fun say(f: ByteArray) = synchronized(this) { (byteArrayOf('>'.code.toByte(), f.size.toByte(), 0) + f).toList().chunked(5).forEach { out.put(it.toByteArray()) } }
         init { radio.push = { say(it) }; out.put("boot: 1 > 0\r\nheap>>".toByteArray()) }
+        @Volatile var silent = false
         override fun read() = out.take().takeIf { it.isNotEmpty() }
         override fun write(data: ByteArray) {
             assertEquals('<'.code, data[0].toInt())
             assertEquals(data.size - 3, (data[1].toInt() and 0xFF) or ((data[2].toInt() and 0xFF) shl 8))
-            radio.handle(data.drop(3).toByteArray()).forEach(::say)
+            if (!silent) radio.handle(data.drop(3).toByteArray()).forEach(::say)
         }
         override fun close() { out.put(ByteArray(0)) }
     }
@@ -96,7 +99,12 @@ class MeshSessionTest {
         val on = start(UsbLink { port.also { Thread.sleep(1100) } })
         assertEquals("Cable", on.session.self.name)
         assertEquals(8, on.session.channels.size)
+        // Also while a command waits for its answer.
+        port.silent = true
+        val asked = async(Dispatchers.Default) { runCatching { on.session.addPerson("ab".repeat(32), "Sam") }.exceptionOrNull()?.message }
+        delay(200)
         port.close()
+        assertEquals("The radio was unplugged", withTimeout(5000) { asked.await() })
         assertEquals("The radio was unplugged", withTimeout(5000) { on.ended.await() }.message)
     }
 

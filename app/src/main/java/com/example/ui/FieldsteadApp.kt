@@ -1151,6 +1151,7 @@ fun FieldsteadApp(
                             val sharing by viewModel.positionSharing.collectAsStateWithLifecycle()
                             val messaging by viewModel.messaging.collectAsStateWithLifecycle()
                             val radioSentAt by viewModel.messenger.positionSentAt.collectAsStateWithLifecycle()
+                            val nearSentAt by viewModel.messenger.nearPositionAt.collectAsStateWithLifecycle()
                             val peopleError by viewModel.peopleError.collectAsStateWithLifecycle()
                             val memberNames by viewModel.members.collectAsStateWithLifecycle()
                             val mapLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -1161,7 +1162,8 @@ fun FieldsteadApp(
                                     hub = serverConfig.isConfigured, saved = sharing, error = peopleError,
                                     names = memberNames.filter { it.kind !in listOf("dog", "cat", "other_pet") }.map { it.name },
                                     onStart = viewModel::startPositionSharing, onStop = viewModel::stopPositionSharing,
-                                    radio = messaging.radio.isNotEmpty(), route = messaging.positions, onRoute = viewModel::setPositionRoute, onSendNow = viewModel::sendPositionNow, radioSentAt = radioSentAt
+                                    radio = messaging.radio.isNotEmpty(), route = messaging.positions, onRoute = viewModel::setPositionRoute, onSendNow = viewModel::sendPositionNow, radioSentAt = radioSentAt,
+                                    near = messaging.near, nearSentAt = nearSentAt
                                 ),
                                 defaultMapPref = defaultMap,
                                 onSetDefaultMap = { key, label ->

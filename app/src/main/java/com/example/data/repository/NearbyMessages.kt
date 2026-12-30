@@ -14,6 +14,8 @@ import com.example.nearby.Parcel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -26,13 +28,15 @@ import java.security.spec.X509EncodedKeySpec
 
 /**
  * Puts messages in parcels for nearby phones, and takes them out. What the family says by the Hub or by radio is packed too: a phone that has them brings the
- * message to one that has not. Messages to one person can be read by that person's phones only, whoever carries them.
+ * message to one that has not. Messages to one person can be read by that person's phones only, whoever carries them. Of each phone's position, only the last is carried.
  */
 internal class NearbyMessages(
     private val store: MessageStore, private val scope: CoroutineScope, private val prefs: Messenger.Choices,
     /** The key of the family's channel. */
     private val family: () -> String,
-    private val keep: suspend (chat: String, title: String, from: String, text: String, time: Long, file: MessageFile?, parcel: String) -> Unit
+    private val keep: suspend (chat: String, title: String, from: String, text: String, time: Long, file: MessageFile?, parcel: String) -> Unit,
+    /** Someone is there, or with null no longer says where, since [at] in milliseconds. */
+    private val place: suspend (name: String, p: Messenger.HeardPosition?, forHub: Boolean, at: Long) -> Unit
 ) {
     private class Phone(val dev: String, val name: String, val pub: ByteArray, val at: Long, val parcel: String)
 
@@ -60,13 +64,13 @@ internal class NearbyMessages(
         val all = phones()
         val old = all.find { it.dev == p.dev }
         if (old != null && old.at >= p.at) return old.parcel == p.parcel
-        old?.let { nearby.parcels.remove(it.parcel) }
+        old?.let { nearby.drop(it.parcel) }
         store["near_people"] = JSONArray((all.filter { it.dev != p.dev && it.at > p.at - FORGET_S } + p).map { JSONObject().put("dev", it.dev).put("name", it.name).put("pub", it.pub.hex()).put("at", it.at).put("parcel", it.parcel) }).toString()
         return true
     }
     fun names(): List<String> = phones().filter { it.dev != store["near_dev"] }.sortedByDescending { it.at }.distinctBy { MessageIds.personKey(it.name) }.map { it.name }
 
-    fun keyChanged() { store.forgetParcels(); store["near_hello"] = null; nearby.keyChanged(); kick() }
+    fun keyChanged() { store.forgetParcels(); store["near_hello"] = null; lastFix = null; nearby.keyChanged(); kick() }
 
     fun start() {
         scope.launch {
@@ -83,6 +87,8 @@ internal class NearbyMessages(
         val s = prefs.get()
         if (!s.near || !s.ready) return
         hello(s.name)
+        forgetOldPositions()
+        sayStopped()
         for (m in store.toPack(now() - PASS_ON_S)) {
             val f = m.file?.let { NearBody.Attached(it.name, it.mime, it.tag, store.file(it.tag).takeIf { f -> f.isFile }?.readBytes() ?: run { store.setNear(m.id, Sent.FAILED, "The file is no longer on this phone"); null } ?: continue) }
             val body = NearBody.Message(m.from, m.time, m.text, f)
@@ -114,6 +120,91 @@ internal class NearbyMessages(
         store["near_hello"] = "${now()}|$what"
     }
 
+    // ---------------- positions ----------------
+
+    /** The last word of a phone on where it is. [at]: when its parcel was made, in seconds. [live]: false once it stopped sharing. */
+    private class Placed(val name: String, val at: Long, val parcel: String, val live: Boolean)
+
+    private fun placed(): Map<String, Placed> = runCatching {
+        val o = JSONObject(store["near_positions"] ?: "{}")
+        o.keys().asSequence().associateWith { d -> o.getJSONObject(d).let { Placed(it.getString("name"), it.getLong("at"), it.getString("parcel"), it.getBoolean("live")) } }
+    }.getOrDefault(emptyMap())
+    private fun savePlaced(all: Map<String, Placed>) {
+        store["near_positions"] = JSONObject().apply { all.forEach { (d, p) -> put(d, JSONObject().put("name", p.name).put("at", p.at).put("parcel", p.parcel).put("live", p.live)) } }.toString()
+    }
+
+    /** Keeps [p] instead of what [dev] said before. False when it is older than that, or than a day. */
+    @Synchronized private fun replace(dev: String, p: Placed): Boolean {
+        val all = placed()
+        val old = all[dev]
+        if (old != null && old.at >= p.at) return old.parcel == p.parcel
+        if (p.at <= now() - PeoplePositions.FORGET_S) return false
+        old?.let { nearby.drop(it.parcel) }
+        savePlaced(all + (dev to p))
+        return true
+    }
+
+    @Synchronized private fun forgetOldPositions() {
+        val (old, kept) = placed().entries.partition { it.value.at <= now() - PeoplePositions.FORGET_S }
+        if (old.isEmpty()) return
+        old.forEach { nearby.drop(it.value.parcel) }
+        savePlaced(kept.associate { it.key to it.value })
+    }
+
+    private var lastFix: PositionFix? = null
+    private val _positionAt = MutableStateFlow(0L)
+    /** When this phone's position was last handed to nearby phones, or made ready for the next that comes; 0 when it is not shared this way. */
+    val positionAt: StateFlow<Long> = _positionAt
+
+    /** The next word on where this phone is. Later than the last one, whatever the clock says. */
+    private fun say(name: String, forHub: Boolean, spot: NearBody.Spot?) {
+        val at = maxOf(now(), (placed()[dev]?.at ?: 0) + 1)
+        val bytes = Parcel.pack(family().unhex(), at, NearBody.Position(dev, name, forHub, spot))
+        if (replace(dev, Placed(name, at, Parcel.id(bytes), spot != null))) nearby.add(bytes)
+    }
+
+    @Synchronized fun offerPosition(fix: PositionFix, name: String, forHub: Boolean, now: Boolean) {
+        val t = System.currentTimeMillis()
+        if (!now && !NearRules.worthSending(lastFix, _positionAt.value, fix, t)) return
+        store["near_pos_stop"]?.let { store["near_pos_stop"] = null }
+        say(name, forHub, NearBody.Spot(fix.lat, fix.lon, fix.acc, fix.at / 1000))
+        lastFix = fix; _positionAt.value = t
+    }
+
+    /** Not by this way any more: phones that come from now on do not get it here. */
+    @Synchronized fun withholdPosition() {
+        if (_positionAt.value == 0L) return
+        lastFix = null; _positionAt.value = 0
+        placed()[dev]?.takeIf { it.live }?.let { nearby.drop(it.parcel) }
+    }
+
+    /** Sharing is off: the phones that know where this one was are told, as soon as they can be. */
+    @Synchronized fun stopPosition() {
+        lastFix = null; _positionAt.value = 0
+        val p = placed()[dev]?.takeIf { it.live } ?: return
+        nearby.drop(p.parcel)
+        store["near_pos_stop"] = p.name
+        kick()
+    }
+    @Synchronized private fun sayStopped() {
+        val name = store["near_pos_stop"] ?: return
+        say(name, true, null)
+        store["near_pos_stop"] = null
+    }
+
+    private suspend fun moved(id: String, b: NearBody.Position, created: Long): Boolean {
+        val s = b.spot
+        if (b.name.isBlank() || s != null && (s.lat !in -90.0..90.0 || s.lon !in -180.0..180.0)) return false
+        val name = b.name.take(60)
+        val old = placed()[b.dev]
+        if (!replace(b.dev, Placed(name, created, id, s != null))) return false
+        if (b.dev == dev || old?.parcel == id) return true
+        // Under another name now: not on the map twice.
+        if (old != null && old.live && MessageIds.personKey(old.name) != MessageIds.personKey(name)) place(old.name, null, true, created * 1000)
+        place(name, s?.let { Messenger.HeardPosition(name, it.lat, it.lon, it.acc, minOf(it.time * 1000, System.currentTimeMillis())) }, b.forHub, created * 1000)
+        return true
+    }
+
     private suspend fun opened(id: String, b: NearBody, created: Long): Boolean {
         when (b) {
             is NearBody.Hello -> {
@@ -128,6 +219,7 @@ internal class NearbyMessages(
                 val me = prefs.get().name
                 nearby.add(Parcel.pack(family().unhex(), now(), NearBody.Got(MessageIds.uid(b.name, true, m.time, m.file?.let { "file:${it.tag}" } ?: m.text.trim()), me)))
             }
+            is NearBody.Position -> return moved(id, b, created)
             is NearBody.Got -> store.find(Chats.person(b.by), b.uid, true)?.let { if (it.near != Sent.NO) store.setNear(it.id, Sent.CONFIRMED) }
         }
         return true

@@ -315,6 +315,7 @@ class MessengerTest {
         ask(MeshProtocol.channelText(3, "anyone on the trail?", 1_790_000_000))
         ask(MeshProtocol.direct(r.key, "hi Alex", 1_790_000_001, 0))
         until("both arrive") { a.texts(hikers) == listOf("anyone on the trail?") && a.texts(bob) == listOf("hi Alex") }
+        until("the notification") { a.news.isNotEmpty() }
         assertEquals("busy channels do not notify", listOf("hi Alex"), a.news.map { it.text })
         a.m.sendText(bob, "word ".repeat(60), Route.AUTO)
         until("in parts") { a.chat(bob).filter { it.mine }.let { it.size == 3 && it.all { m -> m.mesh == Sent.CONFIRMED } } }

@@ -15,7 +15,7 @@ planner (called the **Hub** in the app), to share one plan between devices.
 | **Plan** | Scenarios, a stay-or-go plan, recovery and claims after an emergency, household members and medications, contacts and radio channels, vehicles and routes |
 | **Stock** | Supplies with photos and expiry dates, go-bags and checklists, documents and cash, manuals and warranties (searched inside with no internet once saved on the phone), power and batteries (how long stored power, solar and generator fuel last), shopping list with everything missing for your goal |
 | **Library** | Books, guides and offline sites to read without internet: PDF, EPUB, web pages and Kiwix archives (`.zim`: Wikipedia, medical and repair sites), opened by Ready itself. Download suggestions, search the Kiwix catalogue, look inside an item before you download it, add your own files, search inside them (PDFs too, with no Hub). With a Hub: read what it has, copy it to the phone, or send it yours |
-| **Offline maps** | Choose between street (OpenStreetMap), topographic (OpenTopoMap), dark and satellite (Esri) maps, from the map's name at the top. Every tile you view is saved. Also opens maps downloaded in the Library, MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline. **People** (needs a Hub, version 1.62 or later, or a MeshCore radio) shows where everyone who shares their position is, and shares yours if you turn it on, also while the app is closed. The magnifier goes to typed coordinates, offline too (`45.5017, -73.5673`, `42.36N 71.06W`, `45°30'06"N 73°34'02"W`, MGRS or UTM), or to an address. Long-press the coordinates of a place to copy them; its text can be selected too, to share all of it |
+| **Offline maps** | Choose between street (OpenStreetMap), topographic (OpenTopoMap), dark and satellite (Esri) maps, from the map's name at the top. Every tile you view is saved. Also opens maps downloaded in the Library, MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline. **People** (needs a Hub, version 1.62 or later, a MeshCore radio, or nearby phones) shows where everyone who shares their position is, and shares yours if you turn it on, also while the app is closed. The magnifier goes to typed coordinates, offline too (`45.5017, -73.5673`, `42.36N 71.06W`, `45°30'06"N 73°34'02"W`, MGRS or UTM), or to an address. Long-press the coordinates of a place to copy them; its text can be selected too, to share all of it |
 | **Messages** | Texts, pictures and files to the whole family or one person, through your Hub (version 1.67 or later) and, without internet, through a **MeshCore radio** connected with Bluetooth, a USB cable or Wi-Fi, or straight **from phone to phone** over Bluetooth and Wi-Fi Direct. **Auto** uses the Hub and nearby phones, and turns to the radio when the Hub is out of reach; you can also choose one way or all. Works without a Hub |
 | **Field tools** | Calculators, reference cards and guides that work offline |
 | **Tasks & skills** | Recurring maintenance, drills and skills, with reminders on the phone. Choose what notifies in Settings → Reminders & notifications; **Instant alerts** passes on your Hub's weather and home sensor alerts (a water leak, smoke) within seconds |
@@ -87,7 +87,10 @@ Phones carry messages for each other: one reaches someone out of range through t
 reaches the Hub also brings the family's messages from and to those that do not. Messages wait for up to a week. Everything is encrypted with the family's key, and a
 message to one person can be read only by that person's phones, also while others carry it. The first message to someone waits until their phone, or one that met it, has been near.
 
-Positions do not go this way, and it does not connect to Bitchat or other apps.
+While **Share my position** is on, your position goes this way too: every 5 minutes, or every minute while you move. Phones carry only your last one, for up to a day,
+and are told when you stop sharing. Under **People** on the map you can choose to use only nearby phones, or not to use them. Every phone needs version 1.63 or later for this.
+
+It does not connect to Bitchat or other apps.
 
 ## What leaves your phone
 
@@ -96,7 +99,7 @@ Your plan is stored on the phone. The app contacts:
 - **your Hub**, if you connect one. It receives your exact position only while **Share my position** is on (off by default), and the messages you send through it;
 - **your MeshCore radio**, if you connect one. It sends your messages and, while **Share my position** is on, your exact position, encrypted for the family's
   channel or for one person. Whoever has the channel's key can read them;
-- **nearby phones**, if you turn them on. They exchange encrypted messages with phones that have your family's key. Others nearby can notice over Bluetooth that a phone uses Ready, and see the name of its Wi-Fi Direct network, but not whose it is or what it says;
+- **nearby phones**, if you turn them on. They exchange encrypted messages and, while **Share my position** is on, your exact position with phones that have your family's key. Others nearby can notice over Bluetooth that a phone uses Ready, and see the name of its Wi-Fi Direct network, but not whose it is or what it says;
 - **OpenStreetMap**, for map tiles and address searches;
 - **OpenTopoMap** and **Esri**, for map tiles, only while you view their maps;
 - **the Kiwix catalogue**, and the site of each file you choose to preview or download, if you use the library;

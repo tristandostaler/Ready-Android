@@ -2847,10 +2847,11 @@ class FieldsteadRepository(
         if (!s.on) return@withLock Result.failure(IllegalStateException("Sharing is off"))
         lastFix = fix
         val route = themePreferences.getMessaging().positions
-        val byHub = if (route == Route.MESH || !themePreferences.getServerConfigSnapshot().isConfigured) null else hubPosition(s, fix)
+        val byHub = if (route == Route.MESH || route == Route.NEARBY || !themePreferences.getServerConfigSnapshot().isConfigured) null else hubPosition(s, fix)
         val byMesh = messenger.offerPosition(fix, byHub?.isSuccess == true)
-        // The Hub is asked again soon after a failure, so that it decides when both are used.
-        byHub ?: if (byMesh) Result.success(Unit) else Result.failure(java.io.IOException("The radio is not connected"))
+        val byNear = withContext(Dispatchers.IO) { messenger.offerNearby(fix, byHub?.isSuccess == true) }
+        // The Hub is asked again soon after a failure, so that it decides when several are used.
+        byHub ?: if (byMesh || byNear) Result.success(Unit) else Result.failure(java.io.IOException("The radio is not connected"))
     }
 
     /** Sends where this phone is over the radio at once, instead of when its turn comes. */
@@ -2858,6 +2859,7 @@ class FieldsteadRepository(
         val s = themePreferences.getPositionSharing()
         if (!s.on) return Result.failure(IllegalStateException("Sharing is off"))
         val at = lastFix?.takeIf { System.currentTimeMillis() - it.at < 10 * 60_000L } ?: return Result.failure(java.io.IOException("Your position is not known yet"))
+        withContext(Dispatchers.IO) { messenger.offerNearby(at, byHub = false, now = true) }
         return if (messenger.offerPosition(at, byHub = false, now = true)) Result.success(Unit) else Result.failure(java.io.IOException("The radio is not connected"))
     }
     @Volatile private var lastFix: PositionFix? = null
@@ -2874,6 +2876,8 @@ class FieldsteadRepository(
     suspend fun stopPositionSharing() {
         themePreferences.stopPositionSharing()
         withContext(Dispatchers.IO) { messenger.stopPosition() }
+        // Once more after a position that was being sent meanwhile.
+        positionLock.withLock { withContext(Dispatchers.IO) { messenger.stopPosition() } }
         forgetPosition()
     }
 

@@ -56,7 +56,8 @@ class MeshSession(private val link: MeshLink, private val now: () -> Long = Syst
                 } catch (e: IOException) {
                     lost = e
                 }
-                replies.close()
+                // Whoever waits for an answer learns why there is none.
+                replies.close(lost)
             }
             device = MeshProtocol.readDevice(ask(MeshProtocol.deviceQuery(), MeshProtocol.DEVICE_INFO))
             takesData = device.version >= MeshProtocol.CHANNEL_DATA_VERSION
@@ -111,12 +112,17 @@ class MeshSession(private val link: MeshLink, private val now: () -> Long = Syst
     }
 
     private suspend fun reply(timeout: Long = 8000): ByteArray =
-        withTimeoutOrNull(timeout) { replies.receiveCatching().getOrNull() } ?: throw IOException("The radio does not answer")
+        withTimeoutOrNull(timeout) { replies.receive() } ?: throw IOException("The radio does not answer")
+
+    /** Forgets a late answer to something that timed out. Throws why, once the connection has ended. */
+    private fun dropLate() {
+        while (true) { val r = replies.tryReceive(); if (r.isClosed) throw r.exceptionOrNull() ?: IOException("The connection to the radio was lost"); if (!r.isSuccess) return }
+    }
 
     /** Sends a command and gives its answer, which starts with one of [codes]. */
     private suspend fun ask(frame: ByteArray, vararg codes: Int): ByteArray = command.withLock {
         require(frame.size <= MeshProtocol.MAX_FRAME) { "Too long for the radio" }
-        while (replies.tryReceive().isSuccess) Unit // a late answer to something that timed out
+        dropLate()
         link.send(frame)
         val end = now() + 8000
         while (now() <= end) {
@@ -129,7 +135,7 @@ class MeshSession(private val link: MeshLink, private val now: () -> Long = Syst
     }
 
     private suspend fun readContacts() = command.withLock {
-        while (replies.tryReceive().isSuccess) Unit
+        dropLate()
         link.send(MeshProtocol.contacts())
         val found = LinkedHashMap<String, MeshContact>()
         while (true) {

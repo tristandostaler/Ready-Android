@@ -144,6 +144,12 @@ class Nearby(
     /** A parcel of this phone's own. Its id. */
     fun add(bytes: ByteArray): String = parcels.add(bytes).also { offer(it, null) }
 
+    /** A newer one takes its place: it is neither carried nor asked for again. */
+    fun drop(id: String) {
+        synchronized(lock) { connected.forEach { it.offers.remove(id); it.wants.remove(id) }; asked.remove(id) }
+        parcels.remove(id)
+    }
+
     private fun offer(id: String, from: Peer?) {
         val o = parcels[id] ?: return
         val f = have(listOf(o))

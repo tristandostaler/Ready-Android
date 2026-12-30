@@ -7,7 +7,10 @@ import java.util.Locale
 /** How messages and positions travel. */
 enum class Route(val label: String) {
     /** The Hub and nearby phones; MeshCore when the Hub cannot be reached, or when someone with a radio has been away from it. */
-    AUTO("Auto"), HUB("Hub"), MESH("MeshCore"), /** Phone to phone. Messages only. */ NEARBY("Nearby"), /** Every way there is. */ BOTH("All");
+    AUTO("Auto"), HUB("Hub"), MESH("MeshCore"), /** Phone to phone. */ NEARBY("Nearby"), /** Every way there is. */ BOTH("All");
+
+    /** Whether positions can go this way. A way that was chosen alone and is not there is not replaced by one that was not. Without a [hub], "Hub" means nothing. */
+    fun canShare(hub: Boolean, radio: Boolean, near: Boolean) = when (this) { MESH -> radio; NEARBY -> near; else -> hub || radio || near }
 
     companion object { fun of(s: String?) = entries.find { it.name == s } ?: AUTO }
 }
@@ -49,6 +52,19 @@ data class MeshPlace(val lat: Double, val lon: Double, val label: String, val po
 
         fun position(fix: PositionFix, name: String, forHub: Boolean) = String.format(Locale.US, "m:%.6f,%.6f|%s|r%d", fix.lat, fix.lon, name.replace('|', ' '), if (forHub) 1 else 0) +
             (fix.acc?.takeIf { it.isFinite() }?.let { "a${Math.round(it).coerceIn(0, 999_999)}" } ?: "")
+    }
+}
+
+/** Nearby phones have the air for themselves, so this only spares batteries. */
+object NearRules {
+    const val POSITION_MS = 5 * 60_000L
+    const val MOVED_MS = 60_000L
+    const val MOVED_M = 15.0
+
+    fun worthSending(sent: PositionFix?, sentAt: Long, fix: PositionFix, now: Long): Boolean {
+        if (sent == null) return true
+        val waited = now - sentAt
+        return waited < 0 || waited >= POSITION_MS || waited >= MOVED_MS && PeoplePositions.metres(sent.lat, sent.lon, fix.lat, fix.lon) >= MOVED_M
     }
 }
 
