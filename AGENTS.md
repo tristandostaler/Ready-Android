@@ -187,6 +187,8 @@ Everything is under `app/src/main/java/com/example/`.
 
 ## Things that bite
 
+- **Very large composables can stop the app from opening.** A function that needs more than 256 registers can be refused by Android (`VerifyError`), which no unit test sees;
+  1.75 (262) closed at start because of `OfflineMapScreen`; 1.76 (257) opened only by luck. The release build fails above 240 (`scripts/check-apk-registers.sh <apk>`). Put dialogs and sheets in functions of their own.
 - **Room version bumps need a migration.** `FieldsteadDatabase` falls back to a destructive migration, so changing an
   entity and the version without a `Migration` wipes the user's plan, including changes not yet synced.
 - **Keep the numbers the same as the Hub.** Needs, scores and alerts are ports of `server/calc.mjs`; when one side

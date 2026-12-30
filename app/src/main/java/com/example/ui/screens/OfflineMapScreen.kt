@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.local.GeoPos
 import com.example.data.local.MapRoute
+import com.example.data.local.OnlineMap
 import com.example.data.local.OnlineMaps
 import com.example.data.local.PictureRouter
 import com.example.data.local.ReadyCalc
@@ -248,6 +249,40 @@ data class MapFocus(
 /** Opens the in-app offline map on a place; provided by the app's navigation host. */
 val LocalOpenInAppMap = androidx.compose.runtime.staticCompositionLocalOf<(MapFocus) -> Unit> { {} }
 
+/** Which sheet or dialog is open over the map. Together, as OfflineMapScreen is close to the largest function that Android can load. */
+private class MapSheets {
+    var people by mutableStateOf(false)
+    var places by mutableStateOf(false)
+    var maps by mutableStateOf(false)
+    var routes by mutableStateOf(false)
+    var editing by mutableStateOf<MapPlace?>(null)
+    var delete by mutableStateOf<MapPlace?>(null)
+    /** "waypoint" or "meeting": what is being added at the dropped pin. */
+    var adding by mutableStateOf<String?>(null)
+    /** The view (centre, zoom, size) captured when "Save this area offline" was tapped. */
+    var saveArea by mutableStateOf<SaveArea?>(null)
+    var clear by mutableStateOf(false)
+    /** An online map to copy from the Hub. */
+    var copy by mutableStateOf<String?>(null)
+    /** A map file to remove from this phone. */
+    var remove by mutableStateOf<FieldsteadRepository.HubMap?>(null)
+    /** A PDF without positions, in the page viewer: its name and file. */
+    var pdf by mutableStateOf<Pair<String, File>?>(null)
+}
+
+/** The page of a GeoPDF shown in the map, and how it is panned and zoomed. */
+private class PdfPage {
+    var bitmap by mutableStateOf<ImageBitmap?>(null)
+    /** In points. */
+    var pageSize by mutableStateOf(0f to 0f)
+    var error by mutableStateOf<String?>(null)
+    /** Screen pixels for one pixel of the bitmap. */
+    var scale by mutableFloatStateOf(1f)
+    /** Where the bitmap's top left is on the screen. */
+    var offset by mutableStateOf(Offset.Zero)
+    var fitted by mutableStateOf(false)
+}
+
 @SuppressLint("MissingPermission")
 @Composable
 fun OfflineMapScreen(
@@ -303,6 +338,8 @@ fun OfflineMapScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val sheets = remember { MapSheets() }
+    val page = remember { PdfPage() }
     LaunchedEffect(Unit) { onRefreshHubMaps() }
 
     val pdfMaps = hubMaps.filter { it.isPdf }
@@ -366,7 +403,6 @@ fun OfflineMapScreen(
             log2(minOf(size.width / 256.0 / (lonToMx(b[2]) - lonToMx(b[0])).coerceAtLeast(1e-9), size.height / 256.0 / (latToMy(b[1]) - latToMy(b[3])).coerceAtLeast(1e-9))).toFloat().coerceIn(2f, 14f)
         }
     }
-    var confirmRemove by remember { mutableStateOf<FieldsteadRepository.HubMap?>(null) }
     val pickMapFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val display = runCatching {
@@ -449,7 +485,6 @@ fun OfflineMapScreen(
         }
     }
     val tapMarkers by androidx.compose.runtime.rememberUpdatedState(markers)
-    var showPeople by remember { mutableStateOf(false) }
     // Every place, with or without a position, for the places list and editing.
     val places = remember(meetingPoints, waypoints, home) {
         buildList {
@@ -462,10 +497,6 @@ fun OfflineMapScreen(
             }
         }
     }
-    var showPlaces by remember { mutableStateOf(false) }
-    var showMaps by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<MapPlace?>(null) }
-    var confirmDelete by remember { mutableStateOf<MapPlace?>(null) }
     var selected by remember { mutableStateOf<MapMarker?>(null) }
     // The selected place's card follows the place when it is moved or renamed, and closes when it is deleted.
     LaunchedEffect(markers) { selected = selected?.let { s -> markers.firstOrNull { it.key == s.key } } }
@@ -474,20 +505,14 @@ fun OfflineMapScreen(
     var pressedLabel by remember { mutableStateOf<String?>(null) }
     // The label that is a name: a waypoint saved there gets it.
     var pressedName by remember { mutableStateOf<String?>(null) }
-    var adding by remember { mutableStateOf<String?>(null) } // "waypoint" | "meeting"
-    // The view (centre, zoom, size) captured when "Save this area offline" was tapped.
-    var saveArea by remember { mutableStateOf<SaveArea?>(null) }
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     // Space used by saved street/Hub tiles: every tile the map downloads, browsing or saving, is kept offline.
     var cacheBytes by remember { mutableStateOf<Long?>(null) }
     var cacheVersion by remember { mutableIntStateOf(0) }
-    var confirmClear by remember { mutableStateOf(false) }
-    var confirmCopy by remember { mutableStateOf<String?>(null) } // an online map to copy from the Hub
     LaunchedEffect(tiles.size / 10, progress, cacheVersion) {
         delay(1500)
         cacheBytes = runCatching { tileCacheSize() }.getOrNull()
     }
-    var pdfFile by remember { mutableStateOf<Pair<String, File>?>(null) }
 
     val tileZ = floor(zoom).toInt().coerceIn(minZ, maxZ)
     val scale = 2.0.pow((zoom - tileZ).toDouble()).toFloat()
@@ -563,35 +588,29 @@ fun OfflineMapScreen(
     DisposableEffect(Unit) { onDispose { jobs.values.forEach { it.cancel() }; jobs.clear() } }
 
     // ---- GeoPDF shown in the map: page 1 rendered once, then panned and zoomed; places drawn from its georeference ----
-    var pdfBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-    var pdfPageSize by remember { mutableStateOf(0f to 0f) } // points
-    var pdfError by remember { mutableStateOf<String?>(null) }
-    var pdfScale by remember { mutableFloatStateOf(1f) } // screen px per bitmap px
-    var pdfOffset by remember { mutableStateOf(Offset.Zero) } // screen position of the bitmap's top-left
-    var pdfFitted by remember { mutableStateOf(false) }
     LaunchedEffect(activePdf?.id) {
-        pdfBitmap = null; pdfError = null; pdfFitted = false
+        page.bitmap = null; page.error = null; page.fitted = false
         val m = activePdf ?: return@LaunchedEffect
         onOpenPdfMap(m).onSuccess { f ->
             val r = withContext(Dispatchers.IO) { runCatching { renderPdfPage(f) } }
-            r.onSuccess { (bmp, w, h) -> pdfBitmap = bmp.asImageBitmap(); pdfPageSize = w to h }
-                .onFailure { pdfError = it.message ?: "Could not draw the map PDF" }
-        }.onFailure { pdfError = it.message ?: "Could not open the map PDF" }
+            r.onSuccess { (bmp, w, h) -> page.bitmap = bmp.asImageBitmap(); page.pageSize = w to h }
+                .onFailure { page.error = it.message ?: "Could not draw the map PDF" }
+        }.onFailure { page.error = it.message ?: "Could not open the map PDF" }
     }
     // Fit the page to the view once it is drawn, centred on home or your position when they are on the map.
-    LaunchedEffect(pdfBitmap, size) {
-        val b = pdfBitmap ?: return@LaunchedEffect
-        if (pdfFitted || size.width == 0) return@LaunchedEffect
-        pdfScale = size.width.toFloat() / b.width
-        pdfOffset = Offset(0f, (size.height - b.height * pdfScale) / 2f)
-        pdfFitted = true
+    LaunchedEffect(page.bitmap, size) {
+        val b = page.bitmap ?: return@LaunchedEffect
+        if (page.fitted || size.width == 0) return@LaunchedEffect
+        page.scale = size.width.toFloat() / b.width
+        page.offset = Offset(0f, (size.height - b.height * page.scale) / 2f)
+        page.fitted = true
     }
 
     /** Bitmap pixel for a position on the GeoPDF, or null when there is none. */
     fun pdfBitmapPoint(lat: Double, lon: Double): Offset? {
         val g = activePdf?.georef ?: return null
-        val b = pdfBitmap ?: return null
-        val (pw, ph) = pdfPageSize
+        val b = page.bitmap ?: return null
+        val (pw, ph) = page.pageSize
         val mb = g.mediaBox ?: doubleArrayOf(0.0, 0.0, pw.toDouble(), ph.toDouble())
         val (x, y) = g.toPdf(lat, lon)
         val bw = mb[2] - mb[0]
@@ -600,14 +619,14 @@ fun OfflineMapScreen(
         return Offset(((x - mb[0]) / bw * b.width).toFloat(), ((mb[3] - y) / bh * b.height).toFloat())
     }
 
-    fun pdfToScreen(lat: Double, lon: Double): Offset? = pdfBitmapPoint(lat, lon)?.let { pdfOffset + it * pdfScale }
+    fun pdfToScreen(lat: Double, lon: Double): Offset? = pdfBitmapPoint(lat, lon)?.let { page.offset + it * page.scale }
 
     fun pdfScreenToLatLon(p: Offset): Pair<Double, Double>? {
         val g = activePdf?.georef ?: return null
-        val b = pdfBitmap ?: return null
-        val (pw, ph) = pdfPageSize
+        val b = page.bitmap ?: return null
+        val (pw, ph) = page.pageSize
         val mb = g.mediaBox ?: doubleArrayOf(0.0, 0.0, pw.toDouble(), ph.toDouble())
-        val bp = (p - pdfOffset) / pdfScale
+        val bp = (p - page.offset) / page.scale
         val x = mb[0] + bp.x / b.width * (mb[2] - mb[0])
         val y = mb[3] - bp.y / b.height * (mb[3] - mb[1])
         return g.fromPdf(x, y)
@@ -615,15 +634,15 @@ fun OfflineMapScreen(
 
     fun pdfCenterOn(lat: Double, lon: Double) {
         val bp = pdfBitmapPoint(lat, lon) ?: return
-        pdfOffset = Offset(size.width / 2f, size.height / 2f) - bp * pdfScale
+        page.offset = Offset(size.width / 2f, size.height / 2f) - bp * page.scale
     }
 
     fun pdfZoomBy(f: Float, about: Offset = Offset(size.width / 2f, size.height / 2f)) {
-        val b = pdfBitmap ?: return
+        val b = page.bitmap ?: return
         val min = size.width.toFloat() / b.width * 0.5f
-        val newScale = (pdfScale * f).coerceIn(min, PDF_MAX_SCALE)
-        pdfOffset = about - (about - pdfOffset) * (newScale / pdfScale)
-        pdfScale = newScale
+        val newScale = (page.scale * f).coerceIn(min, PDF_MAX_SCALE)
+        page.offset = about - (about - page.offset) * (newScale / page.scale)
+        page.scale = newScale
     }
 
     fun screenToLatLon(p: Offset): Pair<Double, Double> {
@@ -685,13 +704,13 @@ fun OfflineMapScreen(
         if (query.isEmpty()) return
         if (!isOnline) {
             onToast("${f.label} has no position yet. Set one from the places list (long-press the map or use GPS).")
-            showPlaces = true
+            sheets.places = true
             return
         }
         val hit = geocode(query).getOrNull()?.firstOrNull()
         if (hit == null) {
             onToast("Couldn't find \"$query\" on the map")
-            showPlaces = true
+            sheets.places = true
         } else {
             askedAt = hit.lat to hit.lon
             mx = lonToMx(hit.lon); my = latToMy(hit.lat); if (zoom < 15f) zoom = 15f
@@ -723,7 +742,6 @@ fun OfflineMapScreen(
     var taught by remember(source) { mutableStateOf(roadColors.get(source)) }
     fun teach(colors: List<Int>) { roadColors.set(source, colors); taught = colors; planner.again() }
     RouteWorker(planner, pictures, taught)
-    var showRoutes by remember { mutableStateOf(false) }
     // A route saved offline gets its real id when it syncs; one deleted elsewhere is no longer saved.
     LaunchedEffect(routes) {
         val id = planner.savedId ?: return@LaunchedEffect
@@ -732,7 +750,7 @@ fun OfflineMapScreen(
         planner.savedId = same?.id
         if (same == null) planner.dirty = true
     }
-    fun startPlanning() { showRoutes = false; selected = null; pressed = null; pressedLabel = null; planner.open = true }
+    fun startPlanning() { sheets.routes = false; selected = null; pressed = null; pressedLabel = null; planner.open = true }
     /** From your position when it is known, else from home (unless that is where it goes), else it asks. */
     fun routeTo(lat: Double, lon: Double) {
         val from = gps?.let { GeoPos(it.latitude, it.longitude) }
@@ -781,7 +799,7 @@ fun OfflineMapScreen(
     }
 
     Column(modifier = modifier.fillMaxSize().statusBarsPadding()) {
-        MapTopBar(sourceLabel(source), onBack, onPickMap = { showMaps = true })
+        MapTopBar(sourceLabel(source), onBack, onPickMap = { sheets.maps = true })
 
         // Keep the map filling the view top to bottom: no empty band past the poles.
         LaunchedEffect(my, zoom, size) {
@@ -795,10 +813,10 @@ fun OfflineMapScreen(
                     .pointerInput(activePdf?.id) {
                         detectTransformGestures { centroid, pan, zoomChange, _ ->
                             pdfZoomBy(zoomChange, centroid)
-                            pdfOffset += pan
+                            page.offset += pan
                         }
                     }
-                    .pointerInput(activePdf?.id, pdfBitmap, pictures, taught) {
+                    .pointerInput(activePdf?.id, page.bitmap, pictures, taught) {
                         detectTapGestures(
                             onTap = { p ->
                                 val g = activePdf?.georef
@@ -815,8 +833,8 @@ fun OfflineMapScreen(
                     }
                     .routeGestures(planner, { pdfToScreen(it.lat, it.lon) }, { p -> pdfScreenToLatLon(p)?.let { GeoPos(it.first, it.second) } })
             ) {
-                val b = pdfBitmap ?: return@Canvas
-                drawEnlarged(b, 0, 0, b.width, b.height, pdfOffset.x.toDouble(), pdfOffset.y.toDouble(), b.width.toDouble() * pdfScale, b.height.toDouble() * pdfScale)
+                val b = page.bitmap ?: return@Canvas
+                drawEnlarged(b, 0, 0, b.width, b.height, page.offset.x.toDouble(), page.offset.y.toDouble(), b.width.toDouble() * page.scale, b.height.toDouble() * page.scale)
                 val g = activePdf?.georef ?: return@Canvas
                 drawPlaces(markers.filter { g.inside(it.lat, it.lon) }, selected, true) { lat, lon -> pdfToScreen(lat, lon) }
                 drawRoute(planner) { pdfToScreen(it.lat, it.lon) }
@@ -904,7 +922,7 @@ fun OfflineMapScreen(
             }
 
             if (pdfMode) {
-                if (pdfBitmap == null && pdfError == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
+                if (page.bitmap == null && page.error == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
             } else (onlineMap?.attribution ?: activeHub?.attribution)?.let {
                 // Credits can be long: one line, tap to read them all.
                 var full by remember(source) { mutableStateOf(false) }
@@ -926,7 +944,7 @@ fun OfflineMapScreen(
                 }
                 if (pdfMode) {
                     val g = gps
-                    val error = pdfError
+                    val error = page.error
                     if (error != null) MapNotice(error, colors.errorContainer)
                     else if (g != null && activePdf?.georef?.inside(g.latitude, g.longitude) == false) MapNotice("You are outside this map", colors.tertiaryContainer)
                 }
@@ -937,7 +955,7 @@ fun OfflineMapScreen(
                 modifier = Modifier.align(if (planner.open) Alignment.TopEnd else Alignment.CenterEnd).padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SmallFloatingActionButton(onClick = { showPlaces = true }, modifier = Modifier.testTag("map_places_button")) { Icon(Icons.Filled.Search, "Places and search") }
+                SmallFloatingActionButton(onClick = { sheets.places = true }, modifier = Modifier.testTag("map_places_button")) { Icon(Icons.Filled.Search, "Places and search") }
                 SmallFloatingActionButton(onClick = { if (pdfMode) pdfZoomBy(1.5f) else zoom = (zoom + 1f).coerceAtMost(MapMath.VIEW_MAX_ZOOM) }) { Icon(Icons.Filled.Add, "Zoom in") }
                 SmallFloatingActionButton(onClick = { if (pdfMode) pdfZoomBy(1 / 1.5f) else zoom = (zoom - 1f).coerceAtLeast(1f) }) { Icon(Icons.Filled.Remove, "Zoom out") }
                 SmallFloatingActionButton(onClick = {
@@ -951,7 +969,7 @@ fun OfflineMapScreen(
                         mx = lonToMx(g.longitude); my = latToMy(g.latitude); if (zoom < 14f) zoom = 15f
                     } else { centerOnFix = true; onToast("Waiting for a GPS fix…") }
                 }) { Icon(Icons.Filled.MyLocation, "My location") }
-                if (sharing.hub || sharing.radio || sharing.near) SmallFloatingActionButton(onClick = { showPeople = true }, modifier = Modifier.testTag("map_people_button")) { Icon(Icons.Filled.People, "People") }
+                if (sharing.hub || sharing.radio || sharing.near) SmallFloatingActionButton(onClick = { sheets.people = true }, modifier = Modifier.testTag("map_people_button")) { Icon(Icons.Filled.People, "People") }
                 if (home != null) SmallFloatingActionButton(onClick = {
                     if (pdfMode) {
                         if (activePdf?.georef?.inside(home.first, home.second) == true) pdfCenterOn(home.first, home.second)
@@ -961,13 +979,13 @@ fun OfflineMapScreen(
                     Icon(Icons.Filled.Home, "Home")
                 }
                 if (!planner.open) SmallFloatingActionButton(onClick = {
-                    if (routes.isEmpty()) startPlanning() else showRoutes = true
+                    if (routes.isEmpty()) startPlanning() else sheets.routes = true
                 }, modifier = Modifier.testTag("map_routes_button")) { Icon(Icons.Filled.Route, "Routes") }
                 // Map files on the phone and PDFs are already offline: nothing to save.
                 if (!planner.open && !pdfMode && activeHub?.local != true) SmallFloatingActionButton(onClick = {
                     if (!isOnline) { onToast("Connect to the internet or your Hub to save map tiles"); return@SmallFloatingActionButton }
                     val last = activeHub?.tileZoom ?: maxZ // past it, a vector map is drawn from the same tiles
-                    saveArea = SaveArea(mx, my, zoom, size.width, size.height, minOf(tileZ, last), minZ, last)
+                    sheets.saveArea = SaveArea(mx, my, zoom, size.width, size.height, minOf(tileZ, last), minZ, last)
                 }) { Icon(Icons.Filled.Download, "Save this area offline") }
             }
 
@@ -1012,8 +1030,8 @@ fun OfflineMapScreen(
                         }
                         if (pressed != null && selected == null) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(onClick = { adding = "waypoint" }) { Text("Waypoint") }
-                                OutlinedButton(onClick = { adding = "meeting" }) { Text("Meeting pt") }
+                                OutlinedButton(onClick = { sheets.adding = "waypoint" }) { Text("Waypoint") }
+                                OutlinedButton(onClick = { sheets.adding = "meeting" }) { Text("Meeting pt") }
                                 OutlinedButton(onClick = { onSetHome(ll.first, ll.second); pressed = null; pressedLabel = null }) { Text("Set home") }
                             }
                         }
@@ -1024,8 +1042,8 @@ fun OfflineMapScreen(
                         ) { Text("Send in Messages") }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (place != null) {
-                                OutlinedButton(onClick = { editing = place }) { Text(if (place.isHome) "Move" else "Edit") }
-                                if (!place.isHome) OutlinedButton(onClick = { confirmDelete = place }) { Text("Delete") }
+                                OutlinedButton(onClick = { sheets.editing = place }) { Text(if (place.isHome) "Move" else "Edit") }
+                                if (!place.isHome) OutlinedButton(onClick = { sheets.delete = place }) { Text("Delete") }
                             }
                             OutlinedButton(onClick = { routeTo(ll.first, ll.second) }) { Text("Route to here") }
                             TextButton(onClick = { selected = null; pressed = null; pressedLabel = null }) { Text("Close") }
@@ -1036,21 +1054,21 @@ fun OfflineMapScreen(
         }
     }
 
-    if (showPeople) PeopleSheet(
+    if (sheets.people) PeopleSheet(
         others = others, mine = people.firstOrNull { it.id == sharing.saved.deviceId }, sharing = sharing, now = now, imperial = imperial,
         from = gps?.let { it.latitude to it.longitude },
         onAllowed = { hasLocationPermission = true },
-        onShow = { p -> showPeople = false; if (goTo(p.lat, p.lon)) { selected = markers.firstOrNull { it.key == "who${p.id}" }; pressed = null; pressedLabel = null } },
-        onDismiss = { showPeople = false }
+        onShow = { p -> sheets.people = false; if (goTo(p.lat, p.lon)) { selected = markers.firstOrNull { it.key == "who${p.id}" }; pressed = null; pressedLabel = null } },
+        onDismiss = { sheets.people = false }
     )
 
-    if (showRoutes) RoutesSheet(
+    if (sheets.routes) RoutesSheet(
         routes = routes, imperial = imperial, onPlan = { startPlanning() },
         onOpen = { r -> if (planner.load(r)) { startPlanning(); r.route?.let { showRoute(it) } } else onToast("This route has no line saved") },
-        onEdit = onEditRoute, onDelete = onDeleteRoute, onDismiss = { showRoutes = false }
+        onEdit = onEditRoute, onDelete = onDeleteRoute, onDismiss = { sheets.routes = false }
     )
 
-    if (showMaps) {
+    if (sheets.maps) {
         val choices = buildList {
             OnlineMaps.ALL.forEach { m ->
                 val hub = hubTiles[m.key]?.takeIf { it.count > 0 }
@@ -1061,8 +1079,8 @@ fun OfflineMapScreen(
                 }
                 add(MapChoice(
                     m.key, m.name, "${m.by} · ${m.about}$onHub",
-                    onSelect = { source = m.key; sourcePicked = true; showMaps = false },
-                    onCopy = if (hub != null && hub.missing > 0 && progress?.let { (d, t) -> d < t } != true) ({ showMaps = false; confirmCopy = m.key }) else null
+                    onSelect = { source = m.key; sourcePicked = true; sheets.maps = false },
+                    onCopy = if (hub != null && hub.missing > 0 && progress?.let { (d, t) -> d < t } != true) ({ sheets.maps = false; sheets.copy = m.key }) else null
                 ))
             }
             tileMaps.forEach { m ->
@@ -1073,13 +1091,13 @@ fun OfflineMapScreen(
                     onSelect = {
                         source = m.sourceKey
                         sourcePicked = true
-                        showMaps = false
+                        sheets.maps = false
                         // Jump to the map's area unless the view is already on it.
                         val c = MapMath.mxToLon(mx) to MapMath.myToLat(my)
                         val onIt = m.bounds?.let { b -> c.first in b[0]..b[2] && c.second in b[1]..b[3] } ?: (home != null)
                         if (!onIt) fit(m)
                     },
-                    onRemove = if (m.local && !m.library) ({ confirmRemove = m }) else null
+                    onRemove = if (m.local && !m.library) ({ sheets.remove = m }) else null
                 ))
             }
             pdfMaps.forEach { m ->
@@ -1088,13 +1106,13 @@ fun OfflineMapScreen(
                     if (m.georef != null) "GeoPDF · shows your places and GPS position" else "PDF · opens in the page viewer",
                     canBeDefault = m.georef != null,
                     onSelect = {
-                        showMaps = false
+                        sheets.maps = false
                         if (m.georef != null) {
                             source = "pdf${m.id}"
                             sourcePicked = true
                         } else scope.launch {
                             // Not georeferenced: nothing can be placed on it, so it opens in the page viewer.
-                            onOpenPdfMap(m).onSuccess { pdfFile = m.name to it }.onFailure { onToast(it.message ?: "Could not open the map") }
+                            onOpenPdfMap(m).onSuccess { sheets.pdf = m.name to it }.onFailure { onToast(it.message ?: "Could not open the map") }
                         }
                     }
                 ))
@@ -1112,186 +1130,86 @@ fun OfflineMapScreen(
                 onSetDefaultMap(key, sourceLabel(key))
             },
             onUseHubDefault = { sourcePicked = true; onSetDefaultMap("", "") },
-            onAddFile = { showMaps = false; pickMapFile.launch(arrayOf("*/*")) },
-            onClearSaved = { confirmClear = true },
-            onDismiss = { showMaps = false }
+            onAddFile = { sheets.maps = false; pickMapFile.launch(arrayOf("*/*")) },
+            onClearSaved = { sheets.clear = true },
+            onDismiss = { sheets.maps = false }
         )
     }
 
-    adding?.let { what ->
+    sheets.adding?.let { what ->
         val at = pressed
-        if (at != null) {
-            val given = pressedLabel?.takeIf { it == pressedName }
-            var name by remember(what) { mutableStateOf(given.orEmpty()) }
-            var address by remember(what) { mutableStateOf(pressedLabel?.takeIf { given == null && it != GPS_POSITION && it != ENTERED_POSITION } ?: "") }
-            val kinds = if (what == "waypoint") MAP_WAYPOINT_KINDS.map { it.first } else com.example.data.model.ReadyChoices.current.values("meeting_point_kind")
-            var kind by remember(what) { mutableStateOf(if (what == "waypoint") "other" else kinds.firstOrNull { it == "neighborhood" } ?: kinds.first()) }
-            AlertDialog(
-                onDismissRequest = { adding = null },
-                title = { Text(if (what == "waypoint") "New waypoint" else "New meeting point") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") }, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Address (optional)") }, modifier = Modifier.fillMaxWidth())
-                        SelectableColumn {
-                            val position = formatLatLon(at.first, at.second)
-                            Text(position, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.copyOnLongPress(position))
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(kinds) { k ->
-                                val glyph = if (what == "waypoint") MAP_WAYPOINT_KINDS.toMap()[k] else MEETING_KIND_GLYPH[k]
-                                FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text("${glyph ?: ""} $k".trim()) })
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    Button(enabled = name.isNotBlank(), onClick = {
-                        if (what == "waypoint") onAddWaypoint(name, kind, address, at.first, at.second) else onAddMeetingPoint(name, kind, address, at.first, at.second)
-                        adding = null
-                        pressed = null
-                        pressedLabel = null
-                    }) { Text("Add") }
-                },
-                dismissButton = { TextButton(onClick = { adding = null }) { Text("Cancel") } }
-            )
-        } else adding = null
+        if (at != null) AddPlaceDialog(
+            what, at, pressedLabel, pressedName,
+            onAdd = { name, kind, address ->
+                if (what == "waypoint") onAddWaypoint(name, kind, address, at.first, at.second) else onAddMeetingPoint(name, kind, address, at.first, at.second)
+                sheets.adding = null
+                pressed = null
+                pressedLabel = null
+            },
+            onDismiss = { sheets.adding = null }
+        ) else sheets.adding = null
     }
 
-    saveArea?.let { area ->
-        val cap = OnlineMaps.AREA_TILE_LIMIT
-        fun countFor(lo: Int, hi: Int) = (lo..hi).sumOf { z -> MapMath.tileCount(area.mx, area.my, area.zoom, area.width, area.height, z) }
-        // Start at this zoom plus up to 2 (online maps) or 4 (Hub) closer levels, as many as fit under the cap.
-        var range by remember(area) {
-            val lo = area.tileZ
-            var hi = minOf(area.maxZ, lo + if (onlineMap != null) 2 else 4)
-            while (hi > lo && countFor(lo, hi) > cap) hi--
-            mutableStateOf(lo.toFloat()..hi.toFloat())
-        }
-        val lo = range.start.roundToInt()
-        val hi = range.endInclusive.roundToInt()
-        val total = countFor(lo, hi)
-        // Tiles already on the phone (browsed or saved before) are not downloaded again and don't count toward
-        // the limit: list the range's tiles and keep the new ones. Ranges far over the limit are not listed.
-        var newTiles by remember(area) { mutableStateOf<List<Triple<Int, Int, Int>>?>(null) }
-        var checking by remember(area) { mutableStateOf(true) }
-        val src = source
-        LaunchedEffect(area, lo, hi) {
-            checking = true
-            delay(150) // the slider is still moving
-            newTiles = if (total > 50_000) null else withContext(Dispatchers.IO) {
-                (lo..hi).flatMap { z ->
-                    MapMath.visibleTiles(area.mx, area.my, z, 2.0.pow((area.zoom - z).toDouble()).toFloat(), area.width, area.height)
-                }.distinct().filter { (z, x, y) -> !isTileCached(src, z, x, y) }
-            }
-            checking = false
-        }
-        val count = newTiles?.size?.toLong() ?: total
-        val saved = if (newTiles != null) total - count else 0L
-        // What the Hub has does not come from the map's service, so it doesn't count toward the limit either.
-        val fromHub = remember(newTiles) { newTiles?.count { (z, x, y) -> hubHasTile(src, z, x, y) }?.toLong() ?: 0L }
-        val tooMany = count - fromHub > cap
-        AlertDialog(
-            onDismissRequest = { saveArea = null },
-            title = { Text("Save this area offline") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Saves the area on screen. Pick the zoom levels: lower levels cover a big area with little detail, higher levels add detail but many more tiles.", style = MaterialTheme.typography.bodySmall)
-                    Text("Zoom $lo – $hi", style = MaterialTheme.typography.titleMedium)
-                    RangeSlider(
-                        value = range,
-                        onValueChange = { range = it },
-                        valueRange = area.minZ.toFloat()..area.maxZ.toFloat(),
-                        steps = (area.maxZ - area.minZ - 1).coerceAtLeast(0)
-                    )
-                    Text(zoomDetail(lo, hi), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        when {
-                            checking && newTiles == null -> String.format(Locale.US, "%,d tiles · checking what is already saved…", total)
-                            count == 0L -> "Everything in this range is already saved on the phone."
-                            else -> String.format(Locale.US, "%,d tiles to download · about %s", count, sizeLabel(count * (onlineMap?.tileBytes ?: 30_000L))) +
-                                (if (fromHub > 0) String.format(Locale.US, "\n%,d of them from the Hub", fromHub) else "") +
-                                (if (saved > 0) String.format(Locale.US, "\n%,d already saved", saved) else "")
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (tooMany) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                    )
-                    if (tooMany) Text(
-                        "More than the ${String.format(Locale.US, "%,d", cap)} tiles allowed at once${if (onlineMap != null) " (the map services do not allow bulk downloads)" else ""}. Lower the top zoom, or zoom in on the map to save a smaller area.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
+    sheets.saveArea?.let { area ->
+        SaveAreaDialog(
+            area, source, onlineMap, isTileCached, hubHasTile,
+            onSave = { list ->
+                progress = 0 to list.size
+                onDownloadArea(source, list) { d, t -> progress = d to t }
+                sheets.saveArea = null
             },
-            confirmButton = {
-                Button(enabled = !checking && !tooMany && count > 0, onClick = {
-                    val list = newTiles ?: return@Button
-                    progress = 0 to list.size
-                    onDownloadArea(source, list) { d, t -> progress = d to t }
-                    saveArea = null
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { saveArea = null }) { Text("Cancel") } }
+            onDismiss = { sheets.saveArea = null }
         )
     }
 
-    confirmCopy?.let { key ->
+    sheets.copy?.let { key ->
         val hub = hubTiles[key]
-        AlertDialog(
-            onDismissRequest = { confirmCopy = null },
-            title = { Text("Copy \"${sourceLabel(key)}\" from the Hub?") },
-            text = { Text("Copies all the areas of this map that were saved in browsers and are not on this phone yet: about ${sizeLabel(hub?.missingBytes ?: 0L)}. They then work without internet and without the Hub. Keep the app open until it is done.") },
-            confirmButton = {
-                Button(onClick = {
-                    confirmCopy = null
-                    progress = 0 to (hub?.missing ?: 1)
-                    onCopyHubTiles(key) { d, t ->
-                        progress = d to t
-                        if (d >= t) { missing.clear(); cacheVersion++ }
-                    }
-                }) { Text("Copy") }
-            },
-            dismissButton = { TextButton(onClick = { confirmCopy = null }) { Text("Cancel") } }
-        )
+        ConfirmDialog(
+            title = "Copy \"${sourceLabel(key)}\" from the Hub?",
+            text = "Copies all the areas of this map that were saved in browsers and are not on this phone yet: about ${sizeLabel(hub?.missingBytes ?: 0L)}. They then work without internet and without the Hub. Keep the app open until it is done.",
+            button = "Copy",
+            onDismiss = { sheets.copy = null }
+        ) {
+            sheets.copy = null
+            progress = 0 to (hub?.missing ?: 1)
+            onCopyHubTiles(key) { d, t ->
+                progress = d to t
+                if (d >= t) { missing.clear(); cacheVersion++ }
+            }
+        }
     }
 
-    if (confirmClear) {
-        AlertDialog(
-            onDismissRequest = { confirmClear = false },
-            title = { Text("Clear saved map tiles?") },
-            text = { Text("Deletes the ${cacheBytes?.let { sizeLabel(it) } ?: ""} of online and Hub map tiles saved on this phone, from browsing and from saved areas. They download again when you view the map online. Map files you added, PDF maps and your places are kept.") },
-            confirmButton = {
-                Button(onClick = {
-                    confirmClear = false
-                    scope.launch {
-                        onClearTileCache()
-                        missing.clear()
-                        cacheVersion++
-                    }
-                }) { Text("Clear") }
-            },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
-        )
+    if (sheets.clear) {
+        ConfirmDialog(
+            title = "Clear saved map tiles?",
+            text = "Deletes the ${cacheBytes?.let { sizeLabel(it) } ?: ""} of online and Hub map tiles saved on this phone, from browsing and from saved areas. They download again when you view the map online. Map files you added, PDF maps and your places are kept.",
+            button = "Clear",
+            onDismiss = { sheets.clear = false }
+        ) {
+            sheets.clear = false
+            scope.launch {
+                onClearTileCache()
+                missing.clear()
+                cacheVersion++
+            }
+        }
     }
 
-    confirmRemove?.let { m ->
-        AlertDialog(
-            onDismissRequest = { confirmRemove = null },
-            title = { Text("Remove \"${m.name}\"?") },
-            text = { Text("The map file is deleted from this phone. Your waypoints and meeting points are kept.") },
-            confirmButton = {
-                Button(onClick = {
-                    if (source == m.sourceKey) source = "osm"
-                    onDeleteLocalMap(m.id)
-                    confirmRemove = null
-                }) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Cancel") } }
-        )
+    sheets.remove?.let { m ->
+        ConfirmDialog(
+            title = "Remove \"${m.name}\"?",
+            text = "The map file is deleted from this phone. Your waypoints and meeting points are kept.",
+            button = "Remove",
+            onDismiss = { sheets.remove = null }
+        ) {
+            if (source == m.sourceKey) source = "osm"
+            onDeleteLocalMap(m.id)
+            sheets.remove = null
+        }
     }
 
     val gpsPos = gps?.let { it.latitude to it.longitude }
-    if (showPlaces) {
+    if (sheets.places) {
         MapPlacesSheet(
             places = places,
             from = gpsPos ?: home,
@@ -1301,23 +1219,23 @@ fun OfflineMapScreen(
             geocode = geocode,
             onGoTo = { p ->
                 if (goTo(p.lat!!, p.lon!!)) {
-                    selected = markers.firstOrNull { it.key == p.key }; pressed = null; pressedLabel = null; showPlaces = false
+                    selected = markers.firstOrNull { it.key == p.key }; pressed = null; pressedLabel = null; sheets.places = false
                 }
             },
-            onEdit = { p -> editing = p },
+            onEdit = { p -> sheets.editing = p },
             onDropPin = { lat, lon, label ->
-                if (goTo(lat, lon)) { pressed = lat to lon; pressedLabel = label; selected = null; showPlaces = false }
+                if (goTo(lat, lon)) { pressed = lat to lon; pressedLabel = label; selected = null; sheets.places = false }
             },
             onSetLocation = { p, lat, lon ->
                 savePlace(p, p.name, p.kind, p.address, p.notes, lat, lon)
                 goTo(lat, lon)
-                showPlaces = false
+                sheets.places = false
             },
-            onDismiss = { showPlaces = false }
+            onDismiss = { sheets.places = false }
         )
     }
 
-    editing?.let { p ->
+    sheets.editing?.let { p ->
         val kinds = when {
             p.key.startsWith("wp") -> MAP_WAYPOINT_KINDS
             p.key.startsWith("mp") -> com.example.data.model.ReadyChoices.current.values("meeting_point_kind").map { it to (MEETING_KIND_GLYPH[it] ?: "") }
@@ -1331,34 +1249,160 @@ fun OfflineMapScreen(
             geocode = geocode,
             onSave = { name, kind, address, notes, lat, lon ->
                 savePlace(p, name, kind, address, notes, lat, lon)
-                editing = null
-                if (lat != null && lon != null && !showPlaces) goTo(lat, lon)
+                sheets.editing = null
+                if (lat != null && lon != null && !sheets.places) goTo(lat, lon)
             },
-            onDelete = if (p.isHome) null else ({ confirmDelete = p; editing = null }),
-            onDismiss = { editing = null }
+            onDelete = if (p.isHome) null else ({ sheets.delete = p; sheets.editing = null }),
+            onDismiss = { sheets.editing = null }
         )
     }
 
-    confirmDelete?.let { p ->
-        AlertDialog(
-            onDismissRequest = { confirmDelete = null },
-            title = { Text("Delete \"${p.name}\"?") },
-            text = { Text("The ${p.kindLabel.lowercase()} is removed from your plan, on this phone and on the Hub when it syncs.") },
-            confirmButton = {
-                Button(onClick = {
-                    val id = p.key.drop(2).toLong()
-                    if (p.key.startsWith("wp")) onDeleteWaypoint(id) else onDeleteMeetingPoint(id)
-                    if (selected?.key == p.key) selected = null
-                    confirmDelete = null
-                }) { Text("Delete") }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } }
-        )
+    sheets.delete?.let { p ->
+        ConfirmDialog(
+            title = "Delete \"${p.name}\"?",
+            text = "The ${p.kindLabel.lowercase()} is removed from your plan, on this phone and on the Hub when it syncs.",
+            button = "Delete",
+            onDismiss = { sheets.delete = null }
+        ) {
+            val id = p.key.drop(2).toLong()
+            if (p.key.startsWith("wp")) onDeleteWaypoint(id) else onDeleteMeetingPoint(id)
+            if (selected?.key == p.key) selected = null
+            sheets.delete = null
+        }
     }
 
-    pdfFile?.let { (title, file) ->
-        HubFileViewerDialog(title = title, file = file, initialPage = 1, onDismiss = { pdfFile = null })
+    sheets.pdf?.let { (title, file) ->
+        HubFileViewerDialog(title = title, file = file, initialPage = 1, onDismiss = { sheets.pdf = null })
     }
+}
+
+/** A new waypoint or meeting point ([what]) at a dropped pin. */
+@Composable
+private fun AddPlaceDialog(
+    what: String, at: Pair<Double, Double>, pressedLabel: String?, pressedName: String?,
+    onAdd: (name: String, kind: String, address: String) -> Unit, onDismiss: () -> Unit
+) {
+    val given = pressedLabel?.takeIf { it == pressedName }
+    var name by remember(what) { mutableStateOf(given.orEmpty()) }
+    var address by remember(what) { mutableStateOf(pressedLabel?.takeIf { given == null && it != GPS_POSITION && it != ENTERED_POSITION } ?: "") }
+    val kinds = if (what == "waypoint") MAP_WAYPOINT_KINDS.map { it.first } else com.example.data.model.ReadyChoices.current.values("meeting_point_kind")
+    var kind by remember(what) { mutableStateOf(if (what == "waypoint") "other" else kinds.firstOrNull { it == "neighborhood" } ?: kinds.first()) }
+    AlertDialog(
+        onDismissRequest = { onDismiss() },
+        title = { Text(if (what == "waypoint") "New waypoint" else "New meeting point") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Address (optional)") }, modifier = Modifier.fillMaxWidth())
+                SelectableColumn {
+                    val position = formatLatLon(at.first, at.second)
+                    Text(position, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.copyOnLongPress(position))
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(kinds) { k ->
+                        val glyph = if (what == "waypoint") MAP_WAYPOINT_KINDS.toMap()[k] else MEETING_KIND_GLYPH[k]
+                        FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text("${glyph ?: ""} $k".trim()) })
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(enabled = name.isNotBlank(), onClick = { onAdd(name, kind, address) }) { Text("Add") }
+        },
+        dismissButton = { TextButton(onClick = { onDismiss() }) { Text("Cancel") } }
+    )
+}
+
+/** Which zoom levels of the area on screen to save, and how many tiles that is. */
+@Composable
+private fun SaveAreaDialog(
+    area: SaveArea, src: String, onlineMap: OnlineMap?,
+    isTileCached: (source: String, z: Int, x: Int, y: Int) -> Boolean, hubHasTile: (source: String, z: Int, x: Int, y: Int) -> Boolean,
+    onSave: (List<Triple<Int, Int, Int>>) -> Unit, onDismiss: () -> Unit
+) {
+    val cap = OnlineMaps.AREA_TILE_LIMIT
+    fun countFor(lo: Int, hi: Int) = (lo..hi).sumOf { z -> MapMath.tileCount(area.mx, area.my, area.zoom, area.width, area.height, z) }
+    // Start at this zoom plus up to 2 (online maps) or 4 (Hub) closer levels, as many as fit under the cap.
+    var range by remember(area) {
+        val lo = area.tileZ
+        var hi = minOf(area.maxZ, lo + if (onlineMap != null) 2 else 4)
+        while (hi > lo && countFor(lo, hi) > cap) hi--
+        mutableStateOf(lo.toFloat()..hi.toFloat())
+    }
+    val lo = range.start.roundToInt()
+    val hi = range.endInclusive.roundToInt()
+    val total = countFor(lo, hi)
+    // Tiles already on the phone (browsed or saved before) are not downloaded again and don't count toward
+    // the limit: list the range's tiles and keep the new ones. Ranges far over the limit are not listed.
+    var newTiles by remember(area) { mutableStateOf<List<Triple<Int, Int, Int>>?>(null) }
+    var checking by remember(area) { mutableStateOf(true) }
+    LaunchedEffect(area, lo, hi) {
+        checking = true
+        delay(150) // the slider is still moving
+        newTiles = if (total > 50_000) null else withContext(Dispatchers.IO) {
+            (lo..hi).flatMap { z ->
+                MapMath.visibleTiles(area.mx, area.my, z, 2.0.pow((area.zoom - z).toDouble()).toFloat(), area.width, area.height)
+            }.distinct().filter { (z, x, y) -> !isTileCached(src, z, x, y) }
+        }
+        checking = false
+    }
+    val count = newTiles?.size?.toLong() ?: total
+    val saved = if (newTiles != null) total - count else 0L
+    // What the Hub has does not come from the map's service, so it doesn't count toward the limit either.
+    val fromHub = remember(newTiles) { newTiles?.count { (z, x, y) -> hubHasTile(src, z, x, y) }?.toLong() ?: 0L }
+    val tooMany = count - fromHub > cap
+    AlertDialog(
+        onDismissRequest = { onDismiss() },
+        title = { Text("Save this area offline") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Saves the area on screen. Pick the zoom levels: lower levels cover a big area with little detail, higher levels add detail but many more tiles.", style = MaterialTheme.typography.bodySmall)
+                Text("Zoom $lo – $hi", style = MaterialTheme.typography.titleMedium)
+                RangeSlider(
+                    value = range,
+                    onValueChange = { range = it },
+                    valueRange = area.minZ.toFloat()..area.maxZ.toFloat(),
+                    steps = (area.maxZ - area.minZ - 1).coerceAtLeast(0)
+                )
+                Text(zoomDetail(lo, hi), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    when {
+                        checking && newTiles == null -> String.format(Locale.US, "%,d tiles · checking what is already saved…", total)
+                        count == 0L -> "Everything in this range is already saved on the phone."
+                        else -> String.format(Locale.US, "%,d tiles to download · about %s", count, sizeLabel(count * (onlineMap?.tileBytes ?: 30_000L))) +
+                            (if (fromHub > 0) String.format(Locale.US, "\n%,d of them from the Hub", fromHub) else "") +
+                            (if (saved > 0) String.format(Locale.US, "\n%,d already saved", saved) else "")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (tooMany) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                )
+                if (tooMany) Text(
+                    "More than the ${String.format(Locale.US, "%,d", cap)} tiles allowed at once${if (onlineMap != null) " (the map services do not allow bulk downloads)" else ""}. Lower the top zoom, or zoom in on the map to save a smaller area.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        },
+        confirmButton = {
+            Button(enabled = !checking && !tooMany && count > 0, onClick = {
+                val list = newTiles ?: return@Button
+                onSave(list)
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = { onDismiss() }) { Text("Cancel") } }
+    )
+}
+
+/** Asks before something that takes long or cannot be undone. */
+@Composable
+private fun ConfirmDialog(title: String, text: String, button: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = { Button(onClick = onConfirm) { Text(button) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 /** Places (home, meeting points, waypoints) as round badges; names shown when `labels` or when selected. */

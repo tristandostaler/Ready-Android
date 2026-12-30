@@ -89,6 +89,7 @@ jobs:
           fi
           # No configuration cache: it would write the passwords to disk.
           bash gradlew :app:assembleRelease --no-configuration-cache
+          bash scripts/check-apk-registers.sh app/build/outputs/apk/release/app-release.apk
           apk="$RUNNER_TEMP/Ready-$TAG.apk"
           cp app/build/outputs/apk/release/app-release.apk "$apk"
           "$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n1)apksigner" verify --print-certs "$apk"
