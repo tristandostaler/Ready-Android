@@ -19,6 +19,7 @@ import com.example.R
 import com.example.data.local.ThemePreferences
 import com.example.data.repository.FieldsteadRepository
 import com.example.data.repository.RadioState
+import com.example.mesh.UsbRadios
 import com.example.ui.ROUTE_MESSAGES
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -57,9 +59,11 @@ class MeshService : Service() {
                 }
             }
             val hub = launch { while (true) { messenger.refresh(); delay(120_000L) } }
+            // Plugged in again: no need to wait for the next try.
+            val plugs = launch { UsbRadios.follow(applicationContext).drop(1).collect { if (it.isNotEmpty()) messenger.reconnectNow() } }
             messenger.runRadio()
             // The radio was removed.
-            shown.cancel(); hub.cancel()
+            shown.cancel(); hub.cancel(); plugs.cancel()
             stopSelf()
         } else FieldsteadRepository.get(applicationContext).messenger.reconnectNow()
         return START_STICKY
@@ -109,7 +113,9 @@ class MeshService : Service() {
         suspend fun sync(context: Context) {
             val app = context.applicationContext
             val intent = Intent(app, MeshService::class.java)
-            if (ThemePreferences(app).getMessaging().radio.isNotEmpty()) runCatching { ContextCompat.startForegroundService(app, intent) }
+            val radio = ThemePreferences(app).getMessaging().radio
+            UsbRadios.openWhenPlugged(app, radio.startsWith("usb:"))
+            if (radio.isNotEmpty()) runCatching { ContextCompat.startForegroundService(app, intent) }
             else runCatching { app.stopService(intent) }
         }
     }

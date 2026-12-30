@@ -29,20 +29,18 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.DataInputStream
 import java.io.IOException
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.UUID
 
-/** Where the radio is: `ble:<address>` or `tcp:<host>:<port>`. */
+/** Where the radio is: `ble:<address>`, `usb:<vendor>:<product>` (hexadecimal) or `tcp:<host>:<port>`. */
 data class RadioAddress(val kind: String, val target: String) {
     override fun toString() = "$kind:$target"
     val host get() = target.substringBeforeLast(':')
     val port get() = target.substringAfterLast(':').toIntOrNull() ?: 5000
 
     companion object {
-        fun parse(s: String): RadioAddress? = s.split(':', limit = 2).takeIf { it.size == 2 && it[0] in setOf("ble", "tcp") && it[1].isNotBlank() }?.let { RadioAddress(it[0], it[1]) }
+        fun parse(s: String): RadioAddress? = s.split(':', limit = 2).takeIf { it.size == 2 && it[0] in setOf("ble", "usb", "tcp") && it[1].isNotBlank() }?.let { RadioAddress(it[0], it[1]) }
 
         /** What someone typed: `192.168.1.20`, `radio.local:5000`. Null when it cannot be an address. */
         fun network(typed: String): RadioAddress? {
@@ -64,36 +62,76 @@ interface MeshLink {
     fun close()
 }
 
-/** A radio on the network: one with Wi-Fi firmware, or an app that shares its radio (RemoteTerm's virtual node). Frames are '<' or '>', length, data. */
-class TcpLink(private val address: RadioAddress) : MeshLink {
+/** Finds the frames in bytes from a cable or the network: '>', length, data. Anything else is passed over. */
+class FrameReader(private val longest: Int = 512, private val onFrame: (ByteArray) -> Unit) {
+    private var at = 0
+    private var size = 0
+    private var frame = ByteArray(0)
+
+    fun reset() { at = 0 }
+
+    fun feed(bytes: ByteArray, count: Int = bytes.size) {
+        for (i in 0 until count) {
+            val b = bytes[i]
+            when (at) {
+                0 -> if (b == '>'.code.toByte()) at = 1
+                1 -> { size = b.toInt() and 0xFF; at = 2 }
+                2 -> {
+                    val low = size
+                    size = low or ((b.toInt() and 0xFF) shl 8)
+                    if (size in 1..longest) { frame = ByteArray(size); at = 3 }
+                    // Not a frame, but one can start in what was taken for its length.
+                    else if (low == '>'.code) size = b.toInt() and 0xFF
+                    else at = if (b == '>'.code.toByte()) 1 else 0
+                }
+                else -> {
+                    frame[at - 3] = b
+                    if (++at - 3 == size) { at = 0; onFrame(frame) }
+                }
+            }
+        }
+    }
+
+    companion object {
+        fun pack(frame: ByteArray) = byteArrayOf('<'.code.toByte(), frame.size.toByte(), (frame.size shr 8).toByte()) + frame
+    }
+}
+
+/** A radio on the network: one with Wi-Fi firmware, or an app that shares its radio (RemoteTerm's virtual node). */
+class TcpLink(private val connect: () -> Socket) : MeshLink {
     override val frames = Channel<ByteArray>(Channel.UNLIMITED)
-    private val socket = Socket()
+    @Volatile private var socket: Socket? = null
+    @Volatile private var closed = false
 
     override suspend fun open() = withContext(Dispatchers.IO) {
-        socket.connect(InetSocketAddress(address.host, address.port), 10_000)
-        socket.tcpNoDelay = true
-        socket.keepAlive = true
+        val s = connect()
+        socket = s
+        if (closed) { s.close(); throw IOException("The connection was closed") }
+        s.tcpNoDelay = true
+        s.keepAlive = true
         Thread({
+            val reader = FrameReader { frames.trySend(it) }
+            val bytes = ByteArray(2048)
             try {
-                val input = DataInputStream(socket.getInputStream().buffered())
-                while (true) {
-                    if (input.readUnsignedByte() != '>'.code) continue
-                    val n = input.readUnsignedByte() or (input.readUnsignedByte() shl 8)
-                    // Not a frame: look for the next one.
-                    if (n == 0 || n > 512) continue
-                    frames.trySend(ByteArray(n).also(input::readFully))
-                }
-            } catch (e: IOException) {
-                frames.close(IOException("The connection to the radio was lost"))
-            }
+                val input = s.getInputStream()
+                while (true) { val n = input.read(bytes); if (n < 0) break; reader.feed(bytes, n) }
+            } catch (_: IOException) { }
+            frames.close(IOException("The connection to the radio was lost"))
         }, "mesh-tcp").apply { isDaemon = true }.start()
     }
 
     override suspend fun send(frame: ByteArray) = withContext(Dispatchers.IO) {
-        socket.getOutputStream().run { write(byteArrayOf('<'.code.toByte(), frame.size.toByte(), (frame.size shr 8).toByte()) + frame); flush() }
+        (socket ?: throw IOException("Not connected")).getOutputStream().run { write(FrameReader.pack(frame)); flush() }
     }
 
-    override fun close() { runCatching { socket.close() }; frames.close() }
+    override fun close() { closed = true; runCatching { socket?.close() }; frames.close() }
+}
+
+/** The way to a chosen radio. */
+fun linkTo(context: Context, address: RadioAddress): MeshLink = when (address.kind) {
+    "ble" -> BleLink(context, address.target)
+    "usb" -> UsbLink(context, address)
+    else -> TcpLink { WifiRadios.connect(context, address) }
 }
 
 /** A radio over Bluetooth Low Energy (Nordic UART service). Android shows the pairing code prompt when the radio asks for one. */

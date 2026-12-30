@@ -106,9 +106,12 @@ class MessagesScreenTest {
         compose.onNodeWithTag("messages_start").performClick()
         compose.waitUntil(5000) { compose.onAllNodesWithText("Connect a radio").fetchSemanticsNodes().isNotEmpty() }
 
+        org.robolectric.Shadows.shadowOf(context.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_USB_HOST, true)
         compose.onNodeWithTag("messages_radio").performClick()
         compose.waitForIdle()
         saveScreen(compose, "messages_radio_new")
+        compose.onNodeWithTag("radio_wifi_search").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Wi-Fi network first", substring = true).fetchSemanticsNodes().isNotEmpty() || compose.onAllNodesWithText("No radio found", substring = true).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("radio_address").performTextInput("radio.local:5000")
         compose.onNodeWithTag("radio_connect").performClick()
         compose.waitUntil(5000) { mine.value.radio == "tcp:radio.local:5000" }

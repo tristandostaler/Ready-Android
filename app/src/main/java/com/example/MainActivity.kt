@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Intent
 import android.graphics.Color
+import android.hardware.usb.UsbManager
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -106,6 +107,8 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         extractRoute(intent)
+        // The radio was plugged in while Ready runs; with this, Android also lets Ready use it.
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) lifecycleScope.launch { MeshService.sync(applicationContext) }
     }
 
     private fun extractRoute(intent: Intent?) {

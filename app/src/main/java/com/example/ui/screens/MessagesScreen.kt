@@ -97,6 +97,8 @@ import com.example.data.repository.RadioState
 import com.example.data.repository.Route
 import com.example.mesh.BleLink
 import com.example.mesh.RadioAddress
+import com.example.mesh.UsbRadios
+import com.example.mesh.WifiRadios
 import com.example.notifications.MessageNotifier
 import com.example.ui.components.PhotoTrip
 import com.example.ui.components.ReadyBadge
@@ -452,6 +454,10 @@ private fun RadioSheet(messenger: Messenger, s: MessagingSettings, radio: RadioS
     var searching by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf("") }
     val found = remember { mutableStateMapOf<String, String>() }
+    var wifi by remember { mutableStateOf(false) }
+    val near = remember { mutableStateMapOf<String, String>() }
+    val plugged by remember { UsbRadios.follow(context) }.collectAsState(emptyList())
+    var asking by remember { mutableStateOf(false) }
     var address by rememberSaveable { mutableStateOf("") }
     var key by remember { mutableStateOf<String?>(null) }
     var typed by remember { mutableStateOf("") }
@@ -472,24 +478,60 @@ private fun RadioSheet(messenger: Messenger, s: MessagingSettings, radio: RadioS
         searching = false
     }
 
+    if (wifi) LaunchedEffect(Unit) {
+        WifiRadios.search(context).catch { problem = it.message ?: "The Wi-Fi could not be searched" }.collect { (a, n) -> near[a] = n }
+        if (near.isEmpty() && problem.isEmpty()) problem = "No radio found on this Wi-Fi. It needs MeshCore's companion firmware for Wi-Fi, set to this network. If it uses another port than 5000, type its address."
+        wifi = false
+    }
+    // Bluetooth asks for this one with its own.
+    val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    fun choose(a: String, name: String) {
+        problem = ""
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !a.startsWith("ble:")) notify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        scope.launch { actions.setRadio(a, name) }
+    }
+
     ModalBottomSheet(onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("radio_sheet"), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
             item { Text("MeshCore radio", style = MaterialTheme.typography.titleLarge) }
             if (s.radio.isEmpty()) {
                 item { Text("A MeshCore radio carries messages, positions and small pictures without internet or phone network. Each person needs one, set to the same frequency settings in the MeshCore app.", color = muted, style = MaterialTheme.typography.bodyMedium) }
+                item { Text("Bluetooth", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall) }
                 item { Button({ ask.launch(permissions) }, enabled = !searching, modifier = Modifier.testTag("radio_search")) { Text(if (searching) "Searching…" else "Search with Bluetooth") } }
                 items(found.entries.toList(), key = { it.key }) { (a, n) ->
-                    ReadyCard(Modifier.fillMaxWidth(), onClick = { searching = false; scope.launch { actions.setRadio("ble:$a", n) } }) {
+                    ReadyCard(Modifier.fillMaxWidth(), onClick = { searching = false; choose("ble:$a", n) }) {
                         Column(Modifier.padding(12.dp)) { Text(n, style = MaterialTheme.typography.titleSmall); Text("Tap to connect. Android may ask for the radio's pairing code.", style = MaterialTheme.typography.bodySmall, color = muted) }
+                    }
+                }
+                if (UsbRadios.supported(context)) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("USB cable", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall)
+                            if (plugged.isEmpty()) Text("Plug the radio into this phone and it shows here. It needs MeshCore's companion firmware for USB, and a cable that carries data.", style = MaterialTheme.typography.bodySmall, color = muted)
+                        }
+                    }
+                    items(plugged, key = { it.device.deviceName }) { u ->
+                        ReadyCard(Modifier.fillMaxWidth().testTag("radio_usb"), onClick = {
+                            if (!asking) scope.launch {
+                                asking = true
+                                try { if (UsbRadios.allow(context, u.device)) choose(u.address.toString(), u.name) else problem = "Android was not allowed to let Ready use this radio" } finally { asking = false }
+                            }
+                        }) { Column(Modifier.padding(12.dp)) { Text(u.name, style = MaterialTheme.typography.titleSmall); Text("Plugged in. Tap to connect.", style = MaterialTheme.typography.bodySmall, color = muted) } }
+                    }
+                }
+                item { Text("Wi-Fi", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall) }
+                item { Button({ problem = ""; near.clear(); wifi = true }, enabled = !wifi, modifier = Modifier.testTag("radio_wifi_search")) { Text(if (wifi) "Searching…" else "Search on this Wi-Fi") } }
+                items(near.entries.toList(), key = { it.key }) { (a, n) ->
+                    ReadyCard(Modifier.fillMaxWidth(), onClick = { wifi = false; choose(a, n) }) {
+                        Column(Modifier.padding(12.dp)) { Text(n, style = MaterialTheme.typography.titleSmall); Text("${a.removePrefix("tcp:")}. Tap to connect.", style = MaterialTheme.typography.bodySmall, color = muted) }
                     }
                 }
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Or over the network", style = MaterialTheme.typography.titleSmall)
                         OutlinedTextField(address, { address = it }, singleLine = true, label = { Text("Address, such as 192.168.1.20:5000") }, modifier = Modifier.fillMaxWidth().testTag("radio_address"))
                         OutlinedButton({
                             val a = RadioAddress.network(address)
-                            if (a == null) problem = "That is not an address" else { problem = ""; scope.launch { actions.setRadio(a.toString(), a.target) } }
+                            if (a == null) problem = "That is not an address" else choose(a.toString(), a.target)
                         }, enabled = address.isNotBlank(), modifier = Modifier.testTag("radio_connect")) { Text("Connect") }
                     }
                 }
@@ -503,7 +545,13 @@ private fun RadioSheet(messenger: Messenger, s: MessagingSettings, radio: RadioS
                         if (radio.error.isNotEmpty()) Text(radio.error, color = MaterialTheme.colorScheme.error)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (radio.status == RadioState.Status.ON) OutlinedButton({ scope.launch { messenger.announce().onSuccess { actions.onToast("Announced: radios in reach now know yours") }.onFailure { actions.onToast(it.message ?: "Not announced") } } }) { Text("Announce my radio") }
-                            else OutlinedButton({ messenger.reconnectNow() }) { Text("Try again") }
+                            else OutlinedButton({
+                                scope.launch {
+                                    // The permission for a USB radio ends when it is unplugged, unless Android was told to remember it.
+                                    RadioAddress.parse(s.radio)?.takeIf { it.kind == "usb" }?.let { UsbRadios.allow(context, it) }
+                                    messenger.reconnectNow()
+                                }
+                            }) { Text("Try again") }
                             TextButton({ scope.launch { actions.setRadio("", "") } }, Modifier.testTag("radio_remove")) { Text("Disconnect") }
                         }
                     }

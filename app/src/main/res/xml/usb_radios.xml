@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Android offers to open Ready for when it is plugged in, once a USB radio is chosen. The numbers are decimal. -->
+<resources>
+    <!-- Boards that speak USB themselves: communication devices. -->
+    <usb-device class="2" />
+    <usb-device class="239" subclass="2" protocol="1" />
+    <!-- Espressif: ESP32-S3, C3 and C6 -->
+    <usb-device vendor-id="12346" />
+    <!-- Adafruit and Seeed: nRF52 boards (RAK, T-Echo, XIAO, T1000-E) -->
+    <usb-device vendor-id="9114" />
+    <usb-device vendor-id="10374" />
+    <!-- Silicon Labs CP210x -->
+    <usb-device vendor-id="4292" />
+    <!-- WCH CH340, CH343 and CH9102 -->
+    <usb-device vendor-id="6790" />
+</resources>

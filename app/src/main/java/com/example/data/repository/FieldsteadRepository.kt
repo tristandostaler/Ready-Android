@@ -3314,7 +3314,7 @@ class FieldsteadRepository(
                 override suspend fun hasHub() = themePreferences.getServerConfigSnapshot().isConfigured
                 override suspend fun setRadio(address: String, name: String) = themePreferences.setRadio(address, name)
             },
-            link = { a -> if (a.kind == "ble") com.example.mesh.BleLink(appContext, a.target) else com.example.mesh.TcpLink(a) },
+            link = { a -> com.example.mesh.linkTo(appContext, a) },
             onNew = { chat, title, m -> com.example.notifications.MessageNotifier.show(appContext, chat, title, m, messenger) }
         ).also { m -> repoScope.launch { _isNetworkOnline.drop(1).filter { it }.collect { m.kick() } } }
     }

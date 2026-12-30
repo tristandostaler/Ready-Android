@@ -16,7 +16,7 @@ planner (called the **Hub** in the app), to share one plan between devices.
 | **Stock** | Supplies with photos and expiry dates, go-bags and checklists, documents and cash, manuals and warranties (searched inside with no internet once saved on the phone), power and batteries (how long stored power, solar and generator fuel last), shopping list with everything missing for your goal |
 | **Library** | Books, guides and offline sites to read without internet: PDF, EPUB, web pages and Kiwix archives (`.zim`: Wikipedia, medical and repair sites), opened by Ready itself. Download suggestions, search the Kiwix catalogue, look inside an item before you download it, add your own files, search inside them (PDFs too, with no Hub). With a Hub: read what it has, copy it to the phone, or send it yours |
 | **Offline maps** | Choose between street (OpenStreetMap), topographic (OpenTopoMap), dark and satellite (Esri) maps, from the map's name at the top. Every tile you view is saved. Also opens maps downloaded in the Library, MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline. **People** (needs a Hub, version 1.62 or later, or a MeshCore radio) shows where everyone who shares their position is, and shares yours if you turn it on, also while the app is closed. The magnifier goes to typed coordinates, offline too (`45.5017, -73.5673`, `42.36N 71.06W`, `45°30'06"N 73°34'02"W`, MGRS or UTM), or to an address. Long-press the coordinates of a place to copy them; its text can be selected too, to share all of it |
-| **Messages** | Texts, pictures and files to the whole family or one person, through your Hub (version 1.67 or later) and, without internet, through a **MeshCore radio** connected with Bluetooth or over the network. **Auto** uses the Hub and turns to the radio when the Hub is out of reach; you can also choose one or both. Works with radios only, with no Hub |
+| **Messages** | Texts, pictures and files to the whole family or one person, through your Hub (version 1.67 or later) and, without internet, through a **MeshCore radio** connected with Bluetooth, a USB cable or Wi-Fi. **Auto** uses the Hub and turns to the radio when the Hub is out of reach; you can also choose one or both. Works with radios only, with no Hub |
 | **Field tools** | Calculators, reference cards and guides that work offline |
 | **Tasks & skills** | Recurring maintenance, drills and skills, with reminders on the phone. Choose what notifies in Settings → Reminders & notifications; **Instant alerts** passes on your Hub's weather and home sensor alerts (a water leak, smoke) within seconds |
 | **Assistant** | Optional AI chat, through your Hub or directly with Ollama, LM Studio, DeepSeek or another OpenAI-compatible server |
@@ -49,11 +49,17 @@ Plain HTTP is allowed so that you can reach a Hub on your home network. Use HTTP
 
 ## MeshCore radios (optional)
 
-Each person needs a [MeshCore](https://meshcore.co.uk) radio with its *companion* firmware (Bluetooth or Wi-Fi), all on the same frequency
+Each person needs a [MeshCore](https://meshcore.co.uk) radio with its *companion* firmware (the Bluetooth, USB or Wi-Fi one), all on the same frequency
 settings, which you choose with the MeshCore app. Then, on each phone:
 
 1. Open **Messages**, choose your name, and tap **Connect a radio**. A radio talks to one phone app at a time, so
    disconnect it from the MeshCore app first.
+   - **Bluetooth**: search, and choose your radio.
+   - **USB cable**: plug the radio into the phone (with an OTG adapter if the cable needs one), tap it, and let Ready use it. When Android
+     offers to always open Ready for it, accept: it then connects by itself each time you plug it in. Works with boards that have their own USB
+     (nRF52, ESP32-S3) or a CP210x, CH340, CH343 or CH9102 chip.
+   - **Wi-Fi**: with the phone on the same Wi-Fi, search, or type the radio's address. The Wi-Fi needs no internet. The network's name and
+     password are set in the radio's firmware. This also finds RemoteTerm's virtual node.
 2. With a Hub, every phone gets the key of the family's channel by itself. Without one, tap **Show the key** on one phone and type it on the others.
 
 | Over the radio | How |
@@ -106,7 +112,8 @@ important against official sources, and follow the instructions of your local au
 The code is under the [MIT License](LICENSE).
 
 The MeshCore client is ported from [MeshCore Open Advanced](https://github.com/HDDen/meshcore-open), including its compression model
-(MIT License, © 2025 zjs81).
+(MIT License, © 2025 zjs81). The set-up of USB serial chips follows
+[usb-serial-for-android](https://github.com/mik3y/usb-serial-for-android) (MIT License, © mik3y and Google Inc.).
 
 Map data is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The topographic map is by
 [OpenTopoMap](https://opentopomap.org/about) (CC-BY-SA), with SRTM elevation data; the dark and satellite maps are
