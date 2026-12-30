@@ -102,7 +102,7 @@ object MeshRules {
 
 /**
  * Takes what nearby phones brought to the radio. Several phones with a radio may have it: each waits a different moment, and stays silent when another was first. The air is
- * shared, so this is for texts and positions only, not for old ones, and not for many.
+ * shared, so nothing old goes out, and only so much in an hour. Texts and positions fit in one packet each; everything else is a [Load], sent in pieces.
  */
 internal class AirRelay(private val store: com.example.data.local.MessageStore, private val wait: LongRange) {
     /** [uid]: of a message; null for a position. */
@@ -124,7 +124,7 @@ internal class AirRelay(private val store: com.example.data.local.MessageStore, 
         if (now - p.at > MeshRules.POSITION_MS || last != null && !MeshRules.worthSending(last.first, last.second, fix, now)) return
         out[key] = Out(null, p.name, MeshPlace.position(fix, p.name, forHub), p.at / 1000, out[key]?.due ?: (now + wait.random()), fix)
     }
-    @Synchronized fun heard(uid: String) { out.remove(uid) }
+    @Synchronized fun heard(uid: String) { out.remove(uid); loads.remove(uid) }
     @Synchronized fun heard(p: Messenger.HeardPosition) {
         val key = "p:" + MessageIds.personKey(p.name)
         places[key] = PositionFix(p.lat, p.lon, p.acc, p.at) to System.currentTimeMillis()
@@ -158,8 +158,59 @@ internal class AirRelay(private val store: com.example.data.local.MessageStore, 
         }
     }
 
+    // ---------------- in pieces ----------------
+
+    enum class Kind { /** A file, or a long text, of the family. */ FILE, /** For one person, sealed. */ BOX, /** That a [BOX] arrived. */ GOT, /** The key that others need to write to a phone. */ HELLO }
+    /**
+     * [key]: the message's uid, or the parcel's id. [piece]: the id its pieces carry. [from]: who wrote it. [phone]: of whom it is; [to]: the phones it is for.
+     * [message]: where a [Kind.FILE] is in the store.
+     */
+    class Load(val kind: Kind, val key: String, val piece: String, val size: Int, val time: Long, val from: String, val phone: String = "", val to: Set<String> = emptySet(), val message: Long = 0) {
+        var due = 0L
+    }
+    private val loads = LinkedHashMap<String, Load>()
+    private val pieces = ArrayDeque<Pair<Long, Int>>()
+
+    @Synchronized fun load(l: Load) {
+        if (!fresh(l) || l.key in loads || l.kind != Kind.HELLO && l.piece in names("air_done")) return
+        loads[l.key] = l.apply { due = System.currentTimeMillis() + wait.random() }
+    }
+    private fun fresh(l: Load) = System.currentTimeMillis() / 1000 - l.time < if (l.kind == Kind.HELLO) com.example.nearby.Parcel.KEEP_S else FRESH_S
+
+    /** Another radio is sending it. Should it stop halfway, this one takes over. */
+    @Synchronized fun hearing(piece: String, last: Boolean) {
+        val l = loads.values.find { it.piece == piece } ?: return
+        if (last) drop(l) else l.due = maxOf(l.due, System.currentTimeMillis() + 2 * wait.last)
+    }
+    /** The smallest one that is due, when there is room for it in this hour. It stays until [drop]. */
+    @Synchronized fun dueLoad(): Load? {
+        val now = System.currentTimeMillis()
+        loads.values.removeAll { !fresh(it) }
+        while (pieces.isNotEmpty() && now - pieces.first().first > 3600_000L) pieces.removeFirst()
+        val used = pieces.sumOf { it.second }
+        return loads.values.filter { it.due <= now }.minByOrNull { it.size }?.takeIf { used == 0 || used + it.size / 150 < PIECES_PER_HOUR }
+    }
+    @Synchronized fun later(l: Load, ms: Long) { l.due = System.currentTimeMillis() + ms }
+    @Synchronized fun drop(l: Load) { loads.remove(l.key) }
+    @Synchronized fun sent(l: Load, n: Int) { drop(l); pieces.addLast(System.currentTimeMillis() to n); if (l.kind == Kind.HELLO) saidHello(l.phone, l.from) else done(l.piece) }
+    /** It was on the air: not again, also after a restart. */
+    @Synchronized fun done(piece: String) { loads.values.removeAll { it.piece == piece }; save("air_done", (names("air_done") - piece + piece).toList().takeLast(200).toSet()) }
+    /** Milliseconds until something may be due. */
+    @Synchronized fun wait(most: Long): Long = ((out.values.map { it.due } + loads.values.map { it.due }).filter { it > System.currentTimeMillis() }.minOrNull() ?: Long.MAX_VALUE).let { (it - System.currentTimeMillis()).coerceIn(20, most) }
+
+    // Every phone says its key daily to those nearby; by radio, every three days is enough.
+    private fun times(k: String) = names(k).associate { it.substringBefore(' ') to it.substringAfter(' ') }
+    private fun saveTimes(k: String, v: Map<String, String>, keepMs: Long) = save(k, v.filterValues { System.currentTimeMillis() - (it.substringBefore(' ').toLongOrNull() ?: 0) < keepMs }.map { "${it.key} ${it.value}" }.toSet())
+    @Synchronized fun saidHello(phone: String, name: String) = saveTimes("air_hello", times("air_hello") + (phone to "${System.currentTimeMillis()} ${name.hashCode()}"), HELLO_MS)
+    @Synchronized fun helloSaid(phone: String, name: String) = times("air_hello")[phone]?.split(" ")?.let { System.currentTimeMillis() - it[0].toLong() < HELLO_MS && it[1] == "${name.hashCode()}" } == true
+    /** Someone new listens, who missed what was said before. Not what was said just now, or two new phones would never stop greeting. */
+    @Synchronized fun newcomer() = saveTimes("air_hello", times("air_hello"), 2 * wait.last)
+    /** By radio came something for these phones: their confirmations go back the same way. */
+    @Synchronized fun boxFor(phones: Set<String>) = saveTimes("air_boxes", times("air_boxes") + phones.map { it to "${System.currentTimeMillis()}" }, FRESH_S * 1000)
+    @Synchronized fun hadBox(phones: Collection<String>) = times("air_boxes").let { t -> phones.any { p -> t[p]?.let { System.currentTimeMillis() - it.toLong() < FRESH_S * 1000 } == true } }
+
     private fun names(k: String) = store[k]?.split("\n")?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
     private fun save(k: String, v: Set<String>) { if (v != names(k)) store[k] = v.joinToString("\n").ifEmpty { null } }
 
-    private companion object { const val FRESH_S = 6 * 3600L; const val PER_HOUR = 30 }
+    private companion object { const val FRESH_S = 6 * 3600L; const val PER_HOUR = 30; const val PIECES_PER_HOUR = 200; const val HELLO_MS = 3 * 86400_000L }
 }

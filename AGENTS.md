@@ -140,6 +140,9 @@ Everything is under `app/src/main/java/com/example/`.
   Positions from the Hub (`fromHub`) and the radio are passed on there too, under an id made from the name. One from the Hub ends once a newer answer of the Hub lacks that person; `forHub` stays as the sender chose.
   Never send a position by a way the user did not choose, also when the chosen one is not there (`Route.canShare`).
 - **From nearby phones to the radio** (`AirRelay`): under the name and time of who wrote it, so that it is the same message everywhere. Only what the writer allows (`NearBody.Position.radio`), after a random wait, and not when another radio was first.
+  Family files and long texts go as ordinary `MeshFiles` pieces with their writer's name, time and tag. What is sealed for one person (`NearBody.Box`), its confirmation (`Got`) and the phones' keys (`Hello`)
+  go as the parcel itself (`MeshFiles.cutParcel`), which older versions ignore; `Messenger.delayOf` decides whether a radio is needed at all. A box that must not go by radio has `NearBody.NO_RADIO` among its keys.
+  Every parcel goes on the air once per phone (`air_done`), keys every 3 days (`air_hello`). Keep `PIECES_PER_HOUR`. A parcel sent by radio is not delivered: only `Got` says so.
 - **MeshCore:** airtime is scarce and shared with strangers. Do not send anything periodic beyond `MeshRules`, or more often. Never log the channel key, message texts or names,
   and never export the key. A radio has other channels and contacts: only use a free channel slot, and never remove any.
 - **Nearby phones:** only holders of the family's key are answered, except on open connections (`Nearby.run(open = true)`, only with "Relay with other families" on, off by default). There, anyone may be at the other end: say nothing

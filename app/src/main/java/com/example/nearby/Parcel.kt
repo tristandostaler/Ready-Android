@@ -48,7 +48,12 @@ sealed class NearBody {
     /** To the family; inside a [Box], to one person. [time]: seconds, as in the message's uid. */
     class Message(val from: String, val time: Long, val text: String, val file: Attached?) : NearBody()
     /** For the phones in [keys] only: the others of the family carry it without being able to read it. */
-    class Box(val dev: String, val name: String, val pub: ByteArray, val keys: Map<String, ByteArray>, val sealed: ByteArray) : NearBody()
+    class Box(val dev: String, val name: String, val pub: ByteArray, val keys: Map<String, ByteArray>, val sealed: ByteArray) : NearBody() {
+        /** The phones it is for. */
+        val to get() = keys.keys - NO_RADIO
+        /** Whether a radio may pass it on. Not when its writer uses a radio already, or chose nearby phones only. */
+        val radio get() = NO_RADIO !in keys
+    }
     /** [by] has the message [uid]. */
     class Got(val uid: String, val by: String) : NearBody()
     /** The phone [dev] is [name]'s, and has the public key [pub]. */
@@ -58,6 +63,8 @@ sealed class NearBody {
     class Position(val dev: String, val name: String, val forHub: Boolean, val spot: Spot?, val fromHub: Boolean = false, /** Whether a radio may carry it on. */ val radio: Boolean = false) : NearBody()
     /** [acc] in metres, when known. [time]: seconds. */
     class Spot(val lat: Double, val lon: Double, val acc: Double?, val time: Long)
+
+    companion object { /** In the place of a phone's id, which older versions pass over. */ const val NO_RADIO = "no-radio" }
 }
 
 class Offer(val id: String, val size: Int, val created: Long)
@@ -93,12 +100,12 @@ object Parcel {
     }
 
     /** [to]: the public key of each phone, by its id. */
-    fun box(dev: String, name: String, pair: KeyPair, to: Map<String, ByteArray>, m: NearBody.Message): NearBody.Box {
+    fun box(dev: String, name: String, pair: KeyPair, to: Map<String, ByteArray>, m: NearBody.Message, radio: Boolean = true): NearBody.Box {
         val key = NearCrypto.random(32)
         val pub = pair.public.encoded
         // The key is used once, and so is each wrapping of it: the nonce goes along.
         val keys = to.mapValues { (d, theirs) -> NearCrypto.random(12).let { it + NearCrypto.seal(wrap(NearCrypto.agree(pair.private, theirs), dev, d), it, key) } }
-        return NearBody.Box(dev, name, pub, keys, NearCrypto.seal(key, ByteArray(12), write(m)))
+        return NearBody.Box(dev, name, pub, if (radio) keys else keys + (NearBody.NO_RADIO to ByteArray(0)), NearCrypto.seal(key, ByteArray(12), write(m)))
     }
 
     /** Null when it is for others. */

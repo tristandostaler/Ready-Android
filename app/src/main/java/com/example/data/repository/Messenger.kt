@@ -34,6 +34,8 @@ import com.example.mesh.MeshSession
 import com.example.mesh.RadioAddress
 import com.example.mesh.hex
 import com.example.mesh.unhex
+import com.example.nearby.NearBody
+import com.example.nearby.Parcel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -195,7 +197,10 @@ class Messenger(
         kick()
     }
 
-    private fun nearFor(chat: String, route: Route, s: MessagingSettings) = Chats.onHub(chat) && (route == Route.NEARBY || s.near && route != Route.HUB && route != Route.MESH)
+    private fun nearFor(chat: String, route: Route, s: MessagingSettings) =
+        Chats.onHub(chat) && (route == Route.NEARBY || route != Route.HUB && route != Route.MESH && (s.near || s.radio.isNotEmpty() && viaOthers(chat)))
+    /** Someone without a radio that this phone knows of, but with a phone that can be written to: another radio near them brings it. */
+    private fun viaOthers(chat: String) = chat != Chats.FAMILY && keyOf(chat) == null && near.names().any { Chats.person(it) == chat }
 
     suspend fun sendText(chat: String, text: String, route: Route) = withContext(Dispatchers.IO) {
         // Other MeshCore apps cannot put a long text back together: it goes as several messages.
@@ -497,7 +502,7 @@ class Messenger(
                     kick()
                     launch { s.contacts.collect { c -> _radio.value = _radio.value.copy(contacts = c.values.toList()) } }
                     launch { s.battery.collect { b -> _radio.value = _radio.value.copy(battery = b) } }
-                    launch { sendOverRadio(s, reader) }
+                    launch { near.carryAll(); sendOverRadio(s, reader) }
                 }
             }
             run.join()
@@ -561,7 +566,12 @@ class Messenger(
                 val byHub = hasHub() && _hubState.value.reachable && !away(Chats.FAMILY)
                 air.next()?.let { r ->
                     // The Hub reaches everyone, as for this phone's own.
-                    if (!byHub || r.uid != null && store.find(Chats.FAMILY, r.uid, false)?.hub != Sent.CONFIRMED) { sendFamilyText(s, r.text, r.time, r.from); air.sent(r) }
+                    val m = r.uid?.let { store.find(Chats.FAMILY, it, false) }
+                    if (!byHub || r.uid != null && m?.hub != Sent.CONFIRMED) {
+                        // Too long for one packet: in pieces.
+                        if (sendFamilyText(s, r.text, r.time, r.from) == false && m != null) air.load(AirRelay.Load(AirRelay.Kind.FILE, m.uid, m.uid.take(8), r.text.length, m.time, m.from, message = m.id))
+                        else air.sent(r)
+                    }
                 }
             }
             val waiting = store.waitingForMesh()
@@ -569,20 +579,98 @@ class Messenger(
             val text = waiting.firstOrNull { it.file == null && files[it.id] == null }
             if (text != null) { sendMessage(s, text); continue }
 
+            if (slot >= 0 && waiting.isEmpty() && loads.values.none { it.left.isNotEmpty() } && files.values.none { it.left.isNotEmpty() }) takeLoad(s)
             // Pieces that were asked for again come from files sent before.
             val next = waiting.firstOrNull()?.also { prepare(s, it) } ?: files.entries.firstOrNull { it.value.left.isNotEmpty() }?.let { store.byId(it.key) }
             val pause = pieceEvery - (System.currentTimeMillis() - pieceAt)
+            val load = loads.values.filter { it.left.isNotEmpty() }.minByOrNull { it.left.size }
+            // The shorter first.
+            if (load != null && pause <= 0 && load.left.size <= (next?.let { files[it.id]?.left?.size } ?: Int.MAX_VALUE)) {
+                toFamily(s, load.pieces[load.left.first()])
+                load.left.remove(load.left.first())
+                pieceAt = System.currentTimeMillis()
+                continue
+            }
             if (next != null && files[next.id]?.left?.isNotEmpty() == true && (pause <= 0 || !toChannel(next.chat))) {
                 sendPiece(s, next)
                 pieceAt = System.currentTimeMillis()
                 continue
             }
             for ((from, request) in reader.toAsk(System.currentTimeMillis(), askAfter + (0..askAfter / 2).random())) {
-                if (from == Chats.FAMILY) toFamily(s, request) else runCatchingRadio { s.sendDirect(from, MeshFiles.text(request), newTime()) }
+                if (from == Chats.FAMILY || from == MeshFileReader.PARCELS) toFamily(s, request) else runCatchingRadio { s.sendDirect(from, MeshFiles.text(request), newTime()) }
             }
             showProgress(reader)
             val idle = if (helloSoon == 0L) 5000L else (helloSoon - System.currentTimeMillis()).coerceIn(50, 5000)
-            withTimeoutOrNull(if (next != null) pause.coerceIn(50, 5000) else idle) { meshWake.receive() }
+            withTimeoutOrNull(if (next != null || load != null) pause.coerceIn(50, 5000) else air.wait(idle)) { meshWake.receive() }
+        }
+    }
+
+    /** Parcels on the air or lately there, by the id of their pieces. */
+    private val loads = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, OutFile>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, OutFile>?) = size > 8
+    })
+
+    /** Cuts the next thing that is to be passed on, unless it is not needed any more. */
+    private suspend fun takeLoad(s: MeshSession) {
+        val l = air.dueLoad() ?: return
+        val wait = delayOf(l)
+        if (wait == null) { air.drop(l); return }
+        if (wait > 0) { air.later(l, wait); return }
+        try {
+            val pieces = if (l.kind == AirRelay.Kind.FILE) {
+                val m = store.byId(l.message) ?: throw IOException("Deleted")
+                MeshFiles.cut(mcmp, meshFile(m, m.from), roomInFamily(s)).also { files[m.id] = OutFile(it, TreeSet(it.indices.toList()), it.size) }
+            } else MeshFiles.cutParcel(l.piece, near.nearby.parcels.file(l.key).readBytes(), roomInFamily(s)).also { loads[l.piece] = OutFile(it, TreeSet(it.indices.toList()), it.size) }
+            onBusy()
+            air.sent(l, pieces.size)
+        } catch (e: IllegalArgumentException) { air.drop(l) } catch (e: IOException) { air.drop(l) }
+    }
+
+    /** 0 to send it now, null for never, or in how many milliseconds to look again. */
+    private suspend fun delayOf(l: AirRelay.Load): Long? {
+        val now = System.currentTimeMillis()
+        val hub = hasHub() && _hubState.value.reachable
+        val seen = directory().associate { MessageIds.personKey(it.name) to it.seen }
+        fun seen(name: String?) = name?.let { seen[MessageIds.personKey(it)] } ?: 0
+        fun lately(name: String?) = now - seen(name) < MeshRules.AWAY_S * 1000
+        return when (l.kind) {
+            AirRelay.Kind.FILE -> if (hub && !away(Chats.FAMILY) && store.byId(l.message)?.hub == Sent.CONFIRMED) null else 0
+            AirRelay.Kind.GOT -> 0
+            AirRelay.Kind.HELLO -> if (!near.isLastHello(l.phone, l.key) || air.helloSaid(l.phone, l.from)) null else if (hub && !away(Chats.FAMILY) && lately(l.from)) 10 * 60_000L else 0
+            AirRelay.Kind.BOX -> {
+                val names = l.to.map { near.nameOf(it) }
+                val mine = near.isThis(l.phone)
+                when {
+                    // They have it, or will have it at once, without the radio.
+                    near.nearby.peers.value.any { it.dev in l.to } || names.any { n -> n != null && now - (metNear[MessageIds.personKey(n)] ?: 0) < 10 * 60_000L } -> null
+                    !hub || !names.all(::lately) -> 0
+                    // The Hub heard from its writer since, and so has it. The times are to the minute.
+                    mine || seen(l.from) + 59_000 >= l.time * 1000 -> null
+                    lately(l.from) && now < (l.time + 180) * 1000 -> 60_000L
+                    else -> 0
+                }
+            }
+        }
+    }
+    /** Who confirmed something by nearby phones, and when: they are within reach of those. */
+    private val metNear = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private val forNear: NearbyMessages.Air = object : NearbyMessages.Air {
+        override val on get() = radioOn()
+        override suspend fun without(m: ChatMessage) = m.route == Route.NEARBY.name || prefs.get().radio.isNotEmpty() && keyOf(m.chat) != null
+        override fun small(f: MessageFile) = runCatching { this@Messenger.small(f) }.getOrNull()
+        override fun met(name: String) { metNear[MessageIds.personKey(name)] = System.currentTimeMillis() }
+        override suspend fun carry(p: NearbyMessages.Carried) {
+            val b = p.body
+            if (!radioOn() || p.size > MeshFiles.MAX_BYTES) return
+            val piece = p.id.take(8)
+            air.load(when (b) {
+                is NearBody.Hello -> if (air.helloSaid(b.dev, b.name)) return else AirRelay.Load(AirRelay.Kind.HELLO, p.id, piece, p.size, p.created, b.name, b.dev)
+                is NearBody.Box -> if (!b.radio || b.to.all(near::isThis)) return else AirRelay.Load(AirRelay.Kind.BOX, p.id, piece, p.size, p.created, b.name, b.dev, b.to)
+                is NearBody.Got -> if (!air.hadBox(near.phonesOf(b.by))) return else AirRelay.Load(AirRelay.Kind.GOT, p.id, piece, p.size, p.created, b.by)
+                else -> return
+            })
+            meshWake.trySend(Unit)
         }
     }
 
@@ -616,7 +704,7 @@ class Messenger(
         return true
     }
 
-    private suspend fun sendFamilyText(s: MeshSession, text: String, time: Long, of: String? = null) { if (slot >= 0) runCatchingRadio { sendChannelMessage(s, slot, text, time, of) } }
+    private suspend fun sendFamilyText(s: MeshSession, text: String, time: Long, of: String? = null): Boolean? = if (slot >= 0) runCatchingRadio { sendChannelMessage(s, slot, text, time, of) } else null
 
     private suspend fun sendMessage(s: MeshSession, m: ChatMessage) {
         // The Hub delivered it while the radio was away.
@@ -631,7 +719,7 @@ class Messenger(
                 if (done) { store.setMesh(m.id, Sent.SENT); return }
             } else {
                 val key = keyOf(m.chat)
-                if (key == null) { store.setMesh(m.id, Sent.FAILED, "${titleOf(m.chat)} has no MeshCore radio that this phone knows."); return }
+                if (key == null) { noRadio(m); return }
                 s.addPerson(key, titleOf(m.chat))
                 val packed = McmpV3.text(mcmp, McmpMessage(m.text, m.time))
                 val t = if (pack && packed.toByteArray().size <= MeshProtocol.MAX_TEXT) packed else m.text.takeIf { (!pack || !Chats.onHub(m.chat)) && plain <= MeshProtocol.MAX_TEXT }
@@ -646,21 +734,21 @@ class Messenger(
         } catch (e: MeshRefused) { store.setMesh(m.id, Sent.FAILED, e.message.orEmpty()) }
     }
 
+    /** They have no radio of their own. What nearby phones carry reaches them by another one ([takeLoad]). */
+    private fun noRadio(m: ChatMessage) { if (m.near != Sent.NO) store.setMesh(m.id, Sent.NO) else store.setMesh(m.id, Sent.FAILED, "${titleOf(m.chat)} has no MeshCore radio that this phone knows.") }
+
+    private fun roomInFamily(s: MeshSession) = if (s.takesData) MeshProtocol.MAX_CHANNEL_DATA else MeshFiles.textRoom(channelRoom(s))
+    private fun meshFile(m: ChatMessage, name: String) = if (m.file == null) MeshFile(m.uid.take(8), m.time, name, "", MeshFiles.LONG_TEXT, m.text.toByteArray())
+        else small(m.file).let { (mime, bytes) -> MeshFile(m.file.tag, m.time, name, if (mime == "image/webp") m.file.name.substringBeforeLast('.') + ".webp" else m.file.name, mime, bytes) }
+
     /** Cuts a file, or a text too long for one message, into pieces. */
     private suspend fun prepare(s: MeshSession, m: ChatMessage) {
         if (files[m.id]?.left?.isNotEmpty() == true) return
         paused.remove(m.id)?.let { files[m.id] = it; return }
         if (m.route == Route.AUTO.name && m.hub == Sent.CONFIRMED && !away(m.chat)) { store.setMesh(m.id, Sent.NO); return }
+        if (!toChannel(m.chat) && keyOf(m.chat) == null) { noRadio(m); return }
         try {
-            val name = prefs.get().name
-            val f = if (m.file == null) MeshFile(m.uid.take(8), m.time, name, "", MeshFiles.LONG_TEXT, m.text.toByteArray())
-            else small(m.file).let { (mime, bytes) -> MeshFile(m.file.tag, m.time, name, if (mime == "image/webp") m.file.name.substringBeforeLast('.') + ".webp" else m.file.name, mime, bytes) }
-            val room = when {
-                !toChannel(m.chat) -> MeshFiles.TEXT_ROOM
-                s.takesData -> MeshProtocol.MAX_CHANNEL_DATA
-                else -> MeshFiles.textRoom(channelRoom(s))
-            }
-            val pieces = MeshFiles.cut(mcmp, f, room)
+            val pieces = MeshFiles.cut(mcmp, meshFile(m, prefs.get().name), if (toChannel(m.chat)) roomInFamily(s) else MeshFiles.TEXT_ROOM)
             files[m.id] = OutFile(pieces, TreeSet(pieces.indices.toList()), pieces.size)
         } catch (e: IllegalArgumentException) { store.setMesh(m.id, Sent.FAILED, "Too large for MeshCore") } catch (e: IOException) { store.setMesh(m.id, Sent.FAILED, e.message.orEmpty()) }
     }
@@ -674,10 +762,10 @@ class Messenger(
             toFamily(s, f.pieces[i], to)
             f.left.remove(i)
             // Kept for a while, for whoever missed a piece.
-            if (f.left.isEmpty()) { store.setMesh(m.id, Sent.SENT); while (files.size > 8) files.remove(files.keys.min()) }
+            if (f.left.isEmpty()) { if (m.mine) store.setMesh(m.id, Sent.SENT); while (files.size > 8) files.remove(files.keys.min()) }
         } else {
             val key = keyOf(m.chat)
-            if (key == null) { store.setMesh(m.id, Sent.FAILED, "${titleOf(m.chat)} has no MeshCore radio that this phone knows."); files.remove(m.id); return }
+            if (key == null) { noRadio(m); files.remove(m.id); return }
             val ok = try { s.addPerson(key, titleOf(m.chat)); s.sendDirect(key, MeshFiles.text(f.pieces[i]), newTime()) } catch (e: MeshRefused) { store.setMesh(m.id, Sent.FAILED, e.message.orEmpty()); files.remove(m.id); return }
             if (ok) { f.left.remove(i); if (f.left.isEmpty()) { store.setMesh(m.id, Sent.CONFIRMED); files.remove(m.id) } }
             // What was confirmed is not sent again at the next try, as long as the app runs.
@@ -690,7 +778,7 @@ class Messenger(
     @Volatile private var arriving: Map<String, Pair<Int, Int>> = emptyMap()
     private fun showProgress(reader: MeshFileReader?) {
         if (reader != null) arriving = reader.progress()
-        _progress.value = arriving + files.mapNotNull { (id, f) -> if (f.left.isEmpty()) null else store.byId(id)?.let { (it.file?.tag ?: it.uid.take(8)) to (f.total - f.left.size to f.total) } }
+        _progress.value = arriving + files.mapNotNull { (id, f) -> if (f.left.isEmpty()) null else store.byId(id)?.takeIf { it.mine }?.let { (it.file?.tag ?: it.uid.take(8)) to (f.total - f.left.size to f.total) } }
     }
 
     // ---------------- what the radio hears ----------------
@@ -749,7 +837,12 @@ class Messenger(
         // Another radio said it: this one need not.
         if (parcel == null) air.heard(m.uid)
         val id = store.add(m, title) ?: return
-        if (parcel != null && chat == Chats.FAMILY && !mine && file == null && radioOn()) air.message(m.uid, from, m.text, time)
+        if (parcel != null && chat == Chats.FAMILY && !mine && radioOn()) {
+            if (file == null) air.message(m.uid, from, m.text, time)
+            // A picture goes as a small copy.
+            else air.load(AirRelay.Load(AirRelay.Kind.FILE, m.uid, file.tag, minOf(file.size, 5000).toInt(), time, from, message = id))
+            meshWake.trySend(Unit)
+        }
         // Other channels can be busy, and are not about the family.
         if (!mine && !chat.startsWith("c:")) onNew(chat, titleOf(chat), m.copy(id = id))
         if (m.hub == Sent.WAITING) hubWake.trySend(Unit)
@@ -762,12 +855,20 @@ class Messenger(
         val p = try { MeshFiles.read(data ?: com.example.mesh.Base91.decode(text!!.removePrefix(MeshFiles.TEXT_PREFIX))) } catch (_: MeshFormatException) { return }
         when (p) {
             is MeshFiles.Packet.Piece -> {
+                if (p.parcel) {
+                    if (chat != Chats.FAMILY) return
+                    if (near.has(p.id)) { if (p.index == p.total - 1) air.done(p.id) else air.hearing(p.id, false); return }
+                    reader.addParcel(p, now) { Parcel.id(it).startsWith(p.id) }?.let { fromAir(p.id, it) }
+                    return
+                }
+                if (chat == Chats.FAMILY) { air.hearing(p.id, p.index == p.total - 1); if (store.hasOfFamily(p.id)) return }
                 val f = reader.add(from, p, now)
                 showProgress(reader)
                 if (f != null) arrived(chat, name, f)
             }
             is MeshFiles.Packet.Missing -> {
                 val out = files.entries.find { (id, _) -> store.byId(id)?.let { (it.file?.tag ?: it.uid.take(8)) == p.id && it.chat == chat } == true }?.value
+                loads[p.id]?.takeIf { chat == Chats.FAMILY }?.let { l -> p.indexes.filter { it < l.total }.forEach { l.left.add(it) }; meshWake.trySend(Unit); return }
                 if (out != null) { p.indexes.filter { it < out.total }.forEach { out.left.add(it) }; meshWake.trySend(Unit) } else reader.othersAsked(p.id, now)
             }
             is MeshFiles.Packet.Stopped -> if (chat == Chats.FAMILY) {
@@ -785,6 +886,17 @@ class Messenger(
                 runCatchingRadio { s.addPerson(p.key, p.name) }
             }
         }
+    }
+
+    /** A parcel is whole. Only its receiver's own confirmation says that it arrived: it is carried on. */
+    private suspend fun fromAir(piece: String, bytes: ByteArray) {
+        air.done(piece)
+        val b = Parcel.open(listOfNotNull(channelKey(), store["channel_old"]).map { it.unhex() }, bytes)
+        if (b is NearBody.Box) air.boxFor(b.to)
+        val new = b is NearBody.Hello && near.nameOf(b.dev) == null
+        near.byRadio(bytes)
+        if (b is NearBody.Hello) air.saidHello(b.dev, b.name)
+        if (new) { air.newcomer(); near.carryAll() }
     }
 
     private suspend fun arrived(chat: String, name: String, f: MeshFile) {
@@ -871,9 +983,9 @@ class Messenger(
 
     // ---------------- nearby phones ----------------
 
-    private val near = NearbyMessages(store, scope, prefs, ::channelKey, { chat, title, from, text, time, file, parcel -> keep(chat, title, from, text, time, file, parcel) }, ::setPosition, { name, p, forHub ->
+    private val near: NearbyMessages = NearbyMessages(store, scope, prefs, ::channelKey, { chat, title, from, text, time, file, parcel -> keep(chat, title, from, text, time, file, parcel) }, ::setPosition, { name, p, forHub ->
         if (MessageIds.personKey(name) != MessageIds.personKey(prefs.get().name)) { if (p == null) air.stop(name) else if (radioOn()) air.position(p, forHub); meshWake.trySend(Unit) }
-    })
+    }, forNear)
     /** The phones of the family within reach, and what they carry for each other. `NearbyService` connects them. */
     val nearby get() = near.nearby
     private suspend fun passesOn(name: String) = prefs.get().let { it.near && it.ready && MessageIds.personKey(it.name) != MessageIds.personKey(name) }

@@ -5,11 +5,13 @@ import com.example.data.local.ChatMessage
 import com.example.data.local.MessageFile
 import com.example.data.local.MessageStore
 import com.example.data.local.Sent
+import com.example.mesh.MeshFiles
 import com.example.mesh.hex
 import com.example.mesh.unhex
 import com.example.nearby.NearBody
 import com.example.nearby.NearCrypto
 import com.example.nearby.Nearby
+import com.example.nearby.Offer
 import com.example.nearby.Parcel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -40,8 +42,24 @@ internal class NearbyMessages(
     /** Someone is there, or with null no longer says where, since [at] in milliseconds. */
     private val place: suspend (name: String, p: Messenger.HeardPosition?, forHub: Boolean, at: Long) -> Unit,
     /** The same, from their own phone, for those whom only a radio reaches. */
-    private val onAir: suspend (name: String, p: Messenger.HeardPosition?, forHub: Boolean) -> Unit
+    private val onAir: suspend (name: String, p: Messenger.HeardPosition?, forHub: Boolean) -> Unit,
+    private val air: Air
 ) {
+    /** What the radio adds. */
+    interface Air {
+        /** Whether there is one now. */
+        val on: Boolean
+        /** The message goes by radio by itself, or is not to go that way. */
+        suspend fun without(m: ChatMessage): Boolean
+        /** A copy of a picture that fits: its type and bytes. */
+        fun small(f: MessageFile): Pair<String, ByteArray>?
+        /** Nearby phones reach [name]. */
+        fun met(name: String)
+        /** This phone has something that a radio may have to pass on. */
+        suspend fun carry(p: Carried)
+    }
+    class Carried(val id: String, val size: Int, val created: Long, val body: NearBody)
+
     private class Phone(val dev: String, val name: String, val pub: ByteArray, val at: Long, val parcel: String)
 
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -57,7 +75,7 @@ internal class NearbyMessages(
 
     val nearby = Nearby(
         File(store.dir, "nearby"), families = { listOfNotNull(family(), store["channel_old"]).map { it.unhex() } }, me = { dev to prefs.get().name },
-        onParcel = ::opened, onTaken = store::nearTaken
+        onParcel = ::cameNear, onTaken = store::nearTaken
     )
 
     private fun phones(): List<Phone> = runCatching {
@@ -72,6 +90,11 @@ internal class NearbyMessages(
         store["near_people"] = JSONArray((all.filter { it.dev != p.dev && it.at > p.at - FORGET_S } + p).map { JSONObject().put("dev", it.dev).put("name", it.name).put("pub", it.pub.hex()).put("at", it.at).put("parcel", it.parcel) }).toString()
         return true
     }
+    fun isThis(phone: String) = phone == dev
+    fun nameOf(phone: String) = phones().find { it.dev == phone }?.name
+    fun phonesOf(name: String) = phones().filter { MessageIds.personKey(it.name) == MessageIds.personKey(name) }.map { it.dev }
+    /** Whether [parcel] is the last that the phone said of itself. */
+    fun isLastHello(phone: String, parcel: String) = phones().find { it.dev == phone }?.parcel == parcel
     fun names(): List<String> = phones().filter { it.dev != store["near_dev"] }.sortedByDescending { it.at }.distinctBy { MessageIds.personKey(it.name) }.map { it.name }
 
     fun keyChanged() { store.forgetParcels(); store["near_hello"] = null; lastFix = null; nearby.keyChanged(); kick() }
@@ -90,38 +113,73 @@ internal class NearbyMessages(
 
     private suspend fun pack() {
         val s = prefs.get()
-        if (!s.near || !s.ready) return
+        // A radio reaches nearby phones too, by way of another one.
+        if (!s.ready || !s.near && !air.on) return
         hello(s.name)
-        forgetOldPositions()
-        sayStopped(s.name)
+        if (s.near) { forgetOldPositions(); sayStopped(s.name) }
         for (m in store.toPack(now() - PASS_ON_S)) {
+            if (!s.near && m.near != Sent.WAITING) continue
             val f = m.file?.let { NearBody.Attached(it.name, it.mime, it.tag, store.file(it.tag).takeIf { f -> f.isFile }?.readBytes() ?: run { store.setNear(m.id, Sent.FAILED, "The file is no longer on this phone"); null } ?: continue) }
             val body = NearBody.Message(m.from, m.time, m.text, f)
             // By its own time, so that every phone that packs it makes the same parcel. One that waited long gets its full week.
             val created = if (now() - m.time in 0..86_400) m.time else now()
+            var small: Carried? = null
             val bytes = if (m.chat == Chats.FAMILY) Parcel.pack(family().unhex(), created, body) else {
                 // Until one of their phones is known, it waits.
                 val to = phones().filter { Chats.person(it.name) == m.chat && it.dev != dev }.sortedByDescending { it.at }.take(8).associate { it.dev to it.pub }
                 if (to.isEmpty()) continue
-                Parcel.pack(family().unhex(), now(), Parcel.box(dev, s.name, pair, to, body))
+                val without = air.without(m)
+                // Nobody on the way can make a picture smaller that they cannot see: a small copy goes along.
+                if (f != null && !without && f.mime.startsWith("image/") && f.content.size > MeshFiles.MAX_BYTES - 1500) air.small(m.file)?.let { (mime, b) ->
+                    small = own(Parcel.box(dev, s.name, pair, to, NearBody.Message(m.from, m.time, m.text, NearBody.Attached(f.name.substringBeforeLast('.') + ".webp", mime, f.tag, b))))
+                }
+                val box = Parcel.box(dev, s.name, pair, to, body, radio = !without)
+                Parcel.pack(family().unhex(), now(), box).also { air.carry(Carried(Parcel.id(it), it.size, now(), box)) }
             }
             // Before it is offered: it can be taken at once.
             store.setParcel(m.id, Parcel.id(bytes))
             nearby.add(bytes)
+            small?.let { air.carry(it) }
         }
         nearby.parcels.prune()
         for (m in store.waitingForNear()) if (m.nearId != null && nearby.parcels[m.nearId] == null) store.setNear(m.id, Sent.FAILED, "No phone of the family came near for a week.")
     }
 
+    private fun own(b: NearBody) = Parcel.pack(family().unhex(), now(), b).let { nearby.add(it); Carried(Parcel.id(it), it.size, Parcel.created(it), b) }
+
+    /** A parcel that came by radio. */
+    suspend fun byRadio(bytes: ByteArray) {
+        val id = Parcel.id(bytes)
+        val created = Parcel.created(bytes)
+        if (nearby.parcels[id] != null || !nearby.parcels.fits(Offer(id, bytes.size, created))) return
+        val body = Parcel.open(listOfNotNull(family(), store["channel_old"]).map { it.unhex() }, bytes) ?: return
+        // The rest has shorter ways of its own.
+        if (body !is NearBody.Box && body !is NearBody.Got && body !is NearBody.Hello) return
+        nearby.parcels.add(bytes)
+        if (opened(id, body, created, radio = true)) nearby.add(bytes) else nearby.parcels.remove(id)
+    }
+    /** Whether the parcel with an id that starts like this is here. */
+    fun has(start: String) = nearby.parcels.list().any { it.id.startsWith(start) }
+    /** A radio is here now, or someone new listens to it: what this phone carries already may be of use there. */
+    suspend fun carryAll() {
+        val families = listOfNotNull(family(), store["channel_old"]).map { it.unhex() }
+        for (o in nearby.parcels.list()) if (o.size <= MeshFiles.MAX_BYTES) {
+            val body = runCatching { Parcel.open(families, nearby.parcels.file(o.id).readBytes()) }.getOrNull() ?: continue
+            air.carry(Carried(o.id, o.size, o.created, body))
+        }
+    }
+
     /** Every phone of the family learns whose this one is, and how to write to it alone. */
-    private fun hello(name: String) {
+    private suspend fun hello(name: String) {
         val said = store["near_hello"]?.split("|", limit = 2)
         val key = family()
         val what = "$name/${key.hashCode()}"
         if (said != null && said[1] == what && now() - said[0].toLong() in 0..HELLO_S) return
-        val bytes = Parcel.pack(key.unhex(), now(), NearBody.Hello(dev, name, pair.public.encoded))
-        know(Phone(dev, name, pair.public.encoded, now(), Parcel.id(bytes)))
+        val me = NearBody.Hello(dev, name, pair.public.encoded)
+        val bytes = Parcel.pack(key.unhex(), now(), me)
+        know(Phone(dev, name, pair.public.encoded, Parcel.created(bytes), Parcel.id(bytes)))
         nearby.add(bytes)
+        air.carry(Carried(Parcel.id(bytes), bytes.size, Parcel.created(bytes), me))
         store["near_hello"] = "${now()}|$what"
     }
 
@@ -254,7 +312,11 @@ internal class NearbyMessages(
         return true
     }
 
-    private suspend fun opened(id: String, b: NearBody, created: Long): Boolean {
+    private suspend fun cameNear(id: String, b: NearBody, created: Long): Boolean = opened(id, b, created, radio = false).also {
+        if (it && b is NearBody.Got) air.met(b.by)
+        if (it && nearby.parcels[id] != null) air.carry(Carried(id, nearby.parcels[id]!!.size, created, b))
+    }
+    private suspend fun opened(id: String, b: NearBody, created: Long, radio: Boolean): Boolean {
         when (b) {
             is NearBody.Hello -> {
                 // This phone's own, from before its data was cleared, is somebody else's by now.
@@ -266,7 +328,7 @@ internal class NearbyMessages(
             is NearBody.Box -> Parcel.unbox(b, dev, pair)?.let { m ->
                 arrived(Chats.person(b.name), b.name, b.name, m, id)
                 val me = prefs.get().name
-                nearby.add(Parcel.pack(family().unhex(), now(), NearBody.Got(MessageIds.uid(b.name, true, m.time, m.file?.let { "file:${it.tag}" } ?: m.text.trim()), me)))
+                own(NearBody.Got(MessageIds.uid(b.name, true, m.time, m.file?.let { "file:${it.tag}" } ?: m.text.trim()), me)).let { if (radio) air.carry(it) }
             }
             is NearBody.Position -> return moved(id, b, created)
             is NearBody.Got -> store.find(Chats.person(b.by), b.uid, true)?.let { if (it.near != Sent.NO) store.setNear(it.id, Sent.CONFIRMED) }

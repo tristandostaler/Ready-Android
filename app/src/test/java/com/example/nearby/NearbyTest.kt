@@ -81,7 +81,7 @@ class NearbyTest {
                 override suspend fun hasHub() = hubUrl != null
                 override suspend fun setRadio(address: String, name: String) = Unit
             },
-            link = { radio!!.link() }, onNew = { _, _, m -> news += m }, pieceEvery = 5, relayAfter = 300L..900L, store = store
+            link = { radio!!.link() }, onNew = { _, _, m -> news += m }, pieceEvery = 5, askAfter = 1500, relayAfter = 300L..900L, store = store
         )
         fun chat(c: String = Chats.FAMILY) = store.list(c, 100)
         fun texts(c: String = Chats.FAMILY) = chat(c).map { it.text }
@@ -193,6 +193,93 @@ class NearbyTest {
         until("near") { m.where("Alex") != null }
         delay(1500)
         assertNull(c.where("Alex"))
+    }
+
+    @Test
+    fun filesAndDirectMessagesCrossByRadioToo() = runBlocking {
+        val air = FakeAir()
+        // Alex and Kim have no radio. Zoé and Mum have one near Alex, Sam has one next to Kim.
+        val a = Phone("Alex"); val k = Phone("Kim")
+        val b = Phone("Zoé", radio = FakeRadio(air, "Zoé", 1)); val m = Phone("Mum", radio = FakeRadio(air, "Mum", 2)); val c = Phone("Sam", radio = FakeRadio(air, "Sam", 3))
+        meet(a, b); meet(b, m); meet(c, k)
+        for (p in listOf(b, m, c)) { scope.launch { p.m.runRadio(200) }; until("radio") { p.m.radio.value.status == RadioState.Status.ON } }
+        val alex = Chats.person("Alex"); val kim = Chats.person("Kim")
+        until("keys", 40) { "Kim" in a.m.people.first().map { it.name } && "Alex" in k.m.people.first().map { it.name } }
+
+        // To one person, and the confirmation back.
+        a.m.sendText(kim, "Only for you", Route.AUTO)
+        until("to Kim", 40) { k.texts(alex) == listOf("Only for you") }
+        until("confirmed", 40) { a.chat(kim).single().near == Sent.CONFIRMED }
+        k.m.sendText(alex, "Thanks", Route.AUTO)
+        until("back", 40) { "Thanks" in a.texts(kim) }
+        // Someone with a radio to someone without.
+        b.m.sendText(kim, "From Zoé", Route.AUTO)
+        until("from a radio", 40) { k.texts(Chats.person("Zoé")) == listOf("From Zoé") }
+        until("confirmed to a radio", 40) { b.chat(kim).single().let { it.near == Sent.CONFIRMED && it.mesh == Sent.NO } }
+        assertTrue("nobody on the way can read them", listOf(m, c).all { p -> p.store.chats().none { it.last != null } })
+
+        // A file for everyone, though packets get lost; as its writer's, once each.
+        val note = File(folder.root, "note.bin").apply { writeBytes(ByteArray(2000).also { java.util.Random(4).nextBytes(it) }) }
+        air.lose = 3
+        a.m.sendFile(Chats.FAMILY, Uri.fromFile(note), Route.AUTO).getOrThrow()
+        until("on the air", 40) { m.chat().size == 1 && b.chat().size == 1 }
+        until("file", 60) { k.chat().singleOrNull()?.file?.have == 2000L }
+        assertArrayEquals(note.readBytes(), k.store.file(k.chat().single().file!!.tag).readBytes())
+        assertEquals(listOf("Alex", a.chat().single().uid), k.chat().single().let { listOf(it.from, it.uid) })
+        // A long text, too.
+        val long = (1..120).joinToString(" ") { "word${it * 7919 % 1000}" }
+        a.m.sendText(Chats.FAMILY, long, Route.AUTO)
+        until("long text", 60) { long in k.texts() }
+        // What is too large stays with the phones nearby, and so does what was meant for them alone.
+        val big = File(folder.root, "big.bin").apply { writeBytes(ByteArray(30_000).also { java.util.Random(5).nextBytes(it) }) }
+        a.m.sendFile(Chats.FAMILY, Uri.fromFile(big), Route.AUTO).getOrThrow()
+        a.m.sendText(kim, "By phone only", Route.NEARBY)
+        until("nearby", 30) { m.chat().size == 3 && m.m.nearby.parcels.list().size == a.m.nearby.parcels.list().size }
+        assertEquals("some were lost", 0, air.lose)
+        delay(2500)
+        assertEquals(listOf(3, 3, 3, 2, 2), listOf(a, b, m, c, k).map { it.chat().size })
+        assertFalse("By phone only" in k.texts(alex))
+        assertEquals("quiet once all is said", air.packets, air.packets.also { delay(1500) })
+    }
+
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun aPictureForOnePersonCrossesByRadioAsASmallCopy() = runBlocking {
+        val air = FakeAir()
+        val a = Phone("Alex")
+        // Sam's phone has a radio but does not look for phones nearby.
+        val b = Phone("Zoé", radio = FakeRadio(air, "Zoé", 1)); val c = Phone("Sam", near = false, radio = FakeRadio(air, "Sam", 3))
+        meet(a, b)
+        for (p in listOf(b, c)) { scope.launch { p.m.runRadio(200) }; until("radio") { p.m.radio.value.status == RadioState.Status.ON } }
+        val sam = Chats.person("Sam"); val alex = Chats.person("Alex")
+        until("keys", 40) { "Sam" in a.m.people.first().map { it.name } && "Alex" in c.m.people.first().map { it.name } }
+        val r = java.util.Random(1)
+        val picture = android.graphics.Bitmap.createBitmap(IntArray(300 * 300) { r.nextInt() or (0xFF shl 24) }, 300, 300, android.graphics.Bitmap.Config.ARGB_8888)
+        val bytes = java.io.ByteArrayOutputStream().also { picture.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray() 
+        val source = File(folder.root, "photo.png").apply { writeBytes(bytes) }
+        a.m.sendFile(sam, Uri.fromFile(source), Route.AUTO).getOrThrow()
+        until("the picture", 60) { (c.chat(alex).singleOrNull()?.file?.have ?: 0) > 0 }
+        assertTrue("small", c.chat(alex).single().file!!.have < 8000 && a.chat(sam).single().file!!.have > 8000)
+        until("confirmed", 40) { a.chat(sam).single().near == Sent.CONFIRMED }
+        assertTrue(b.store.chats().none { it.last != null })
+        // And an answer, by the same way.
+        c.m.sendText(alex, "Nice", Route.AUTO)
+        until("answer", 40) { "Nice" in a.texts(sam) }
+    }
+
+    @Test
+    fun aSealedMessageWithLostPacketsIsAskedForAgain() = runBlocking {
+        val reader = com.example.mesh.MeshFileReader { null }
+        val bytes = ByteArray(700).also { java.util.Random(6).nextBytes(it) }
+        val id = Parcel.id(bytes).take(8)
+        val pieces = com.example.mesh.MeshFiles.cutParcel(id, bytes, 165).map { com.example.mesh.MeshFiles.read(it) as com.example.mesh.MeshFiles.Packet.Piece }
+        assertTrue(pieces.size == 5 && pieces.all { it.parcel })
+        for (p in pieces) if (p.index != 2) assertNull(reader.addParcel(p, 0) { true })
+        assertTrue("not a file on its way", reader.progress().isEmpty())
+        val (from, request) = reader.toAsk(1000, 500).single()
+        assertEquals(com.example.mesh.MeshFileReader.PARCELS, from)
+        assertEquals(listOf(2), (com.example.mesh.MeshFiles.read(request) as com.example.mesh.MeshFiles.Packet.Missing).indexes)
+        assertArrayEquals(bytes, reader.addParcel(pieces[2], 1100) { Parcel.id(it).startsWith(id) })
+        assertNull("once", reader.addParcel(pieces[2], 1200) { true })
     }
 
     @Test

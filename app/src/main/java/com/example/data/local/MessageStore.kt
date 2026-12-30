@@ -74,6 +74,8 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     )
     fun waitingForNear() = query("near = ${Sent.WAITING.ordinal}")
     fun byTag(tag: String) = query("file_tag = ?", tag)
+    /** Whether a piece of the family's file or long text [id] brings nothing new. */
+    fun hasOfFamily(id: String) = byTag(id).any { it.file!!.have > 0 } || query("chat = 'family' AND file_tag IS NULL AND substr(uid, 1, 8) = ?", id).isNotEmpty()
 
     private fun query(where: String, vararg args: String, order: String = "id"): List<ChatMessage> =
         db.rawQuery("SELECT * FROM messages WHERE $where ORDER BY $order", args).use { c -> buildList { while (c.moveToNext()) add(read(c)) } }

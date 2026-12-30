@@ -94,7 +94,13 @@ Phones also pass on where others are, as they got it from the Hub or by radio (v
 chose to share only through the Hub or only by MeshCore: it stays within the family's key, and a position kept off the Hub stays off it.
 
 A phone that also has a MeshCore radio passes on by radio what it gets from nearby phones, and the other way around, so two groups far apart stay in touch. By radio go the family's
-texts of the last 6 hours and positions (as often as with one's own radio), when the Hub does not reach everyone. Files and messages to one person are not passed on by radio.
+texts of the last 6 hours and positions (as often as with one's own radio), when the Hub does not reach everyone. From version 1.66 on, these go too:
+
+- **pictures and files for the family**: pictures as a small copy, other files up to about 8 KB. Larger ones stay with nearby phones and the Hub;
+- **messages to one person**, also pictures and small files, and the confirmation that they arrived. The phones and radios on the way cannot read them. Not those you send with
+  **Nearby phones** chosen. The person needs no radio, only a phone near someone who has one. The first message waits until their phone's key has come by, also by radio.
+
+Radio is slow and shared, so a phone passes on at most about 200 packets of these in an hour (a picture is about 35). Phones with a radio need version 1.66 for messages to one person.
 
 **Relay with other families** (version 1.65 or later, off until you turn it on, under **Nearby phones**) makes a larger mesh, as in Bitchat: over Bluetooth, any phone with Ready that has it on
 carries your family's messages and positions farther, and yours carries theirs. They stay sealed with the family's key, so nobody can read what they carry or see whose it is. It is kept for two days at most, in up to
