@@ -30,8 +30,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
@@ -83,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.data.local.ChatInfo
 import com.example.data.local.ChatMessage
@@ -102,8 +105,10 @@ import com.example.mesh.RadioPresets
 import com.example.mesh.RadioTuning
 import com.example.mesh.UsbRadios
 import com.example.mesh.WifiRadios
+import com.example.nearby.FamilyKeyCode
 import com.example.nearby.NearPeer
 import com.example.nearby.NearSupport
+import com.example.nearby.ShareLink
 import com.example.nearby.Way
 import com.example.notifications.MessageNotifier
 import com.example.ui.components.PhotoTrip
@@ -134,7 +139,7 @@ class MessagesActions(
     val onToast: (String) -> Unit = {}
 )
 
-private const val OTHER_KEY = "A phone with Ready is near, but it has another family key. If it is your family's, open Nearby phones on both: show the key on one and type it on the other."
+private const val OTHER_KEY = "A phone with Ready is near, but it has another family key. If it is your family's, open Nearby phones on both: show the key on one and scan it with the other."
 
 private fun clock(time: Long): String {
     val day = DateFormat.getDateInstance(DateFormat.MEDIUM)
@@ -701,28 +706,70 @@ private fun PresetEditor(p: RadioPreset, names: List<String>, onDismiss: () -> U
     }
 }
 
-/** The one key that the family's radio channel and its nearby phones share. */
+/** The one key that the family's radio channel and its nearby phones share. [scanner] gets what to do when it is closed, and with what it read. */
 @Composable
-private fun FamilyKey(messenger: Messenger, s: MessagingSettings, hubConfigured: Boolean, actions: MessagesActions) {
+internal fun FamilyKey(
+    messenger: Messenger, s: MessagingSettings, hubConfigured: Boolean, actions: MessagesActions,
+    scanner: @Composable (() -> Unit, (String) -> Unit) -> Unit = { close, read -> BarcodeScannerDialog(close, "Scan the family key", "Tap \"Show the key\" on the other phone", manual = false, onBarcodeScanned = read) }
+) {
     val scope = rememberCoroutineScope()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val changes by messenger.store.changes.collectAsState()
     var key by remember { mutableStateOf<String?>(null) }
     var typed by remember { mutableStateOf("") }
+    var scan by remember { mutableStateOf(false) }
+    var scanned by remember { mutableStateOf<String?>(null) }
     val fixed = remember(s, changes) { messenger.channelFromHub }
+    fun use(k: String) {
+        scope.launch {
+            if (withContext(Dispatchers.IO) { messenger.typeChannelKey(k) }) { typed = ""; actions.onToast("This phone uses the family's key now") }
+            else actions.onToast("A key has 32 letters and digits, 0-9 and a-f")
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Family key", style = MaterialTheme.typography.titleMedium)
         Text(
             if (fixed) "Your Hub gives every phone the same key, so there is nothing to do." else if (hubConfigured) "Your Hub will give every phone the same key once it is reached."
-            else "Every phone of the family needs the same key. Show it here and type it on the others, once. Whoever has it can read what the family says by radio and between nearby phones.",
+            else "Every phone of the family needs the same key. Show it here and scan it with the others, once. Whoever has it can read what the family says by radio and between nearby phones.",
             style = MaterialTheme.typography.bodyMedium, color = muted
         )
-        key?.let { k -> Text(k.chunked(4).joinToString(" "), Modifier.copyOnLongPress(k), fontFamily = FontFamily.Monospace) }
-        TextButton({ if (key != null) key = null else scope.launch { key = withContext(Dispatchers.IO) { messenger.channelKey() } } }) { Text(if (key == null) "Show the key" else "Hide the key") }
-        if (!fixed) {
-            OutlinedTextField(typed, { typed = it.take(60) }, singleLine = true, label = { Text("Key from another phone") }, modifier = Modifier.fillMaxWidth())
-            OutlinedButton({ scope.launch { if (withContext(Dispatchers.IO) { messenger.typeChannelKey(typed) }) { typed = ""; key = null; actions.onToast("This phone uses the family's key now") } else actions.onToast("A key has 32 letters and digits, 0-9 and a-f") } }, enabled = typed.isNotBlank()) { Text("Use this key") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton({ scope.launch { key = withContext(Dispatchers.IO) { messenger.channelKey() } } }, Modifier.testTag("family_key_show")) { Text("Show the key") }
+            if (!fixed) OutlinedButton({ scan = true }, Modifier.testTag("family_key_scan")) { Text("Scan the key") }
         }
+        if (!fixed) {
+            OutlinedTextField(typed, { typed = it.take(60) }, singleLine = true, label = { Text("Or type the key from another phone") }, modifier = Modifier.fillMaxWidth())
+            OutlinedButton({ use(typed) }, enabled = typed.isNotBlank()) { Text("Use this key") }
+        }
+    }
+    // In a window of its own, which screenshots and screen sharing leave out.
+    key?.let { k ->
+        AlertDialog(
+            { key = null }, { TextButton({ key = null }) { Text("Close") } }, title = { Text("Family key") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("On the other phone, tap \"Scan the key\" under Family key, or type it.")
+                    Qr(FamilyKeyCode.of(k), "Code with the family's key")
+                    Text(k.chunked(4).joinToString(" "), Modifier.copyOnLongPress(k), fontFamily = FontFamily.Monospace)
+                    Text("Show it only to your family. Whoever scans it or takes a picture of it can read what the family says by radio and between nearby phones.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
+        )
+    }
+    if (scan && !fixed) scanner({ scan = false }) { text ->
+        scan = false
+        val k = FamilyKeyCode.parse(text)
+        if (k == null) actions.onToast(if (ShareLink.parse(text) != null) "That code is for Share nearby. Scan the one under Family key." else "That is not a family key of Ready")
+        else scope.launch { if (withContext(Dispatchers.IO) { messenger.channelKey() } == k) actions.onToast("This phone already has that key") else scanned = k }
+    }
+    scanned?.takeIf { !fixed }?.let { k ->
+        AlertDialog(
+            { scanned = null }, { TextButton({ scanned = null; use(k) }, Modifier.testTag("family_key_use")) { Text("Use this key") } },
+            dismissButton = { TextButton({ scanned = null }) { Text("Cancel") } },
+            title = { Text("Use the scanned key?") },
+            text = { Text("It replaces the key this phone has now. Phones of the family that still have the old one need to scan the new one too, or they and this phone no longer reach each other by radio or nearby.") }
+        )
     }
 }
 

@@ -84,7 +84,7 @@ settings (see below). Then, on each phone:
      (nRF52, ESP32-S3) or a CP210x, CH340, CH343 or CH9102 chip.
    - **Wi-Fi**: with the phone on the same Wi-Fi, search, or type the radio's address. The Wi-Fi needs no internet. The network's name and
      password are set in the radio's firmware. This also finds RemoteTerm's virtual node.
-2. With a Hub, every phone gets the key of the family's channel by itself. Without one, tap **Show the key** on one phone and type it on the others.
+2. With a Hub, every phone gets the key of the family's channel by itself. Without one, tap **Show the key** on one phone, and **Scan the key** on the others (version 1.70 or later) or type it.
 
 **Radio settings** (version 1.68 or later): once the radio is connected, **Messages → Radio and family channel → Radio settings** shows its frequency and the like, and changes them.
 
@@ -117,7 +117,8 @@ Messages, pictures and files can go straight from phone to phone, with no intern
 - **Bluetooth**: about 10 to 50 metres, and uses little battery;
 - **Wi-Fi Direct**: farther and much faster, but uses more battery. The phones make their own network; nobody has to accept anything.
 
-**Without a Hub, do this first, or the phones ignore each other**: tap **Show the key** on one phone and type it on the others, once. It is the same key as for radios. With a Hub, every phone gets it by itself.
+**Without a Hub, do this first, or the phones ignore each other**: tap **Show the key** on one phone, and **Scan the key** on the others (version 1.70 or later) or type it, once. Show it only to your family:
+whoever scans the code can read its messages. It is the same key as for radios. With a Hub, every phone gets it by itself.
 On Android 10 to 12, location must also be turned on for phones to find each other.
 
 Phones carry messages for each other: one reaches someone out of range through the phones in between, or later, when somebody who has it comes near. A phone that

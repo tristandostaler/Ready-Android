@@ -29,6 +29,8 @@ import com.example.data.repository.RadioState
 import com.example.data.repository.Route
 import com.example.mesh.FakeAir
 import com.example.mesh.FakeRadio
+import com.example.nearby.FamilyKeyCode
+import com.example.ui.screens.FamilyKey
 import com.example.ui.screens.MessagesActions
 import com.example.ui.screens.MessagesScreen
 import com.example.ui.theme.FieldsteadTheme
@@ -189,5 +191,53 @@ class MessagesScreenTest {
         compose.waitUntil(5000) { compose.onAllNodesWithText("Call me by radio").fetchSemanticsNodes().isNotEmpty() }
         saveScreen(compose, "messages_list")
         assertEquals(1, a.store.chats().sumOf { it.unread })
+    }
+
+    @Test
+    fun scansTheFamilyKey() {
+        val a = phone(MutableStateFlow(MessagingSettings()), FakeRadio(air, "Alex radio", 1), hub = false)
+        val old = a.channelKey()
+        val new = "0123456789abcdef".repeat(2)
+        val said = mutableListOf<String>()
+        var read: (String) -> Unit = {}
+        compose.setContent { FieldsteadTheme { FamilyKey(a, MessagingSettings(), false, MessagesActions(onToast = { said += it })) { _, r -> read = r } } }
+        fun scan(text: String) { compose.onNodeWithTag("family_key_scan").performClick(); compose.waitForIdle(); compose.runOnIdle { read(text) } }
+
+        compose.onNodeWithTag("family_key_show").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText(old.chunked(4).joinToString(" ")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Code with the family's key").assertExists()
+        saveScreen(compose, "messages_family_key")
+        compose.onNodeWithText("Close").performClick()
+
+        scan("https://example.com")
+        compose.waitUntil(5000) { said.lastOrNull() == "That is not a family key of Ready" }
+        scan(FamilyKeyCode.of(old))
+        compose.waitUntil(5000) { said.lastOrNull() == "This phone already has that key" }
+
+        scan(FamilyKeyCode.of(new))
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Use the scanned key?").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("nothing changes before the user says so", old, a.channelKey())
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(old, a.channelKey())
+        scan(FamilyKeyCode.of(new))
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Use the scanned key?").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("family_key_use").performClick()
+        compose.waitUntil(5000) { a.channelKey() == new }
+    }
+
+    @Test
+    fun readsOnlyFamilyKeyCodes() {
+        val key = "0123456789abcdef".repeat(2)
+        assertEquals(key, FamilyKeyCode.parse(FamilyKeyCode.of(key)))
+        assertEquals(key, FamilyKeyCode.parse(" READY-FAMILY:${key.uppercase()}\n"))
+        for (other in listOf("", key, "ready-family:", "ready-family:${key}0", "ready-family:${"g".repeat(32)}", "http://192.168.1.2:47392/#c=ABCD")) assertEquals(other, null, FamilyKeyCode.parse(other))
+        // What a camera would see.
+        val squares = com.example.nearby.ShareLink.qr(FamilyKeyCode.of(key))
+        val n = squares.size + 8
+        val bits = com.google.zxing.common.BitMatrix(n * 4)
+        for (y in squares.indices) for (x in squares.indices) if (squares[y][x]) bits.setRegion((x + 4) * 4, (y + 4) * 4, 4, 4)
+        val pixels = IntArray(n * 4 * n * 4) { if (bits.get(it % (n * 4), it / (n * 4))) -0x1000000 else -1 }
+        val seen = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(com.google.zxing.RGBLuminanceSource(n * 4, n * 4, pixels)))
+        assertEquals(key, FamilyKeyCode.parse(com.google.zxing.qrcode.QRCodeReader().decode(seen).text))
     }
 }

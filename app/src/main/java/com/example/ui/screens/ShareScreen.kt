@@ -267,7 +267,7 @@ internal fun Sharing(s: SendState.On, onStop: () -> Unit) {
 
 /** Black on white in every theme: cameras need that. */
 @Composable
-private fun Qr(text: String, about: String) {
+internal fun Qr(text: String, about: String) {
     val squares = remember(text) { ShareLink.qr(text) }
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(18.dp).semantics { contentDescription = about }) {

@@ -148,7 +148,7 @@ Everything is under `app/src/main/java/com/example/`.
 - **Missed messages** (`RollCall`, `MeshFiles.have`, `Messenger.compare`): a phone says which messages of the last day it has; others send what is not in the list, after a random wait and unless another was first. Only what went by radio or
   nearby phones is sent, never what was sent through the Hub alone. Deleted messages stay in the list (`air_deleted`), or they would come back.
 - **MeshCore:** the air is shared with strangers. Do not send anything periodic beyond `MeshRules` and `RollCall`, or more often. Never log the channel key, message texts or names,
-  and never export the key. A radio has other channels and contacts: only use a free channel slot, and never remove any.
+  and never export the key. It is shown only when the user asks, as text and as a QR code (`FamilyKeyCode`), in a window that screenshots leave out. A radio has other channels and contacts: only use a free channel slot, and never remove any.
   Its frequency settings (`RadioPresets.kt`) change only when the user says so, and what it had before is kept.
 - **Nearby phones:** only holders of the family's key are answered, except on open connections (`Nearby.run(open = true)`, only with "Relay with other families" on, off by default). There, anyone may be at the other end: say nothing
   of who this phone or its user is, bound whatever they send, and keep their parcels in `Nearby.others`, apart from the family's. Being taken by a stranger is not being delivered. A parcel of the same family message must have the same bytes on every phone (its id is their hash), so `Parcel.pack` stays deterministic:
