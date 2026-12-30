@@ -288,7 +288,11 @@ fun OfflineMapScreen(
     onDeleteRoute: (id: Long) -> Unit = {},
     /** Everyone who shares their position, this phone included. */
     people: List<PersonPosition> = emptyList(),
-    sharing: SharingState = SharingState()
+    sharing: SharingState = SharingState(),
+    /** What the Hub has of the online maps, by their key. */
+    hubTiles: Map<String, com.example.data.repository.HubTiles.Status> = emptyMap(),
+    hubHasTile: (source: String, z: Int, x: Int, y: Int) -> Boolean = { _, _, _, _ -> false },
+    onCopyHubTiles: (source: String, onProgress: (Int, Int) -> Unit) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -455,6 +459,7 @@ fun OfflineMapScreen(
     var cacheBytes by remember { mutableStateOf<Long?>(null) }
     var cacheVersion by remember { mutableIntStateOf(0) }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmCopy by remember { mutableStateOf<String?>(null) } // an online map to copy from the Hub
     LaunchedEffect(tiles.size / 10, progress, cacheVersion) {
         delay(1500)
         cacheBytes = runCatching { tileCacheSize() }.getOrNull()
@@ -1019,7 +1024,17 @@ fun OfflineMapScreen(
     if (showMaps) {
         val choices = buildList {
             OnlineMaps.ALL.forEach { m ->
-                add(MapChoice(m.key, m.name, "${m.by} · ${m.about}", onSelect = { source = m.key; sourcePicked = true; showMaps = false }))
+                val hub = hubTiles[m.key]?.takeIf { it.count > 0 }
+                val onHub = when {
+                    hub == null -> ""
+                    hub.missing == 0 -> "\nAll the Hub has of it is on this phone (${sizeLabel(hub.bytes)})"
+                    else -> "\nOn the Hub: ${sizeLabel(hub.missingBytes)} that is not on this phone"
+                }
+                add(MapChoice(
+                    m.key, m.name, "${m.by} · ${m.about}$onHub",
+                    onSelect = { source = m.key; sourcePicked = true; showMaps = false },
+                    onCopy = if (hub != null && hub.missing > 0 && progress?.let { (d, t) -> d < t } != true) ({ showMaps = false; confirmCopy = m.key }) else null
+                ))
             }
             tileMaps.forEach { m ->
                 val zooms = "zoom ${m.minZoom}–${m.tileZoom}"
@@ -1143,7 +1158,9 @@ fun OfflineMapScreen(
         }
         val count = newTiles?.size?.toLong() ?: total
         val saved = if (newTiles != null) total - count else 0L
-        val tooMany = count > cap
+        // What the Hub has does not come from the map's service, so it doesn't count toward the limit either.
+        val fromHub = remember(newTiles) { newTiles?.count { (z, x, y) -> hubHasTile(src, z, x, y) }?.toLong() ?: 0L }
+        val tooMany = count - fromHub > cap
         AlertDialog(
             onDismissRequest = { saveArea = null },
             title = { Text("Save this area offline") },
@@ -1163,6 +1180,7 @@ fun OfflineMapScreen(
                             checking && newTiles == null -> String.format(Locale.US, "%,d tiles · checking what is already saved…", total)
                             count == 0L -> "Everything in this range is already saved on the phone."
                             else -> String.format(Locale.US, "%,d tiles to download · about %s", count, sizeLabel(count * (onlineMap?.tileBytes ?: 30_000L))) +
+                                (if (fromHub > 0) String.format(Locale.US, "\n%,d of them from the Hub", fromHub) else "") +
                                 (if (saved > 0) String.format(Locale.US, "\n%,d already saved", saved) else "")
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -1184,6 +1202,26 @@ fun OfflineMapScreen(
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { saveArea = null }) { Text("Cancel") } }
+        )
+    }
+
+    confirmCopy?.let { key ->
+        val hub = hubTiles[key]
+        AlertDialog(
+            onDismissRequest = { confirmCopy = null },
+            title = { Text("Copy \"${sourceLabel(key)}\" from the Hub?") },
+            text = { Text("Copies all the areas of this map that were saved in browsers and are not on this phone yet: about ${sizeLabel(hub?.missingBytes ?: 0L)}. They then work without internet and without the Hub. Keep the app open until it is done.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmCopy = null
+                    progress = 0 to (hub?.missing ?: 1)
+                    onCopyHubTiles(key) { d, t ->
+                        progress = d to t
+                        if (d >= t) { missing.clear(); cacheVersion++ }
+                    }
+                }) { Text("Copy") }
+            },
+            dismissButton = { TextButton(onClick = { confirmCopy = null }) { Text("Cancel") } }
         )
     }
 

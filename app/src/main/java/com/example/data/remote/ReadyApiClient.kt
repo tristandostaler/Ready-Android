@@ -411,6 +411,12 @@ class ReadyApiClient(
                 .post(body.toString().toRequestBody(jsonMediaType)).build()
         }) { it.body?.string().orEmpty() }
 
+    /** POST JSON to any Hub path and return the bytes it answers with. */
+    suspend fun postForBytes(config: ServerConfig, onNewCookie: suspend (String) -> Unit, path: String, body: JSONObject): ByteArray =
+        executeRaw(config, onNewCookie, { base, cookie ->
+            Request.Builder().url("$base$path").header("Cookie", cookie).post(body.toString().toRequestBody(jsonMediaType)).build()
+        }) { it.body?.bytes() ?: ByteArray(0) }
+
     /** Uploads raw file bytes the way the web app does (body = file, `x-file-name` header). */
     suspend fun uploadFile(
         config: ServerConfig,

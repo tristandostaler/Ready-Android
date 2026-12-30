@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ReadyPlanSettings
 import com.example.data.repository.FieldsteadRepository.HubMap
+import com.example.data.repository.HubTiles
 import com.example.ui.screens.OfflineMapScreen
 import com.example.ui.theme.FieldsteadTheme
 import org.junit.Assert.assertEquals
@@ -86,5 +87,39 @@ class OfflineMapPickerTest {
         compose.waitForIdle()
         compose.onNodeWithTag("map_picker_sheet").assertDoesNotExist()
         compose.onNodeWithText("Topo").assertExists()
+    }
+
+    @Test
+    fun whatTheHubHasOfAnOnlineMapCanBeCopied() {
+        var copied: String? = null
+        compose.setContent {
+            FieldsteadTheme {
+                OfflineMapScreen(
+                    planSettings = ReadyPlanSettings(homeLat = 45.5, homeLon = -73.5), defaultMapPref = "osm",
+                    meetingPoints = emptyList(), waypoints = emptyList(), hubMaps = emptyList(), localMaps = emptyList(),
+                    onImportLocalMap = { _, _, _ -> }, onDeleteLocalMap = {},
+                    isTileCached = { _, _, _, _ -> false }, loadSavedTile = { _, _, _, _ -> null }, loadTile = { _, _, _, _ -> null },
+                    tileCacheSize = { 0L }, onClearTileCache = {}, isOnline = true, onBack = {}, onRefreshHubMaps = {},
+                    onDownloadArea = { _, _, _ -> }, onOpenPdfMap = { Result.failure(Exception()) },
+                    onAddWaypoint = { _, _, _, _, _ -> }, onAddMeetingPoint = { _, _, _, _, _ -> },
+                    onSaveWaypoint = {}, onSaveMeetingPoint = { _, _, _, _, _, _, _ -> },
+                    onDeleteWaypoint = {}, onDeleteMeetingPoint = {},
+                    geocode = { Result.success(emptyList()) }, onSetHome = { _, _ -> }, onToast = {},
+                    hubTiles = mapOf("osm" to HubTiles.Status(1000, 20_000_000, 500), "opentopo" to HubTiles.Status(10, 400_000, 0)),
+                    onCopyHubTiles = { key, progress -> copied = key; progress(500, 500) }
+                )
+            }
+        }
+        compose.onNodeWithTag("map_picker_button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("that is not on this phone", substring = true).assertExists()
+        compose.onNodeWithText("All the Hub has of it is on this phone", substring = true).assertExists()
+        compose.onNodeWithTag("map_copy_opentopo").assertDoesNotExist()
+        compose.onNodeWithTag("map_copy_osm").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Copy \"Street map\" from the Hub?").assertExists()
+        assertEquals(null, copied)
+        compose.onNodeWithText("Copy").performClick()
+        assertEquals("osm", copied)
     }
 }

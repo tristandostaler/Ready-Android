@@ -1153,6 +1153,7 @@ fun FieldsteadApp(
                         composable(ROUTE_MAPS) {
                             val hubMaps by viewModel.hubMaps.collectAsStateWithLifecycle()
                             val localMaps by viewModel.localMaps.collectAsStateWithLifecycle()
+                            val hubTiles by viewModel.hubTiles.collectAsStateWithLifecycle()
                             val online by viewModel.isOnline.collectAsStateWithLifecycle()
                             val defaultMap by viewModel.defaultMap.collectAsStateWithLifecycle()
                             val routes by viewModel.routes.collectAsStateWithLifecycle()
@@ -1202,6 +1203,9 @@ fun FieldsteadApp(
                                 loadSavedTile = { src, z, x, y -> viewModel.mapTile(src, z, x, y, fetch = false) },
                                 loadTile = { src, z, x, y -> viewModel.mapTile(src, z, x, y) },
                                 onDownloadArea = viewModel::downloadMapArea,
+                                hubTiles = hubTiles,
+                                hubHasTile = viewModel::hubHasTile,
+                                onCopyHubTiles = viewModel::copyHubTiles,
                                 onOpenPdfMap = { viewModel.openHubMapPdf(it) },
                                 onAddWaypoint = { name, kind, address, lat, lon ->
                                     viewModel.saveWaypoint(existingId = null, name = name, kind = kind, address = address, lat = lat, lng = lon, distanceKm = null, route = "", notes = "")
