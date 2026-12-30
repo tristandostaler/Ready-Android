@@ -166,14 +166,14 @@ internal fun PeopleSheet(
             if (on && sharing.radio) item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (sharing.hub) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(Route.entries) { r -> FilterChip(sharing.route == r, { sharing.onRoute(r) }, { Text(r.label) }, modifier = Modifier.testTag("position_route_${r.name}")) }
+                        items(Route.entries - Route.NEARBY) { r -> FilterChip(sharing.route == r, { sharing.onRoute(r) }, { Text(if (r == Route.BOTH) "Both" else r.label) }, modifier = Modifier.testTag("position_route_${r.name}")) }
                     }
                     Text(
                         when (if (sharing.hub) sharing.route else Route.MESH) {
                             Route.AUTO -> "Through the Hub, and by MeshCore when the Hub is out of reach or someone with a radio has been away from it. "
                             Route.HUB -> "Only through the Hub."
                             Route.MESH -> if (sharing.hub) "Only by MeshCore, and not passed on to the Hub. " else "By MeshCore, to everyone in the family channel. "
-                            Route.BOTH -> "Through the Hub and by MeshCore. "
+                            Route.BOTH, Route.NEARBY -> "Through the Hub and by MeshCore. "
                         } + if (sharing.route != Route.HUB || !sharing.hub) "MeshCore sends it every 10 minutes, or after 3 when you moved more than 500 m." else "",
                         style = MaterialTheme.typography.bodySmall, color = muted
                     )

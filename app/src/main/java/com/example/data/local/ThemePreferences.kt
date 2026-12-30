@@ -171,8 +171,11 @@ data class PositionSharing(val on: Boolean = false, val name: String = "", val d
 data class MessagingSettings(
     val name: String = "", val deviceId: String = "", val radio: String = "", val radioName: String = "",
     val messages: com.example.data.repository.Route = com.example.data.repository.Route.AUTO,
-    val positions: com.example.data.repository.Route = com.example.data.repository.Route.AUTO
+    val positions: com.example.data.repository.Route = com.example.data.repository.Route.AUTO,
+    /** Messages from phone to phone, over Bluetooth and Wi-Fi Direct. */
+    val nearBluetooth: Boolean = false, val nearWifi: Boolean = false
 ) {
+    val near get() = nearBluetooth || nearWifi
     /** Whether this phone's user has said who they are. */
     val ready get() = name.isNotBlank() && deviceId.isNotBlank()
 }
@@ -372,6 +375,8 @@ class ThemePreferences(private val context: Context) {
     private val keyShareForget = booleanPreferencesKey("ready_share_forget")
     private val keyRadio = stringPreferencesKey("ready_mesh_radio")
     private val keyRadioName = stringPreferencesKey("ready_mesh_radio_name")
+    private val keyNearBluetooth = booleanPreferencesKey("ready_near_bluetooth")
+    private val keyNearWifi = booleanPreferencesKey("ready_near_wifi")
     private val keyMessageRoute = stringPreferencesKey("ready_message_route")
     private val keyPositionRoute = stringPreferencesKey("ready_position_route")
     private val keyReadAlerts = stringSetPreferencesKey("ready_read_alerts")
@@ -381,7 +386,7 @@ class ThemePreferences(private val context: Context) {
     private val keyVaultLockFullApp = booleanPreferencesKey("ready_vault_lock_full_app")
 
     // What "Export phone data" carries over: settings the Hub does not have. Logins, passcodes and API keys stay out.
-    // Whether the position is shared stays out too: a new phone asks again, and is another device.
+    // Whether the position is shared and nearby phones are used stay out too: a new phone asks again, and is another device.
     private val phoneStrings = listOf(keyThemeMode, keyAccent, keyDefaultMap, keyAiMode, keyAiLocalPreset, keyAiLocalUrl, keyAiLocalModel, keyAiHubModel, keyShareName, keyMessageRoute, keyPositionRoute)
     private val phoneFlags = listOf(
         keyDarkMode, keyCompactMode, keyShowAssistant, keyShowDashKpis, keyShowDashAreas, keyShowDashScenarios, keyShowDashAlerts,
@@ -621,7 +626,8 @@ class ThemePreferences(private val context: Context) {
     val messaging: Flow<MessagingSettings> = context.dataStore.data.map {
         MessagingSettings(
             it[keyShareName].orEmpty(), it[keyShareDevice].orEmpty(), it[keyRadio].orEmpty(), it[keyRadioName].orEmpty(),
-            com.example.data.repository.Route.of(it[keyMessageRoute]), com.example.data.repository.Route.of(it[keyPositionRoute])
+            com.example.data.repository.Route.of(it[keyMessageRoute]), com.example.data.repository.Route.of(it[keyPositionRoute]),
+            it[keyNearBluetooth] == true, it[keyNearWifi] == true
         )
     }
 
@@ -638,6 +644,8 @@ class ThemePreferences(private val context: Context) {
     suspend fun setRadio(address: String, name: String) {
         context.dataStore.edit { it[keyRadio] = address; it[keyRadioName] = name }
     }
+
+    suspend fun setNearby(bluetooth: Boolean, wifi: Boolean) { context.dataStore.edit { it[keyNearBluetooth] = bluetooth; it[keyNearWifi] = wifi } }
 
     suspend fun setMessageRoute(route: com.example.data.repository.Route) { context.dataStore.edit { it[keyMessageRoute] = route.name } }
     suspend fun setPositionRoute(route: com.example.data.repository.Route) { context.dataStore.edit { it[keyPositionRoute] = route.name } }

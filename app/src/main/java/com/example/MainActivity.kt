@@ -18,6 +18,7 @@ import com.example.data.local.ThemePreferences
 import com.example.data.repository.FieldsteadRepository
 import com.example.notifications.HubAlertService
 import com.example.notifications.MeshService
+import com.example.notifications.NearbyService
 import com.example.notifications.MessageNotifier
 import com.example.notifications.PositionShareService
 import com.example.notifications.ReadyReminderScheduler
@@ -63,6 +64,11 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 themePreferences.messaging.map { it.radio }.distinctUntilChanged().collect { MeshService.sync(applicationContext) }
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                themePreferences.messaging.map { it.near && it.ready }.distinctUntilChanged().collect { NearbyService.sync(applicationContext) }
             }
         }
         val factory = FieldsteadViewModel.Factory(repository, themePreferences)

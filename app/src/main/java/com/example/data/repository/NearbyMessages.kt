@@ -1,0 +1,156 @@
+package com.example.data.repository
+
+import android.util.Base64
+import com.example.data.local.ChatMessage
+import com.example.data.local.MessageFile
+import com.example.data.local.MessageStore
+import com.example.data.local.Sent
+import com.example.mesh.hex
+import com.example.mesh.unhex
+import com.example.nearby.NearBody
+import com.example.nearby.NearCrypto
+import com.example.nearby.Nearby
+import com.example.nearby.Parcel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.X509EncodedKeySpec
+
+/**
+ * Puts messages in parcels for nearby phones, and takes them out. What the family says by the Hub or by radio is packed too: a phone that has them brings the
+ * message to one that has not. Messages to one person can be read by that person's phones only, whoever carries them.
+ */
+internal class NearbyMessages(
+    private val store: MessageStore, private val scope: CoroutineScope, private val prefs: Messenger.Choices,
+    /** The key of the family's channel. */
+    private val family: () -> String,
+    private val keep: suspend (chat: String, title: String, from: String, text: String, time: Long, file: MessageFile?, parcel: String) -> Unit
+) {
+    private class Phone(val dev: String, val name: String, val pub: ByteArray, val at: Long, val parcel: String)
+
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    fun kick() { wake.trySend(Unit) }
+
+    /** This phone among the others. Not the id the Hub knows it by, which is a secret. */
+    private val dev by lazy { store["near_dev"] ?: NearCrypto.random(8).hex().also { store["near_dev"] = it } }
+    private val pair: KeyPair by lazy {
+        fun String.bytes() = Base64.decode(this, Base64.NO_WRAP)
+        store["near_key"]?.split(" ")?.let { (pub, private) -> KeyFactory.getInstance("EC").run { KeyPair(generatePublic(X509EncodedKeySpec(pub.bytes())), generatePrivate(PKCS8EncodedKeySpec(private.bytes()))) } }
+            ?: NearCrypto.newPair().also { p -> store["near_key"] = listOf(p.public, p.private).joinToString(" ") { Base64.encodeToString(it.encoded, Base64.NO_WRAP) } }
+    }
+
+    val nearby = Nearby(
+        File(store.dir, "nearby"), families = { listOfNotNull(family(), store["channel_old"]).map { it.unhex() } }, me = { dev to prefs.get().name },
+        onParcel = ::opened, onTaken = store::nearTaken
+    )
+
+    private fun phones(): List<Phone> = runCatching {
+        val a = JSONArray(store["near_people"] ?: "[]")
+        (0 until a.length()).map { i -> a.getJSONObject(i).let { Phone(it.getString("dev"), it.getString("name"), it.getString("pub").unhex(), it.getLong("at"), it.getString("parcel")) } }
+    }.getOrDefault(emptyList())
+    @Synchronized private fun know(p: Phone): Boolean {
+        val all = phones()
+        val old = all.find { it.dev == p.dev }
+        if (old != null && old.at >= p.at) return old.parcel == p.parcel
+        old?.let { nearby.parcels.remove(it.parcel) }
+        store["near_people"] = JSONArray((all.filter { it.dev != p.dev && it.at > p.at - FORGET_S } + p).map { JSONObject().put("dev", it.dev).put("name", it.name).put("pub", it.pub.hex()).put("at", it.at).put("parcel", it.parcel) }).toString()
+        return true
+    }
+    fun names(): List<String> = phones().filter { it.dev != store["near_dev"] }.sortedByDescending { it.at }.distinctBy { MessageIds.personKey(it.name) }.map { it.name }
+
+    fun keyChanged() { store.forgetParcels(); store["near_hello"] = null; nearby.keyChanged(); kick() }
+
+    fun start() {
+        scope.launch {
+            while (true) {
+                try { pack() } catch (e: CancellationException) { throw e } catch (e: Exception) { android.util.Log.w("ReadyMessages", "Nearby: ${e.javaClass.simpleName}") }
+                withTimeoutOrNull(10 * 60_000L) { wake.receive() }
+            }
+        }
+    }
+
+    private fun now() = System.currentTimeMillis() / 1000
+
+    private suspend fun pack() {
+        val s = prefs.get()
+        if (!s.near || !s.ready) return
+        hello(s.name)
+        for (m in store.toPack(now() - PASS_ON_S)) {
+            val f = m.file?.let { NearBody.Attached(it.name, it.mime, it.tag, store.file(it.tag).takeIf { f -> f.isFile }?.readBytes() ?: run { store.setNear(m.id, Sent.FAILED, "The file is no longer on this phone"); null } ?: continue) }
+            val body = NearBody.Message(m.from, m.time, m.text, f)
+            // By its own time, so that every phone that packs it makes the same parcel. One that waited long gets its full week.
+            val created = if (now() - m.time in 0..86_400) m.time else now()
+            val bytes = if (m.chat == Chats.FAMILY) Parcel.pack(family().unhex(), created, body) else {
+                // Until one of their phones is known, it waits.
+                val to = phones().filter { Chats.person(it.name) == m.chat && it.dev != dev }.sortedByDescending { it.at }.take(8).associate { it.dev to it.pub }
+                if (to.isEmpty()) continue
+                Parcel.pack(family().unhex(), now(), Parcel.box(dev, s.name, pair, to, body))
+            }
+            // Before it is offered: it can be taken at once.
+            store.setParcel(m.id, Parcel.id(bytes))
+            nearby.add(bytes)
+        }
+        nearby.parcels.prune()
+        for (m in store.waitingForNear()) if (m.nearId != null && nearby.parcels[m.nearId] == null) store.setNear(m.id, Sent.FAILED, "No phone of the family came near for a week.")
+    }
+
+    /** Every phone of the family learns whose this one is, and how to write to it alone. */
+    private fun hello(name: String) {
+        val said = store["near_hello"]?.split("|", limit = 2)
+        val key = family()
+        val what = "$name/${key.hashCode()}"
+        if (said != null && said[1] == what && now() - said[0].toLong() in 0..HELLO_S) return
+        val bytes = Parcel.pack(key.unhex(), now(), NearBody.Hello(dev, name, pair.public.encoded))
+        know(Phone(dev, name, pair.public.encoded, now(), Parcel.id(bytes)))
+        nearby.add(bytes)
+        store["near_hello"] = "${now()}|$what"
+    }
+
+    private suspend fun opened(id: String, b: NearBody, created: Long): Boolean {
+        when (b) {
+            is NearBody.Hello -> {
+                // This phone's own, from before its data was cleared, is somebody else's by now.
+                if (b.name.isBlank() || !know(Phone(b.dev, b.name.take(60), b.pub, created, id))) return false
+                // Someone may be written to now.
+                kick()
+            }
+            is NearBody.Message -> arrived(Chats.FAMILY, "Family", b.from, b, id)
+            is NearBody.Box -> Parcel.unbox(b, dev, pair)?.let { m ->
+                arrived(Chats.person(b.name), b.name, b.name, m, id)
+                val me = prefs.get().name
+                nearby.add(Parcel.pack(family().unhex(), now(), NearBody.Got(MessageIds.uid(b.name, true, m.time, m.file?.let { "file:${it.tag}" } ?: m.text.trim()), me)))
+            }
+            is NearBody.Got -> store.find(Chats.person(b.by), b.uid, true)?.let { if (it.near != Sent.NO) store.setNear(it.id, Sent.CONFIRMED) }
+        }
+        return true
+    }
+
+    private suspend fun arrived(chat: String, title: String, from: String, m: NearBody.Message, parcel: String) {
+        if (from.isBlank()) return
+        val f = m.file ?: run { if (m.text.isNotBlank()) keep(chat, title, from, m.text, m.time, null, parcel); return }
+        if (!MessageStore.TAG.matches(f.tag)) return
+        val old = store.byTag(f.tag).firstOrNull()
+        // The other ways may have brought it already, or a small copy of it.
+        if (old != null && (old.mine || old.chat != chat || (old.file?.have ?: 0) >= f.content.size)) return
+        store.file(f.tag).writeBytes(f.content)
+        val name = f.name.replace(Regex("[\\\\/\\p{Cntrl}]"), " ").ifBlank { "file" }.take(120)
+        val size = f.content.size.toLong()
+        if (old != null) store.setFile(old.id, name, f.mime, maxOf(size, old.file!!.size), old.file.hubId, size)
+        else keep(chat, title, from, "", m.time, MessageFile(name, f.mime, size, f.tag, null, size), parcel)
+    }
+
+    private companion object {
+        /** What the family said this long ago is still brought to phones that lack it. */
+        const val PASS_ON_S = 2 * 86400L
+        const val HELLO_S = 3 * 86400L
+        const val FORGET_S = 60 * 86400L
+    }
+}

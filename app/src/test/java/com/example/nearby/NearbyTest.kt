@@ -1,0 +1,271 @@
+package com.example.nearby
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.ChatMessage
+import com.example.data.local.MessageStore
+import com.example.data.local.MessagingSettings
+import com.example.data.local.Sent
+import com.example.data.local.ServerConfig
+import com.example.data.remote.ReadyApiClient
+import com.example.data.remote.ReadyApiException
+import com.example.data.repository.Chats
+import com.example.data.repository.HubVault
+import com.example.data.repository.MessageIds
+import com.example.data.repository.Messenger
+import com.example.data.repository.Route
+import com.example.mesh.FakeAir
+import com.example.mesh.FakeHub
+import com.example.mesh.FakeRadio
+import com.example.mesh.unhex
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.io.FilterOutputStream
+import java.io.OutputStream
+import java.net.ServerSocket
+import java.net.Socket
+
+/** Messages from phone to phone, over connections as Bluetooth and Wi-Fi Direct give them. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class NearbyTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var hub: FakeHub? = null
+    @After fun end() { scope.cancel(); hub?.server?.stop(0) }
+
+    private inner class Phone(val name: String, val hubUrl: String? = null, key: String = KEY, near: Boolean = true, val radio: FakeRadio? = null) {
+        val choices = MutableStateFlow(MessagingSettings(name, "device-$name", if (radio != null) "tcp:r:1" else "", nearBluetooth = near))
+        @Volatile var reachable = true
+        val news = java.util.Collections.synchronizedList(mutableListOf<ChatMessage>())
+        val store = MessageStore(context, folder.newFolder()).apply { this["channel"] = key }
+        val m = Messenger(
+            context, scope, ReadyApiClient(),
+            object : HubVault.Hub {
+                override suspend fun reachable() = reachable
+                override suspend fun <T> call(request: suspend (ServerConfig) -> T): T { if (!reachable) throw ReadyApiException("away", isNetworkError = true); return request(ServerConfig(serverUrl = hubUrl!!)) }
+                override suspend fun saveCookie(cookie: String) = Unit
+            },
+            object : Messenger.Choices {
+                override val settings = choices
+                override suspend fun get() = choices.value
+                override suspend fun hasHub() = hubUrl != null
+                override suspend fun setRadio(address: String, name: String) = Unit
+            },
+            link = { radio!!.link() }, onNew = { _, _, m -> news += m }, pieceEvery = 5, store = store
+        )
+        fun chat(c: String = Chats.FAMILY) = store.list(c, 100)
+        fun texts(c: String = Chats.FAMILY) = chat(c).map { it.text }
+    }
+
+    /** A connection; [slow]: milliseconds for each write. Closing it is going out of reach. */
+    private fun meet(a: Phone, b: Phone, way: Way = Way.BLUETOOTH, slow: Long = 0): () -> Unit {
+        val server = ServerSocket(0)
+        val one = Socket("127.0.0.1", server.localPort); val two = server.accept(); server.close()
+        fun out(s: Socket): OutputStream = if (slow == 0L) s.getOutputStream() else object : FilterOutputStream(s.getOutputStream()) { override fun write(b: ByteArray) { Thread.sleep(slow); out.write(b) } }
+        scope.launch { a.m.nearby.run(NearStream(way, true, one.getInputStream(), out(one)) { one.close() }) }
+        scope.launch { b.m.nearby.run(NearStream(way, false, two.getInputStream(), out(two)) { two.close() }) }
+        return { one.close(); two.close() }
+    }
+
+    private suspend fun until(what: String, seconds: Int = 15, test: suspend () -> Boolean) =
+        assertTrue("$what did not happen in time", withTimeoutOrNull(seconds * 1000L) { while (!test()) delay(20); true } == true)
+
+    @Test
+    fun aMessageCrossesTheFamilyAndIsCarried() = runBlocking {
+        val a = Phone("Alex"); val b = Phone("Zoé"); val c = Phone("Sam")
+        // Written with nobody around.
+        a.m.sendText(Chats.FAMILY, "Meet at the bridge", Route.AUTO)
+        delay(200)
+        assertEquals(listOf(Sent.WAITING, Sent.NO, Sent.NO), a.chat().single().let { listOf(it.near, it.mesh, it.hub) })
+        val ab = meet(a, b)
+        until("to the next phone") { b.texts() == listOf("Meet at the bridge") }
+        until("taken") { a.chat().single().near == Sent.SENT }
+        assertEquals(listOf("Alex", true, false, a.chat().single().uid), b.chat().single().let { listOf(it.from, it.viaNear, it.viaMesh, it.uid) })
+        until("in reach") { a.m.nearby.peers.value == listOf(NearPeer(b.store["near_dev"]!!, "Zoé", Way.BLUETOOTH)) }
+        ab()
+        until("out of reach") { a.m.nearby.peers.value.isEmpty() && b.m.nearby.peers.value.isEmpty() }
+
+        // Zoé walks over to Sam, who never meets Alex.
+        val bc = meet(b, c)
+        until("carried") { c.texts() == listOf("Meet at the bridge") }
+        assertEquals("Alex", c.chat().single().from)
+        until("Sam knows Alex's phone") { "Alex" in c.m.people.first().map { it.name } }
+        // To Alex only: Zoé's phone carries it there, and the confirmation back.
+        val alex = Chats.person("Alex")
+        c.m.sendText(alex, "Only for you", Route.NEARBY)
+        until("handed over") { c.chat(alex).single().near == Sent.SENT }
+        bc()
+        meet(b, a)
+        until("to one person") { a.texts(Chats.person("Sam")) == listOf("Only for you") }
+        assertEquals("Zoé's phone cannot read it", listOf("Meet at the bridge"), b.store.chats().flatMap { b.texts(it.chat) })
+        assertNotEquals(Sent.CONFIRMED, c.chat(alex).single().near)
+        until("confirmation with Zoé") { b.m.nearby.parcels.list().size == a.m.nearby.parcels.list().size }
+        meet(c, b)
+        until("confirmed") { c.chat(alex).single().near == Sent.CONFIRMED }
+        // All three in a chain: at once, and once only.
+        b.m.sendText(Chats.FAMILY, "All here?", Route.AUTO)
+        a.m.sendText(Chats.FAMILY, "Yes", Route.AUTO)
+        until("everywhere") { listOf(a, b, c).all { it.texts().toSet() == setOf("Meet at the bridge", "All here?", "Yes") } }
+        assertEquals(listOf(3, 3, 3), listOf(a, b, c).map { it.chat().size })
+        assertEquals(2, a.news.size)
+    }
+
+    @Test
+    fun aTextOvertakesAPictureAndAPictureGoesOnWhereItStopped() = runBlocking {
+        val a = Phone("Alex"); val b = Phone("Zoé")
+        val big = File(folder.root, "map.pdf").apply { writeBytes(ByteArray(600_000).also { java.util.Random(1).nextBytes(it) }) }
+        a.m.sendFile(Chats.FAMILY, Uri.fromFile(big), Route.NEARBY).getOrThrow()
+        until("packed") { a.chat().single().nearId != null }
+        val id = a.chat().single().nearId!!
+        val leave = meet(a, b, slow = 30)
+        until("part of it") { b.m.nearby.parcels.arrived(id) > 100_000 }
+        a.m.sendText(Chats.FAMILY, "Map is coming", Route.NEARBY)
+        until("text") { "Map is coming" in b.texts() }
+        assertEquals("the file is still on its way", 1, b.chat().size)
+        leave()
+        until("apart") { b.m.nearby.peers.value.isEmpty() }
+        val had = b.m.nearby.parcels.arrived(id)
+        assertTrue(had in 100_000..599_999)
+        meet(a, b, Way.WIFI)
+        until("the file") { b.chat().size == 2 }
+        val f = b.chat().first { it.file != null }.file!!
+        assertEquals("map.pdf", f.name)
+        assertArrayEquals(big.readBytes(), b.store.file(f.tag).readBytes())
+        until("taken") { a.chat().all { it.near == Sent.SENT } }
+    }
+
+    @Test
+    fun strangersGetNothing() = runBlocking {
+        val a = Phone("Alex"); val x = Phone("Mallory", key = "cd".repeat(16))
+        a.m.sendText(Chats.FAMILY, "secret", Route.AUTO)
+        meet(a, x)
+        delay(1500)
+        assertTrue(a.m.nearby.peers.value.isEmpty() && x.m.nearby.peers.value.isEmpty() && x.texts().isEmpty())
+        assertEquals(Sent.WAITING, a.chat().single().near)
+        // Its own words sent back do not make it talk either.
+        val server = ServerSocket(0)
+        val s = Socket("127.0.0.1", server.localPort); val echo = server.accept()
+        Thread { runCatching { echo.getInputStream().copyTo(echo.getOutputStream()) } }.start()
+        a.m.nearby.run(NearStream(Way.WIFI, true, s.getInputStream(), s.getOutputStream()) { s.close() })
+        assertTrue(a.m.nearby.peers.value.isEmpty())
+        echo.close(); server.close()
+        // With the family's key, typed later, it all comes.
+        x.m.typeChannelKey(KEY)
+        meet(a, x)
+        until("with the key") { x.texts() == listOf("secret") }
+
+        assertNotEquals(NearWifi.network(KEY.unhex()), NearWifi.network("cd".repeat(16).unhex()))
+        assertTrue(NearWifi.network(KEY.unhex()).let { (n, p) -> Regex("DIRECT-[0-9a-f]{2}-Ready-[0-9a-f]{6}").matches(n) && p.length == 32 })
+        val tag = a.m.nearby.newTag()
+        assertEquals(a.m.nearby.mark(tag), Phone("Zoé").m.nearby.mark(tag))
+        val advert = NearAdvert.parse(NearAdvert(0x85, tag, a.m.nearby.mark(tag)).bytes())!!
+        assertEquals(listOf(0x85, tag, a.m.nearby.mark(tag)), listOf(advert.psm, advert.tag, advert.mark))
+        assertNull(NearAdvert.parse(ByteArray(3)))
+    }
+
+    @Test
+    fun theHubAndTheRadioWorkAlongWithNearbyPhones() = runBlocking {
+        val h = FakeHub().also { hub = it }
+        val key = h.key
+        val a = Phone("Alex", h.url, key); val b = Phone("Zoé", h.url, key); val web = Phone("Mum", h.url, key, near = false)
+        for (p in listOf(a, b, web)) p.m.refresh().getOrThrow()
+        b.reachable = false
+        meet(a, b)
+        until("in reach") { a.m.nearby.peers.value.size == 1 }
+        // Mum writes on the Hub, which Zoé cannot reach: Alex's phone brings it. Zoé's answer goes back the same way.
+        web.m.sendText(Chats.FAMILY, "Where are you?", Route.AUTO)
+        until("on the Hub") { h.messages.size == 1 }
+        a.m.refresh()
+        until("brought to Zoé") { b.texts() == listOf("Where are you?") }
+        b.m.sendText(Chats.FAMILY, "With Alex", Route.AUTO)
+        until("brought to the Hub") { h.messages.size == 2 }
+        web.m.refresh()
+        assertEquals("With Alex" to "Zoé", web.chat().last().let { it.text to it.from })
+        b.reachable = true
+        b.m.refresh(); a.m.refresh()
+        until("the Hub knows") { b.chat().all { it.hub == Sent.CONFIRMED } }
+        assertEquals(listOf(2, 2, 2, 2), listOf(a, b, web).map { it.chat().size } + h.messages.size)
+        // Only by the Hub.
+        val before = a.m.nearby.parcels.list().size
+        a.m.sendText(Chats.FAMILY, "Hub only", Route.HUB)
+        until("sent") { h.messages.size == 3 }
+        delay(200)
+        assertEquals(before, a.m.nearby.parcels.list().size)
+
+        // Without a Hub, with a radio: a file too large for the radio goes by nearby phones and is not a failure.
+        val r = Phone("Sam", null, key, radio = FakeRadio(FakeAir(), "Sam", 7))
+        val big = File(folder.root, "big.bin").apply { writeBytes(ByteArray(30_000).also { java.util.Random(2).nextBytes(it) }) }
+        r.m.sendFile(Chats.FAMILY, Uri.fromFile(big), Route.AUTO).getOrThrow()
+        r.m.sendText(Chats.FAMILY, "hi", Route.AUTO)
+        assertEquals(listOf(Sent.NO to Sent.WAITING, Sent.WAITING to Sent.WAITING), r.chat().map { it.mesh to it.near })
+        // Turned off: nothing waits for it.
+        r.choices.value = r.choices.value.copy(nearBluetooth = false)
+        r.m.nearbyChanged()
+        assertEquals(listOf(Sent.FAILED, Sent.NO), r.chat().map { it.near })
+    }
+
+    @Test
+    fun parcels() {
+        val key = KEY.unhex()
+        val now = System.currentTimeMillis() / 1000
+        val m = NearBody.Message("Zoé", now, "Où es-tu ? 💧", null)
+        assertArrayEquals("the same on every phone", Parcel.pack(key, now, m), Parcel.pack(key, now, m))
+        val p = Parcel.pack(key, now, m)
+        assertEquals("Où es-tu ? 💧", (Parcel.open(listOf("cd".repeat(16).unhex(), key), p) as NearBody.Message).text)
+        assertNull(Parcel.open(listOf("cd".repeat(16).unhex()), p))
+        assertNull("changed on the way", Parcel.open(listOf(key), p.copyOf().also { it[4] = (it[4] + 1).toByte() }))
+
+        val store = ParcelStore(folder.newFolder(), maxBytes = 1000)
+        val old = Parcel.pack(key, now - 8 * 86400, m)
+        assertFalse("too old", store.wants(Offer(Parcel.id(old), old.size, now - 8 * 86400)))
+        assertFalse("not a name for a file", store.wants(Offer("../../messages.db", 100, now)))
+        assertFalse("too large", store.wants(Offer("ab".repeat(16), Parcel.MAX + 1, now)))
+        val ids = (1..20).map { store.add(Parcel.pack(key, now - 100 + it, m)) }
+        assertTrue(store.list().sumOf { it.size } <= 1000 && store[ids.last()] != null && store[ids.first()] == null)
+        assertFalse("dropped for room, not taken again", store.wants(Offer(ids.first(), 100, now - 99)))
+    }
+
+    @Test
+    fun messagesFromTheVersionBeforeAreKept() {
+        val dir = folder.newFolder()
+        SQLiteDatabase.openOrCreateDatabase(File(dir, "messages.db"), null).use { db ->
+            db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, uid TEXT NOT NULL, mine INTEGER NOT NULL, name TEXT NOT NULL, time INTEGER NOT NULL, text TEXT NOT NULL, file_name TEXT, file_mime TEXT, file_size INTEGER, file_tag TEXT, file_hub TEXT, have INTEGER NOT NULL DEFAULT 0, hub INTEGER NOT NULL, mesh INTEGER NOT NULL, route TEXT NOT NULL, via_mesh INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '', UNIQUE(chat, uid, mine))")
+            db.execSQL("CREATE TABLE chats(chat TEXT PRIMARY KEY, title TEXT NOT NULL, read_id INTEGER NOT NULL DEFAULT 0, compress INTEGER NOT NULL DEFAULT 1)")
+            db.execSQL("CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.execSQL("INSERT INTO messages(chat, uid, mine, name, time, text, hub, mesh, route, via_mesh) VALUES ('family', '${MessageIds.hash("x")}', 0, 'Zoé', 1790000000, 'before', 3, 0, '', 0)")
+            db.version = 1
+        }
+        val store = MessageStore(context, dir)
+        assertEquals(listOf("before" to Sent.NO), store.list(Chats.FAMILY, 10).map { it.text to it.near })
+        val copy = MessageStore(context, folder.newFolder()).apply { import(store.export()) }
+        assertEquals("before", copy.list(Chats.FAMILY, 10).single().text)
+    }
+
+    private companion object { val KEY = "ab".repeat(16) }
+}

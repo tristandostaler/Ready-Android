@@ -96,17 +96,33 @@ class MessagesScreenTest {
                     actions = MessagesActions(
                         setName = { mine.value = mine.value.copy(name = it, deviceId = "device-alex") },
                         setRadio = { address, name -> mine.value = mine.value.copy(radio = address, radioName = name) },
+                        setNearby = { b, w -> mine.value = mine.value.copy(nearBluetooth = b, nearWifi = w) },
                         setRoute = { route = it; mine.value = mine.value.copy(messages = it) }
                     )
                 )
             }
         }
+        org.robolectric.Shadows.shadowOf(context.packageManager).apply {
+            setSystemFeature(android.content.pm.PackageManager.FEATURE_BLUETOOTH_LE, true); setSystemFeature(android.content.pm.PackageManager.FEATURE_WIFI_DIRECT, true)
+        }
+        org.robolectric.Shadows.shadowOf(context as android.app.Application).grantPermissions(*com.example.nearby.NearSupport.permissions(com.example.nearby.Way.BLUETOOTH).toTypedArray())
         compose.onNodeWithTag("messages_start").assertIsNotEnabled()
         compose.onNodeWithText("Alex").performClick()
         compose.onNodeWithTag("messages_start").performClick()
         compose.waitUntil(5000) { compose.onAllNodesWithText("Connect a radio").fetchSemanticsNodes().isNotEmpty() }
 
         org.robolectric.Shadows.shadowOf(context.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_USB_HOST, true)
+        compose.onNodeWithTag("messages_nearby").performClick()
+        compose.waitForIdle()
+        saveScreen(compose, "messages_nearby_off")
+        compose.onNodeWithTag("nearby_BLUETOOTH").performClick()
+        compose.waitUntil(5000) { mine.value.nearBluetooth }
+        a.nearby.problem(com.example.nearby.Way.BLUETOOTH, "Bluetooth is turned off.")
+        compose.waitForIdle()
+        saveScreen(compose, "messages_nearby")
+        a.nearby.problem(com.example.nearby.Way.BLUETOOTH, "")
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
+        compose.waitForIdle()
         compose.onNodeWithTag("messages_radio").performClick()
         compose.waitForIdle()
         saveScreen(compose, "messages_radio_new")

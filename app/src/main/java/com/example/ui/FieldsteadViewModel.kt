@@ -2364,9 +2364,10 @@ class FieldsteadViewModel(
     val unreadMessages: StateFlow<Int> = repository.messenger.chats.map { all -> all.filter { !it.chat.startsWith("c:") }.sumOf { it.unread } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val messagesActions = com.example.ui.screens.MessagesActions(
-        setName = { themePreferences.setMessagingName(it); repository.messenger.refresh() },
+        setName = { themePreferences.setMessagingName(it); repository.messenger.kick(); repository.messenger.refresh() },
         setRadio = { address, name -> themePreferences.setRadio(address, name); repository.messenger.kick() },
         setRoute = { themePreferences.setMessageRoute(it) },
+        setNearby = { bluetooth, wifi -> themePreferences.setNearby(bluetooth, wifi); repository.messenger.nearbyChanged() },
         onToast = ::postToast
     )
 

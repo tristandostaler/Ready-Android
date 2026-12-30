@@ -6,8 +6,8 @@ import java.util.Locale
 
 /** How messages and positions travel. */
 enum class Route(val label: String) {
-    /** The Hub when it can be reached; MeshCore when it cannot, or when someone with a radio has been away from the Hub. */
-    AUTO("Auto"), HUB("Hub"), MESH("MeshCore"), BOTH("Both");
+    /** The Hub and nearby phones; MeshCore when the Hub cannot be reached, or when someone with a radio has been away from it. */
+    AUTO("Auto"), HUB("Hub"), MESH("MeshCore"), /** Phone to phone. Messages only. */ NEARBY("Nearby"), /** Every way there is. */ BOTH("All");
 
     companion object { fun of(s: String?) = entries.find { it.name == s } ?: AUTO }
 }
