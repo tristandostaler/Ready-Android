@@ -1,8 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.components.rememberFilePicker
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -184,18 +184,12 @@ fun LibraryScreen(
     var openPath by rememberSaveable { mutableStateOf<String?>(null) }
     var openPage by rememberSaveable { mutableStateOf<Int?>(null) }
     var openWhenReady by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pageWhenReady by rememberSaveable { mutableStateOf<Int?>(null) }
     var picked by remember { mutableStateOf<Triple<Uri, String, Long?>?>(null) }
     var asked by remember { mutableStateOf<Asked?>(null) }
     var look by remember { mutableStateOf<Look?>(null) }
 
     LaunchedEffect(hubConnected, isOnline) { if (hubConnected && isOnline) runCatching { library.refreshHub() } }
-    LaunchedEffect(startKey) {
-        if (startKey == null) return@LaunchedEffect
-        openPath = null; openPage = null
-        val i = library.byKey(startKey)
-        openKey = startKey.takeUnless { i != null && i.isMap && i.isReady && onOpenMap(i, null) }
-        onStarted()
-    }
     // A download on the Hub, or a new item being read there, changes without a word to the phone.
     val hubBusy = hubItems.any { it.downloading || it.status == "indexing" || it.fulltext == "queued" || it.fulltext == "indexing" }
     LaunchedEffect(hubBusy, isOnline) { while (hubBusy && isOnline) { delay(3000); runCatching { library.refreshHub() } } }
@@ -203,7 +197,7 @@ fun LibraryScreen(
     LaunchedEffect(mine, openWhenReady) {
         val i = openWhenReady?.let(library::item)
         if (openWhenReady != null && (i == null || i.status == LibraryItem.ERROR)) openWhenReady = null
-        else if (i != null && i.isReady) { openWhenReady = null; if (openKey == null && !(i.isMap && onOpenMap(i, null))) { openKey = i.key; openPath = null; openPage = null } }
+        else if (i != null && i.isReady) { openWhenReady = null; if (openKey == null && !(i.isMap && pageWhenReady == null && onOpenMap(i, null))) { openKey = i.key; openPath = null; openPage = pageWhenReady } }
     }
     KeepScreenOn(transfer != null || mine.any { it.downloading || it.send == LibraryItem.DOWNLOADING })
 
@@ -211,7 +205,7 @@ fun LibraryScreen(
         if ((size ?: 0) > 50_000_000 && onMobileData()) asked = Asked(title, size!!, go) else go()
     }
     fun tryTo(action: () -> Unit) { try { action() } catch (e: Exception) { onToast(e.message ?: "That did not work") } }
-    fun copyToPhone(i: LibraryItem, open: Boolean) = large(i.title, i.size) { tryTo { val c = library.saveFromHub(i); if (open) openWhenReady = c.id } }
+    fun copyToPhone(i: LibraryItem, open: Boolean, page: Int? = null) = large(i.title, i.size) { tryTo { val c = library.saveFromHub(i); if (open) { pageWhenReady = page; openWhenReady = c.id } } }
     fun nameOf(items: List<LibraryItem>) = items.singleOrNull()?.title ?: "${items.size} items"
     fun copyAll(items: List<LibraryItem>) { if (items.isNotEmpty()) large(nameOf(items), items.sumOf { it.size ?: 0 }) { items.forEach { i -> tryTo { library.saveFromHub(i) } } } }
     fun sendAll(items: List<LibraryItem>) { if (items.isNotEmpty()) large(nameOf(items), items.sumOf { it.size ?: 0 }) { library.send(items.map { it.id }) } }
@@ -225,11 +219,17 @@ fun LibraryScreen(
             !i.onHub || i.kind in setOf("zim", "epub", "html") -> { openPath = path; openPage = page; openKey = i.key }
             // Files with their own viewer are read from the phone.
             library.copyOf(i) != null -> open(library.copyOf(i)!!, hit)
-            else -> { onToast("Copying it to this phone to open it"); copyToPhone(i, open = true) }
+            else -> { onToast("Copying it to this phone to open it"); copyToPhone(i, open = true, page = page) }
         }
     }
+    LaunchedEffect(startKey) {
+        if (startKey == null) return@LaunchedEffect
+        openKey = null; openPath = null; openPage = null
+        library.byKey(startKey)?.let { open(it) }
+        onStarted()
+    }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) library.describe(uri).let { (name, size) -> picked = Triple(uri, name, size) } }
+    val picker = rememberFilePicker(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) library.describe(uri).let { (name, size) -> picked = Triple(uri, name, size) } }
 
     openKey?.let { key ->
         val item = library.byKey(key)

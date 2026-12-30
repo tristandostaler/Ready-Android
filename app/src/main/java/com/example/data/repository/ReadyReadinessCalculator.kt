@@ -91,7 +91,7 @@ object ReadyReadinessCalculator {
             // Kits not inspected in 6 months (new kits get two weeks' grace), as on the Hub.
             lists.map { it.list }.filter { it.kind == "kit" }.forEach { l ->
                 val since = l.lastChecked?.let { ReadyDateUtil.daysSinceIsoDate(it) }
-                val isNew = l.lastChecked == null && (l.id < 0L || (l.createdAt != null && ReadyDateUtil.daysSinceIsoDate(l.createdAt) < 14L))
+                val isNew = l.lastChecked == null && (if (l.createdAt == null) l.id < 0L else ReadyDateUtil.daysSinceIsoDate(l.createdAt) < 14L)
                 if (!isNew && (since == null || since > 180L)) {
                     add(
                         ReadyAlertItem(
@@ -106,8 +106,8 @@ object ReadyReadinessCalculator {
                 powerStations.forEach { st ->
                     if (st.chargePct < 50) {
                         add(ReadyAlertItem("station_low", "yellow", "${st.name} at ${st.chargePct}%", "Charge it while you have power", "power"))
-                    } else if (st.lastCharged != null && (st.daysSinceCharged() ?: 0L) >= st.rechargeEveryDays) {
-                        add(ReadyAlertItem("station_charge", "yellow", "Top up ${st.name}", "Last charged ${st.lastCharged}", "power"))
+                    } else if (if (st.lastCharged != null) (st.daysSinceCharged() ?: 0L) >= st.rechargeEveryDays else st.createdAt != null && ReadyDateUtil.daysSinceIsoDate(st.createdAt) > 14L) {
+                        add(ReadyAlertItem("station_charge", "yellow", "Top up ${st.name}", st.lastCharged?.let { "Last charged $it" } ?: "No charge date recorded", "power"))
                     }
                 }
             }
@@ -152,7 +152,7 @@ object ReadyReadinessCalculator {
                                 type = "vehicle_fuel",
                                 severity = if (v.fuelPct <= 15) "red" else "yellow",
                                 title = "${v.name} low fuel (${v.fuelPct}%)",
-                                subtitle = "~${v.estimatedRangeKm.roundToInt()} km remaining · top off tank",
+                                subtitle = v.estimatedRangeKm?.let { "~${it.roundToInt()} km remaining · top off tank" } ?: "Top off the tank",
                                 route = "vehicles"
                             )
                         )
@@ -448,7 +448,7 @@ object ReadyReadinessCalculator {
         }
         if (vehicles.isNotEmpty()) {
             sb.appendLine("- Vehicles: " + vehicles.take(6).joinToString("; ") {
-                "#${it.id} ${it.name} (${it.fuelPct}% fuel, ~${it.estimatedRangeKm.roundToInt()} km left, kit=${if (it.hasKit) "yes" else "no"})"
+                "#${it.id} ${it.name} (${it.fuelPct}% fuel${it.estimatedRangeKm?.let { km -> ", ~${km.roundToInt()} km left" } ?: ""}, kit=${if (it.hasKit) "yes" else "no"})"
             })
         }
         if (waypoints.isNotEmpty()) {

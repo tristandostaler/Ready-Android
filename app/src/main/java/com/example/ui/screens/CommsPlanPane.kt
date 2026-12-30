@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -141,7 +142,7 @@ private fun PlanCard(title: String, subtitle: String, content: @Composable () ->
 /** Text field that saves when you press Save (shown once the value differs from what's stored). */
 @Composable
 private fun PlanTextField(label: String, stored: String, key: String, onSave: (JSONObject) -> Unit, singleLine: Boolean = true) {
-    var value by remember(stored) { mutableStateOf(stored) }
+    var value by rememberSaveable(stored) { mutableStateOf(stored) }
     Column {
         OutlinedTextField(
             value = value,

@@ -151,6 +151,8 @@ class FileSource(private val file: File, override val key: String, override val 
 }
 
 /** An archive, book or page read from the Hub, without a copy on this phone. */
+private const val MEDIA_PIECE = 4L * 1024 * 1024
+
 class HubSource(private val library: PhoneLibrary, private val item: LibraryItem, private val details: JSONObject) : LibrarySource {
     override val key = item.key
     override val title = item.title
@@ -180,7 +182,8 @@ class HubSource(private val library: PhoneLibrary, private val item: LibraryItem
     override fun load(path: String, from: Long?, to: Long?, dark: Boolean): LibraryContent? {
         fun page(data: ByteArray) = html(LibraryPages.prepare(String(data, Charsets.UTF_8), dark = dark))
         last?.takeIf { it.first == path }?.let { last = null; return page(it.third) }
-        val headers = if (from != null) mapOf("Range" to "bytes=$from-${to ?: ""}") else emptyMap()
+        // A film is asked for "from here to the end": it goes piece by piece, as a piece is in memory here. The player asks for the next.
+        val headers = if (from != null) mapOf("Range" to "bytes=$from-${minOf(to ?: Long.MAX_VALUE, from + MEDIA_PIECE - 1)}") else emptyMap()
         return try {
             runBlocking {
                 library.hubGet(base + LibraryPages.encodePath(path), headers) { r ->

@@ -262,7 +262,14 @@ private fun SyncConflictCard(
                 }
                 FieldMergeChoice.CUSTOM -> {
                     val raw = customValues[key].orEmpty().trim()
+                    // Text stays text: a phone number or a postcode is not a figure.
+                    val sides = listOf(localObj, hubObj).map { if (it.isNull(key)) null else it.opt(key) }
+                    val known = sides.firstOrNull { it != null }
                     val parsed: Any = when {
+                        raw.isEmpty() -> if (known is String && sides.none { it == null }) "" else JSONObject.NULL
+                        known is String -> raw
+                        known is org.json.JSONArray -> runCatching { org.json.JSONArray(raw) }.getOrNull() ?: raw
+                        known is JSONObject -> runCatching { JSONObject(raw) }.getOrNull() ?: raw
                         raw.equals("true", true) -> true
                         raw.equals("false", true) -> false
                         raw.toLongOrNull() != null -> raw.toLong()
@@ -416,7 +423,7 @@ private fun SyncConflictCard(
                                             selected = choice == FieldMergeChoice.CUSTOM,
                                             onClick = {
                                                 if (customValues[key].isNullOrBlank()) {
-                                                    customValues[key] = localObj.optString(key, hubObj.optString(key, ""))
+                                                    customValues[key] = listOf(localObj, hubObj).firstOrNull { !it.isNull(key) }?.optString(key).orEmpty()
                                                 }
                                                 fieldChoices[key] = FieldMergeChoice.CUSTOM
                                             },

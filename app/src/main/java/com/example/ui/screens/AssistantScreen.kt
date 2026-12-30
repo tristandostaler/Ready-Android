@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.rememberFilePicker
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -298,7 +299,7 @@ fun AssistantScreen(
     }
 
     // Zero-permission Android Photo Picker
-    val photoPickerLauncher = rememberLauncherForActivityResult(
+    val photoPickerLauncher = rememberFilePicker(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null && pendingAttachments.size < MAX_ATTACHMENTS) {
@@ -408,7 +409,7 @@ fun AssistantScreen(
         if (shownTurn == null) {
             false
         } else {
-            val last = visibleMessages.lastOrNull()
+            val last = visibleMessages.lastOrNull { it.id != shownTurn.partialMessageId }
             !(last != null && last.role == "user" && last.content == shownTurn.userText)
         }
     }
@@ -1058,7 +1059,7 @@ fun AssistantScreen(
                                         onClick = {
                                             autoScrollPinned = true
                                             // The failed message may be saved already, or still waiting to replace an older one
-                                            val saved = if (showLiveUserBubble) null else visibleMessages.lastOrNull()?.id
+                                            val saved = if (showLiveUserBubble) null else visibleMessages.lastOrNull { it.id != shownTurn.partialMessageId }?.id
                                             val target = saved ?: shownTurn.replacesFromId?.takeIf { id -> messages.any { it.id == id } }
                                             if (target != null) onReplaceMessage(target, shownTurn.userText, shownTurn.attachments)
                                             else onSendMessage(shownTurn.userText, shownTurn.attachments)

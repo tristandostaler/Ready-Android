@@ -21,17 +21,21 @@ import androidx.core.content.ContextCompat
 fun rememberTakePhoto(onMessage: (String) -> Unit, onDone: () -> Unit = {}, onPhoto: (Bitmap) -> Unit): () -> Unit {
     val context = LocalContext.current
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        PhotoTrip.end()
         onDone()
         if (bitmap != null) onPhoto(bitmap)
     }
 
     fun openCamera() {
+        PhotoTrip.start()
         try {
             camera.launch(null)
         } catch (_: ActivityNotFoundException) {
+            PhotoTrip.end()
             onDone()
             onMessage("No camera app found on this device.")
         } catch (_: SecurityException) {
+            PhotoTrip.end()
             onDone()
             onMessage("Android blocked the camera. Check Ready's camera permission in the phone's settings.")
         }

@@ -42,6 +42,28 @@ data class AiTurnResult(
     val savedMessageId: Long? = null
 )
 
+/** The chat was deleted on the Hub. */
+class HubChatGone : IOException("This chat is no longer on the Hub")
+
+/** Tools that only look something up. */
+private val READING_TOOLS = setOf("list_records", "list_sync_conflicts", "search_library", "read_library")
+
+/**
+ * What the model gave a tool, or null when it cannot be read. Models write null for what they leave out, which
+ * must not become the text "null"; inside a record's fields it means "empty this one".
+ */
+internal fun toolArguments(json: String): JSONObject? {
+    val args = if (json.isBlank()) JSONObject() else runCatching { JSONObject(json) }.getOrNull() ?: return null
+    args.keys().asSequence().toList().filter(args::isNull).forEach(args::remove)
+    return args
+}
+
+private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key)
+
+/** The message of an error in an answer, whichever form the provider gives it. */
+private fun JSONObject.errorText(): String? =
+    if (isNull("error")) null else (optJSONObject("error")?.text("message") ?: optString("error")).ifBlank { "The AI provider reported an error" }
+
 interface LocalAiToolExecutor {
     suspend fun executeTool(name: String, args: JSONObject): Pair<String, String> // (summary, jsonResult)
 }
@@ -74,6 +96,8 @@ internal fun withTranscript(prior: List<AiMessageEntity>, text: String): String 
     return "Our conversation so far:\n\n$lines$HUB_TRANSCRIPT_MARK$text"
 }
 
+internal fun isHubCopy(hub: String, text: String) = hub == text || hub.endsWith(HUB_TRANSCRIPT_MARK + text)
+
 /**
  * Where to cut the Hub's copy of a chat to replace [target], as an index into [hub] (its user messages, in order).
  * The phone and the Hub number messages differently, and a message may have failed before reaching the Hub or been
@@ -81,7 +105,7 @@ internal fun withTranscript(prior: List<AiMessageEntity>, text: String): String 
  */
 internal fun hubRewindIndex(prior: List<String>, target: String, hub: List<String>): Int {
     fun find(text: String, from: Int) =
-        (from until hub.size).firstOrNull { hub[it] == text || hub[it].endsWith(HUB_TRANSCRIPT_MARK + text) }
+        (from until hub.size).firstOrNull { isHubCopy(hub[it], text) }
     var next = 0
     prior.forEach { p -> find(p, next)?.let { next = it + 1 } }
     return find(target, next) ?: next
@@ -257,6 +281,8 @@ class ReadyAiService {
             }
             val users = (0 until messages.length()).map { messages.getJSONObject(it) }.filter { it.optString("role") == "user" }
             val cut = hubRewindIndex(prior, target, users.map { it.optString("content").trim() })
+            // Nothing in it is known here: another chat, or not worth going on with. Leave it as it is.
+            if (cut == 0 && users.isNotEmpty() && !isHubCopy(users[0].optString("content").trim(), target)) return@withContext false
             if (cut < users.size) {
                 val path = "/api/chats/$hubChatId/messages/${users[cut].getLong("id")}"
                 client.newCall(buildHubRequest(config, path, "DELETE")).execute().use { resp ->
@@ -312,6 +338,7 @@ class ReadyAiService {
 
         client.newCall(req).executeUntilCancelled { resp ->
             if (!resp.isSuccessful) {
+                if (resp.code == 404 && existingHubChatId != null) throw HubChatGone()
                 val errBody = resp.body?.string().orEmpty()
                 val errMsg = runCatching { JSONObject(errBody).optString("error") }.getOrNull()
                     ?.ifBlank { null } ?: "Ready Hub AI error (HTTP ${resp.code})"
@@ -467,6 +494,7 @@ class ReadyAiService {
 
         // Up to 6 tool-calling rounds so multi-item edits, lookups, and conflict merges complete smoothly
         var includeTools = true
+        var unfinished = false
         for (round in 0 until 6) {
             currentCoroutineContext().ensureActive()
             val roundResult = executeLocalCompletionRound(
@@ -496,19 +524,22 @@ class ReadyAiService {
             if (roundResult.toolCalls.isEmpty()) {
                 break
             }
+            // Some servers number the calls of every round alike.
+            val calls = roundResult.toolCalls.map { tc -> if (allTools.any { it.id == tc.id }) tc.copy(id = "${tc.id}_$round") else tc }
+            unfinished = round == 5
 
             val assistantMsg = JSONObject().apply {
                 put("role", "assistant")
                 put("content", roundResult.text.ifBlank { JSONObject.NULL })
                 val tcArr = JSONArray()
-                roundResult.toolCalls.forEach { tc ->
+                calls.forEach { tc ->
                     tcArr.put(
                         JSONObject().apply {
                             put("id", tc.id)
                             put("type", "function")
                             put(
                                 "function",
-                                JSONObject().put("name", tc.name).put("arguments", tc.argumentsJson)
+                                JSONObject().put("name", tc.name).put("arguments", if (toolArguments(tc.argumentsJson) == null) "{}" else tc.argumentsJson.ifBlank { "{}" })
                             )
                         }
                     )
@@ -517,16 +548,16 @@ class ReadyAiService {
             }
             messages.put(assistantMsg)
 
-            for (tc in roundResult.toolCalls) {
+            for (tc in calls) {
                 currentCoroutineContext().ensureActive()
                 val runningChip = AiToolChip(id = tc.id, label = friendlyToolLabel(tc.name), status = "running")
                 allTools.add(runningChip)
                 onUpdate(textSb.toString(), reasonSb.toString(), allTools.toList())
 
-                val args = runCatching { JSONObject(tc.argumentsJson) }.getOrDefault(JSONObject())
                 val (summary, resultJson, failed) = try {
+                    val args = toolArguments(tc.argumentsJson) ?: throw IllegalArgumentException("The arguments are not valid JSON. Nothing was done: call the tool again.")
                     val (sum, res) = toolExecutor.executeTool(tc.name, args)
-                    if (tc.name != "list_records" && tc.name != "list_sync_conflicts") {
+                    if (tc.name !in READING_TOOLS) {
                         totalChanges++
                     }
                     Triple(sum, res, false)
@@ -556,8 +587,27 @@ class ReadyAiService {
             }
         }
 
+        // It could go on using tools: one more round to say what it found and did.
+        if (unfinished) {
+            val before = textSb.length
+            try {
+                executeLocalCompletionRound(base, aiConfig.localApiKey, model, messages, includeTools = false) { txt, rsn ->
+                    textSb.append(txt)
+                    reasonSb.append(rsn)
+                    onUpdate(textSb.toString(), reasonSb.toString(), allTools.toList())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+            if (textSb.length == before) textSb.append(if (before > 0) "\n\n" else "").append("I stopped here after many steps. Ask me to go on if something is missing.")
+        }
+        if (textSb.isBlank() && allTools.isEmpty()) throw IOException("The AI gave an empty answer. Try again.")
+
         AiTurnResult(
-            text = textSb.toString().ifBlank { "Updated your preparedness plan." },
+            text = textSb.toString().ifBlank {
+                if (totalChanges > 0) "Updated your preparedness plan." else "Nothing was changed, and the AI gave no answer. Try asking in another way."
+            },
             reasoning = reasonSb.toString(),
             tools = allTools,
             changesCount = totalChanges
@@ -708,18 +758,17 @@ class ReadyAiService {
                 if (includeTools && (resp.code == 400 || resp.code == 422) && errBody.contains("tool", ignoreCase = true)) {
                     return@executeUntilCancelled LocalRoundResult(text = "", toolCalls = emptyList(), toolsRejected = true)
                 }
-                val parsedErr = runCatching {
-                    JSONObject(errBody).optJSONObject("error")?.optString("message")
-                }.getOrNull()?.ifBlank { null }
+                val parsedErr = runCatching { JSONObject(errBody).errorText() }.getOrNull()
                 throw IOException(parsedErr ?: "Local AI provider error (HTTP ${resp.code})")
             }
 
             val contentType = resp.header("Content-Type").orEmpty()
             if (contentType.contains("application/json", ignoreCase = true)) {
                 val root = JSONObject(resp.body?.string().orEmpty())
+                root.errorText()?.let { throw IOException(it) }
                 val msg = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                val content = msg?.optString("content", "").orEmpty()
-                val reasoning = msg?.optString("reasoning_content", "").orEmpty()
+                val content = msg?.text("content").orEmpty()
+                val reasoning = msg?.text("reasoning_content").orEmpty()
                 if (content.isNotEmpty() || reasoning.isNotEmpty()) {
                     onDelta(content, reasoning)
                 }
@@ -731,9 +780,9 @@ class ReadyAiService {
                         val fn = tc.optJSONObject("function") ?: continue
                         toolCalls.add(
                             ParsedToolCall(
-                                id = tc.optString("id", "call_$i"),
-                                name = fn.optString("name", ""),
-                                argumentsJson = fn.optString("arguments", "{}")
+                                id = tc.text("id").ifBlank { "call_$i" },
+                                name = fn.text("name"),
+                                argumentsJson = fn.text("arguments").ifBlank { "{}" }
                             )
                         )
                     }
@@ -743,15 +792,17 @@ class ReadyAiService {
 
             val source = resp.body?.source() ?: throw IOException("Empty response from AI provider")
             val textAcc = StringBuilder()
-            val tcBuilders = linkedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>()
+            val tcBuilders = mutableListOf<Triple<StringBuilder, StringBuilder, StringBuilder>>()
+            val open = mutableMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>()
 
             while (!source.exhausted()) {
                 currentCoroutineContext().ensureActive()
                 val line = source.readUtf8Line() ?: break
                 if (!line.startsWith("data:")) continue
                 val payload = line.removePrefix("data:").trim()
-                if (payload.isEmpty() || payload == "[DONE]") break
+                if (payload == "[DONE]") break
                 val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+                chunk.errorText()?.let { throw IOException(it) }
                 val delta = chunk.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
 
                 val txt = if (delta.has("content") && !delta.isNull("content")) delta.optString("content", "") else ""
@@ -766,23 +817,23 @@ class ReadyAiService {
                     for (i in 0 until tcArr.length()) {
                         val tc = tcArr.optJSONObject(i) ?: continue
                         val idx = tc.optInt("index", i)
-                        val entry = tcBuilders.getOrPut(idx) {
-                            Triple(StringBuilder(), StringBuilder(), StringBuilder())
-                        }
-                        val idPart = tc.optString("id", "")
-                        if (idPart.isNotEmpty()) entry.first.append(idPart)
+                        val idPart = tc.text("id")
+                        // Some servers give every call the number 0: another id is another call.
+                        val entry = open[idx]?.takeIf { idPart.isEmpty() || it.first.isEmpty() || it.first.toString() == idPart }
+                            ?: Triple(StringBuilder(), StringBuilder(), StringBuilder()).also { open[idx] = it; tcBuilders.add(it) }
+                        if (entry.first.isEmpty()) entry.first.append(idPart)
                         val fn = tc.optJSONObject("function")
                         if (fn != null) {
-                            val namePart = fn.optString("name", "")
+                            val namePart = fn.text("name")
                             if (namePart.isNotEmpty()) entry.second.append(namePart)
-                            val argsPart = fn.optString("arguments", "")
+                            val argsPart = fn.text("arguments")
                             if (argsPart.isNotEmpty()) entry.third.append(argsPart)
                         }
                     }
                 }
             }
 
-            val parsedCalls = tcBuilders.values.mapIndexedNotNull { i, (idSb, nameSb, argsSb) ->
+            val parsedCalls = tcBuilders.mapIndexedNotNull { i, (idSb, nameSb, argsSb) ->
                 val fnName = nameSb.toString().trim()
                 if (fnName.isEmpty()) null else ParsedToolCall(
                     id = idSb.toString().ifBlank { "call_$i" },
@@ -819,10 +870,11 @@ class ReadyAiService {
         put(
             toolDef(
                 name = "list_records",
-                description = "Read records (with exact IDs and fields) from ANY Ready collection so you can inspect, update, or delete them.",
+                description = "Read records (with exact IDs and fields) from ANY Ready collection so you can inspect, update, or delete them. Gives at most 40 at a time: 'total' says how many there are, and 'next_offset' where to go on.",
                 props = JSONObject().apply {
                     put("collection", JSONObject().put("type", "string").put("enum", collectionsEnum))
                     put("query", JSONObject().put("type", "string").put("description", "Optional substring filter"))
+                    put("offset", JSONObject().put("type", "integer").put("description", "Skip this many records (next_offset of the last answer)"))
                 },
                 required = listOf("collection")
             )

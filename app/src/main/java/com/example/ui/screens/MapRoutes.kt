@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.rememberFilePicker
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -7,7 +8,6 @@ import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -479,7 +479,7 @@ internal fun RoutePanel(
             onToast("Saved $name")
         }
     }
-    val gpxFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gpx+xml")) { uri ->
+    val gpxFile = rememberFilePicker(ActivityResultContracts.CreateDocument("application/gpx+xml")) { uri ->
         if (uri != null) {
             val text = PictureRouter.toGpx(planner.name.ifBlank { "Route" }, planner.route)
             scope.launch {

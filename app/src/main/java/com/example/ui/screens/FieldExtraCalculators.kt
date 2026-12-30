@@ -79,11 +79,11 @@ private fun Hint(text: String) {
 @Composable
 internal fun RationingCalculatorCard(householdSettings: HouseholdSettings, metrics: ReadyDashboardMetrics?) {
     val statusColors = LocalFieldsteadStatusColors.current
-    var haveKcal by rememberSaveable { mutableStateOf(metrics?.foodHaveKcal?.takeIf { it > 0 }?.roundToInt()?.toString() ?: "100000") }
+    var haveKcal by rememberSaveable { mutableStateOf(metrics?.foodHaveKcal?.roundToInt()?.toString() ?: "100000") }
     var perDay by rememberSaveable {
         mutableStateOf(metrics?.foodPerDayKcal?.takeIf { it > 0 }?.roundToInt()?.toString() ?: householdSettings.kcalPerPerson.toString())
     }
-    var haveWater by rememberSaveable { mutableStateOf(metrics?.waterHaveL?.takeIf { it > 0 }?.roundToInt()?.toString() ?: "100") }
+    var haveWater by rememberSaveable { mutableStateOf(metrics?.waterHaveL?.roundToInt()?.toString() ?: "100") }
     var waterPerDay by rememberSaveable {
         mutableStateOf(
             metrics?.let { m -> if (m.targetDays > 0 && m.waterNeedL > 0) f1(m.waterNeedL / m.targetDays) else null }
@@ -349,10 +349,10 @@ internal fun BugOutRangeCalculatorCard(
 ) {
     val statusColors = LocalFieldsteadStatusColors.current
     val first = vehicles.firstOrNull()
-    var tank by rememberSaveable { mutableStateOf(first?.tankLiters?.takeIf { it > 0 }?.toString() ?: "60") }
+    var tank by rememberSaveable { mutableStateOf(first?.tankLiters?.takeIf { it > 0 }?.toString() ?: if (first == null) "60" else "") }
     var pct by rememberSaveable { mutableStateOf(first?.fuelPct?.toString() ?: "75") }
-    var cons by rememberSaveable { mutableStateOf("9") }
-    var extra by rememberSaveable { mutableStateOf("0") }
+    var cons by rememberSaveable { mutableStateOf(first?.fullConsumption?.let(::f1) ?: "9") }
+    var extra by rememberSaveable { mutableStateOf(first?.extraL?.toString() ?: "0") }
     val r = ReadyCalc.vehicleRange(tank.toDoubleOrNull() ?: 0.0, pct.toDoubleOrNull() ?: 0.0, cons.toDoubleOrNull() ?: 0.0, extra.toDoubleOrNull() ?: 0.0)
     ReadyCard(modifier = Modifier.fillMaxWidth().testTag("calc_card_range")) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -361,7 +361,9 @@ internal fun BugOutRangeCalculatorCard(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(vehicles) { v ->
                         FilterChip(selected = false, onClick = {
-                            tank = v.tankLiters.toString(); pct = v.fuelPct.toString()
+                            // What the plan does not say stays empty, rather than keeping another vehicle's.
+                            tank = v.tankLiters?.toString() ?: ""; pct = v.fuelPct.toString()
+                            cons = v.fullConsumption?.let(::f1) ?: ""; extra = v.extraL.toString()
                         }, label = { Text(v.name) })
                     }
                 }

@@ -287,7 +287,7 @@ object ReadyExportHelper {
                 medsByMember[m.id].orEmpty().forEach { med ->
                     val days = med.daysSupplyLeft()?.let { "~$it days left" }
                     writer.drawBullet(
-                        "Med: ${med.name} ${med.dose} — ${med.qty.toInt()} ${med.unit}" +
+                        "Med: ${med.name} ${med.dose} — ${com.example.ui.components.numberText(med.estimatedLeftToday())} ${med.unit}" +
                             listOfNotNull(days, med.expiryDate?.let { "Exp $it" }).joinToString(", ").let { if (it.isNotBlank()) " ($it)" else "" }
                     )
                 }
@@ -309,7 +309,7 @@ object ReadyExportHelper {
                     headline = "$activeTag${sc.scenario.name} (${sc.scenario.category.uppercase()} · ${sc.scenario.durationDays}d)",
                     detail = sc.scenario.description
                 )
-                sc.steps.take(12).forEach { st ->
+                sc.steps.forEach { st ->
                     val mark = if (st.done) "[x]" else "[ ]"
                     writer.drawBullet("$mark [${st.phaseLabel.uppercase()}] ${st.text}")
                 }
@@ -322,7 +322,7 @@ object ReadyExportHelper {
             payload.vehicles.forEach { v ->
                 writer.drawItem(
                     headline = "${v.name}${if (v.makeModel.isNotBlank()) " (${v.makeModel})" else ""}",
-                    detail = "Fuel: ${v.fuelPct}% ${v.fuelType} (~${v.estimatedRangeKm.toInt()} km)  •  Kit: ${if (v.hasKit) "Yes" else "No"}" +
+                    detail = "Fuel: ${v.fuelPct}% ${v.fuelType}${v.estimatedRangeKm?.let { " (~${it.toInt()} km)" } ?: ""}  •  Kit: ${if (v.hasKit) "Yes" else "No"}" +
                         (v.lastService?.let { "  •  Last service: $it" } ?: "")
                 )
             }

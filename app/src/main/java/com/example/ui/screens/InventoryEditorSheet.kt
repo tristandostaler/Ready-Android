@@ -66,19 +66,21 @@ fun InventoryEditorSheet(
     onDelete: (Long) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    /** What the household fills in for new supplies. */
+    fun default(field: String) = com.example.data.model.ReadyChoices.current.default("inventory", field)?.toString()?.takeIf { it.isNotBlank() }
     var name by remember { mutableStateOf(initialItem?.name ?: "") }
-    var category by remember { mutableStateOf(initialItem?.category ?: categories.firstOrNull() ?: "Food") }
+    var category by remember { mutableStateOf(initialItem?.category ?: default("category") ?: categories.firstOrNull() ?: "Food") }
     var quantityText by remember { mutableStateOf(initialItem?.let { com.example.ui.components.numberText(it.qty) } ?: "1") }
     var targetText by remember { mutableStateOf(com.example.ui.components.numberText(initialItem?.targetQty)) }
-    var unit by remember { mutableStateOf(initialItem?.unit ?: "pcs") }
-    var location by remember { mutableStateOf(initialItem?.location ?: "") }
-    var priority by remember { mutableStateOf(initialItem?.priority ?: "normal") }
+    var unit by remember { mutableStateOf(initialItem?.unit ?: default("unit") ?: "pcs") }
+    var location by remember { mutableStateOf(initialItem?.location ?: default("location").orEmpty()) }
+    var priority by remember { mutableStateOf(initialItem?.priority ?: default("priority") ?: "normal") }
     var caloriesText by remember { mutableStateOf(com.example.ui.components.numberText(initialItem?.caloriesPerUnit)) }
     var volumeText by remember { mutableStateOf(com.example.ui.components.numberText(initialItem?.volumeL)) }
     var expiryDate by remember { mutableStateOf(initialItem?.expiryDate) }
     var barcode by remember { mutableStateOf(initialItem?.barcode?.ifBlank { prefilledBarcode } ?: prefilledBarcode) }
     var notes by remember { mutableStateOf(initialItem?.notes ?: "") }
-    var batteryType by remember { mutableStateOf(initialItem?.batteryType) }
+    var batteryType by remember { mutableStateOf(if (initialItem == null) default("battery_type") else initialItem.batteryType) }
     var purchasedDate by remember { mutableStateOf(initialItem?.purchasedDate) }
     var costText by remember { mutableStateOf(initialItem?.costPerUnit?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
     var showPurchasedPicker by remember { mutableStateOf(false) }

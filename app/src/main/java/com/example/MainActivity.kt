@@ -134,6 +134,8 @@ class MainActivity : FragmentActivity() {
         }
         val route = intent?.getStringExtra(ReadyReminderScheduler.EXTRA_START_ROUTE)?.trim()
         if (!route.isNullOrBlank()) {
+            // Not again when Android rebuilds the screen.
+            intent?.removeExtra(ReadyReminderScheduler.EXTRA_START_ROUTE)
             pendingRouteState.value = route
         }
     }

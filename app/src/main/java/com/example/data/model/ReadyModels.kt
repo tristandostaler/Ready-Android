@@ -171,6 +171,10 @@ object ReadyDateUtil {
         return wholeDays(todayStart - start).coerceAtLeast(0L)
     }
 
+    /** Whether something was typed that is not a date: the Hub would refuse the whole record. */
+    fun isBadDate(text: String?): Boolean =
+        !text.isNullOrBlank() && (!Regex("\\d{4}-\\d{2}-\\d{2}").matches(text.trim()) || isoDateToMillis(text) == null)
+
     /** Days between two local midnights, which are an hour more or less than 24 h apart when the clocks changed in between. */
     private fun wholeDays(millis: Long): Long = Math.floorDiv(millis + TimeUnit.HOURS.toMillis(12), TimeUnit.DAYS.toMillis(1))
 }
@@ -233,7 +237,7 @@ data class ReadyInventoryItem(
         val daysLeft = daysUntilExpiration()
         return when {
             daysLeft != null && daysLeft < 0L -> InventoryStatus.EXPIRED
-            daysLeft != null && daysLeft <= 45L -> InventoryStatus.EXPIRING_SOON
+            daysLeft != null && daysLeft <= expiryWarnDays -> InventoryStatus.EXPIRING_SOON
             targetQty != null && targetQty > 0.0 && qty < targetQty -> InventoryStatus.LOW_STOCK
             else -> InventoryStatus.STOCKED
         }
@@ -271,6 +275,9 @@ data class ReadyInventoryItem(
     }
 
     companion object {
+        /** How many days ahead a supply counts as expiring: the household's setting, kept here by the preferences. */
+        @Volatile var expiryWarnDays: Int = 45
+
         val BATTERY_TYPES = listOf("AA", "AAA", "C", "D", "9V", "CR123A", "CR2032", "18650", "USB power bank", "Other")
 
         fun fromRecord(rec: ReadyRecordEntity): ReadyInventoryItem {

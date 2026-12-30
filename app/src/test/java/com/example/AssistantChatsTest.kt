@@ -126,7 +126,7 @@ class AssistantChatsTest {
         Thread.sleep(300)
         ShadowLooper.idleMainLooper()
         assertEquals("a stopped answer does not come back", false to "b0 ", turn(b)!!.let { it.isStreaming to it.text })
-        assertEquals(listOf("b"), runBlocking { repo.observeAiMessages(b).first() }.map { it.content })
+        assertEquals("only what was there when it was stopped is kept", listOf("b", "b0 "), runBlocking { repo.observeAiMessages(b).first() }.map { it.content })
         vm.selectAiChat(a)
         assertTrue(vm.unreadAiChats.value.isEmpty())
     }

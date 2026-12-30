@@ -120,7 +120,8 @@ class ManualTexts(context: Context, private val scope: CoroutineScope, private v
 
         private fun stamp(f: File) = "${f.length()}-${f.lastModified()}"
         /** A number of its own for each file: manuals are even, receipts odd. */
-        private fun idOf(name: String) = name.substringAfter('_').toLong() * 2 + if (name.startsWith("doc_")) 1 else 0
-        private fun nameOf(id: Long) = (if (id % 2 == 1L) "doc_" else "manual_") + id / 2
+        internal fun idOf(name: String) = name.substringAfter('_').toLong() * 2 + if (name.startsWith("doc_")) 1 else 0
+        /** Also for files of records the Hub has not numbered yet, whose ids are negative. */
+        internal fun nameOf(id: Long) = (if (id.mod(2L) == 1L) "doc_" else "manual_") + Math.floorDiv(id, 2L)
     }
 }

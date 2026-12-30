@@ -82,7 +82,7 @@ class HomeAssistantAuthClient {
             val defaultPort = (parsed.scheme.equals("https", true) && parsed.port == 443) ||
                 (parsed.scheme.equals("http", true) && parsed.port == 80)
             val portPart = if (defaultPort) "" else ":${parsed.port}"
-            return "${parsed.scheme.lowercase()}://${parsed.host}$portPart"
+            return "${parsed.scheme.lowercase()}://${if (':' in parsed.host) "[${parsed.host}]" else parsed.host}$portPart"
         }
 
         /**

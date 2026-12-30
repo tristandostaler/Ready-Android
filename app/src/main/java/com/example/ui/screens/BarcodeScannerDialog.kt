@@ -105,9 +105,15 @@ fun BarcodeScannerDialog(
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
     val barcodeScanner = remember { BarcodeScanning.getClient() }
 
+    val provider = remember { arrayOfNulls<ProcessCameraProvider>(1) }
+    val closed = remember { AtomicBoolean(false) }
+
     DisposableEffect(Unit) {
         onDispose {
+            closed.set(true)
             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+            // The camera follows the page behind this dialog: without this it stays on until that page is left.
+            runCatching { provider[0]?.unbindAll() }
             runCatching { barcodeScanner.close() }
             runCatching { analyzerExecutor.shutdown() }
         }
@@ -193,8 +199,8 @@ fun BarcodeScannerDialog(
                                 }
                                 val providerFuture = ProcessCameraProvider.getInstance(ctx)
                                 providerFuture.addListener({
-                                    runCatching {
-                                        val provider = providerFuture.get()
+                                    if (!closed.get()) runCatching {
+                                        val cameras = providerFuture.get().also { provider[0] = it }
                                         val preview = Preview.Builder().build().also {
                                             it.surfaceProvider = previewView.surfaceProvider
                                         }
@@ -222,8 +228,8 @@ fun BarcodeScannerDialog(
                                                 imageProxy.close()
                                             }
                                         }
-                                        provider.unbindAll()
-                                        boundCamera = provider.bindToLifecycle(
+                                        cameras.unbindAll()
+                                        boundCamera = cameras.bindToLifecycle(
                                             lifecycleOwner,
                                             CameraSelector.DEFAULT_BACK_CAMERA,
                                             preview,

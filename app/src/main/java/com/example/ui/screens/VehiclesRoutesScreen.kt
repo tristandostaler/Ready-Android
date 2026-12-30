@@ -99,9 +99,10 @@ fun VehiclesRoutesScreen(
         name: String,
         makeModel: String,
         fuelType: String,
-        tankLiters: Double,
+        tankLiters: Double?,
         fuelPct: Int,
-        rangeKm: Double,
+        rangeKm: Double?,
+        rangeChanged: Boolean,
         hasKit: Boolean,
         lastService: String?,
         notes: String
@@ -230,7 +231,7 @@ fun VehiclesRoutesScreen(
                                                 val sub = listOfNotNull(
                                                     v.makeModel.takeIf { it.isNotBlank() },
                                                     v.fuelType.replaceFirstChar { it.uppercase() },
-                                                    if (v.tankLiters > 0) "${v.tankLiters.roundToInt()}L tank" else null
+                                                    if ((v.tankLiters ?: 0.0) > 0) "${v.tankLiters?.roundToInt()}L tank" else null
                                                 ).joinToString(" · ")
                                                 if (sub.isNotBlank()) {
                                                     Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -251,10 +252,7 @@ fun VehiclesRoutesScreen(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            ReadyBadge(
-                                                text = "~${v.estimatedRangeKm.roundToInt()} km left",
-                                                tone = tone
-                                            )
+                                            v.estimatedRangeKm?.let { ReadyBadge(text = "~${it.roundToInt()} km left", tone = tone) }
                                             ReadyBadge(
                                                 text = if (v.hasKit) "Car kit stocked" else "No car kit",
                                                 tone = if (v.hasKit) ReadyTone.GREEN else ReadyTone.YELLOW
@@ -280,9 +278,12 @@ fun VehiclesRoutesScreen(
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             Spacer(Modifier.width(8.dp))
+                                            var draftPct by remember(v.id, v.fuelPct) { mutableStateOf(v.fuelPct.toFloat()) }
                                             Slider(
-                                                value = v.fuelPct.toFloat(),
-                                                onValueChange = { onUpdateVehicleFuel(v.id, it.roundToInt()) },
+                                                value = draftPct,
+                                                onValueChange = { draftPct = it },
+                                                // Saved once, when the finger is lifted.
+                                                onValueChangeFinished = { if (draftPct.roundToInt() != v.fuelPct) onUpdateVehicleFuel(v.id, draftPct.roundToInt()) },
                                                 valueRange = 0f..100f,
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -420,9 +421,9 @@ fun VehiclesRoutesScreen(
         var name by remember(target?.id) { mutableStateOf(target?.name ?: "") }
         var makeModel by remember(target?.id) { mutableStateOf(target?.makeModel ?: "") }
         var fuelType by remember(target?.id) { mutableStateOf(target?.fuelType ?: "gasoline") }
-        var tankLiters by remember(target?.id) { mutableStateOf(target?.tankLiters?.toString() ?: "55") }
+        var tankLiters by remember(target?.id) { mutableStateOf(com.example.ui.components.numberText(target?.tankLiters)) }
         var fuelPct by remember(target?.id) { mutableStateOf(target?.fuelPct?.toString() ?: "80") }
-        var rangeKm by remember(target?.id) { mutableStateOf(target?.rangeKm?.roundToInt()?.toString() ?: "550") }
+        var rangeKm by remember(target?.id) { mutableStateOf(target?.rangeKm?.roundToInt()?.toString() ?: "") }
         var hasKit by remember(target?.id) { mutableStateOf(target?.hasKit ?: true) }
         var lastService by remember(target?.id) { mutableStateOf(target?.lastService ?: "") }
         var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
@@ -474,6 +475,7 @@ fun VehiclesRoutesScreen(
                             onValueChange = { lastService = it },
                             label = { Text("Last Service") },
                             placeholder = { Text("YYYY-MM-DD") },
+                            isError = com.example.data.model.ReadyDateUtil.isBadDate(lastService),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -491,16 +493,19 @@ fun VehiclesRoutesScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = name.isNotBlank(),
+                    enabled = name.isNotBlank() && !com.example.data.model.ReadyDateUtil.isBadDate(lastService),
                     onClick = {
+                        // Untouched figures keep what the plan has: the range shown is rounded, and worked out from the consumption.
+                        val sameRange = target != null && rangeKm == (target.rangeKm?.roundToInt()?.toString() ?: "") && tankLiters == com.example.ui.components.numberText(target.tankLiters)
                         onSaveVehicle(
                             target?.id,
                             name,
                             makeModel,
                             fuelType,
-                            tankLiters.toDoubleOrNull() ?: 55.0,
+                            tankLiters.toDoubleOrNull(),
                             (fuelPct.toIntOrNull() ?: 75).coerceIn(0, 100),
-                            rangeKm.toDoubleOrNull() ?: 500.0,
+                            rangeKm.toDoubleOrNull(),
+                            !sameRange,
                             hasKit,
                             lastService.ifBlank { null },
                             notes
@@ -600,7 +605,7 @@ fun VehiclesRoutesScreen(
                                 when {
                                     positionError -> "Not a position. Try 45.5017, -73.5673 · 42.36N 71.06W · 45°30'N 73°34'W · 18T XR 11 34"
                                     parsed != null -> "= ${formatLatLon(parsed.first, parsed.second)}"
-                                    else -> "Empty = not shown on the map"
+                                    else -> "Required. To find an address, search for it on Offline maps"
                                 }
                             )
                         },
@@ -621,7 +626,7 @@ fun VehiclesRoutesScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = name.isNotBlank() && !positionError,
+                    enabled = name.isNotBlank() && parsed != null,
                     onClick = {
                         onSaveWaypoint(
                             target?.id,

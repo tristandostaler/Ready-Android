@@ -98,6 +98,7 @@ fun InventoryScreen(
     androidx.compose.runtime.LaunchedEffect(preselectedCategory) {
         if (!preselectedCategory.isNullOrBlank()) {
             selectedCategory = preselectedCategory
+            searchQuery = ""
             onConsumePreselect()
         }
     }

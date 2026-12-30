@@ -94,7 +94,7 @@ import kotlin.math.roundToInt
 
 private val ScenarioPhases = ScenarioPhase.ORDERED
 // Same values as the Hub's scenarios schema (anything else makes the Hub reject the change).
-private val ScenarioCategories = listOf("natural", "infrastructure", "health", "economic", "security", "personal")
+private val ScenarioCategories get() = com.example.data.model.ReadyChoices.current.values("scenario_category")
 private val ScenarioStrategies = listOf("shelter-in-place", "evacuate", "either")
 private val ScenarioIcons = listOf("⚠️", "⚡", "❄️", "🔥", "🌊", "🌪️", "🌋", "🩺", "🚗", "📡")
 

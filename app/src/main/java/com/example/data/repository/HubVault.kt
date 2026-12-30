@@ -259,8 +259,8 @@ class HubVault(
 
     /** Saves a readable, unprotected copy where the user chose. */
     suspend fun export(f: VaultFile, to: Uri): Result<Unit> = attempt {
-        val s = current()
         try {
+            val s = current()
             transfer { copyTo(s, f, resolver.openOutputStream(to, "w") ?: throw IllegalStateException("Could not write to that place")) }
         } catch (e: Throwable) {
             runCatching { android.provider.DocumentsContract.deleteDocument(resolver, to) }

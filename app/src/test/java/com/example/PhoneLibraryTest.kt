@@ -409,6 +409,8 @@ class PhoneLibraryTest {
         val f = large()
         hub.size = f.length()
         val doc = lib.import(uri(f), false)
+        // Importing starts the queue too: were that still running, it would go on sending beside the app opened below.
+        until("read") { lib.item(doc.id)!!.fulltext !in setOf("queued", "working") }
         hub.refuse = { hub.got.size() > 3_000_000 }
         lib.send(listOf(doc.id))
         until("waiting") { lib.item(doc.id)!!.sendError == "Waiting for the Hub" }

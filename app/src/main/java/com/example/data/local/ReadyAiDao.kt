@@ -28,6 +28,9 @@ interface ReadyAiDao {
     @Query("UPDATE ai_chats SET hubChatId = :hubChatId, updatedAtMillis = :updatedAt WHERE id = :chatId")
     suspend fun updateHubChatId(chatId: Long, hubChatId: Long?, updatedAt: Long)
 
+    @Query("UPDATE ai_chats SET hubChatId = NULL WHERE hubChatId IS NOT NULL")
+    suspend fun forgetHubChats()
+
     @Query("DELETE FROM ai_chats WHERE id = :chatId")
     suspend fun deleteChat(chatId: Long)
 

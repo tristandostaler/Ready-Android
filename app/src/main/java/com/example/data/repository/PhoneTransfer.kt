@@ -291,7 +291,7 @@ class PhoneTransfer(
     }
 
     internal fun chatJson(chat: AiChatEntity, messages: List<AiMessageEntity>) = JSONObject()
-        .put("title", chat.title).put("source", chat.source).put("hubChatId", chat.hubChatId ?: JSONObject.NULL)
+        .put("title", chat.title).put("source", chat.source)
         .put("updatedAtMillis", chat.updatedAtMillis)
         .put("messages", JSONArray(messages.map { m ->
             JSONObject().put("role", m.role).put("content", m.content).put("reasoning", m.reasoning).put("toolsJson", m.toolsJson)
@@ -303,7 +303,8 @@ class PhoneTransfer(
         val dao = db.readyAiDao()
         val chat = AiChatEntity(
             title = c.getString("title"), source = c.getString("source"),
-            hubChatId = if (c.isNull("hubChatId")) null else c.getLong("hubChatId"), updatedAtMillis = c.getLong("updatedAtMillis")
+            hubChatId = null, // this phone may use another Hub, where that number is another chat
+            updatedAtMillis = c.getLong("updatedAtMillis")
         )
         return db.withTransaction {
             if (dao.getAllChats().any { it.title == chat.title && it.updatedAtMillis == chat.updatedAtMillis }) return@withTransaction false

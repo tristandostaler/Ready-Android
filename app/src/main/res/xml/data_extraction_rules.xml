@@ -1,19 +1,18 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  datastore/ holds the preferences: the Hub's passcode and session, the Home Assistant sign-in, the AI key, and whether this phone
+  shares its position. They never leave the phone: a new one connects again and starts sharing only when told to.
+  The cloud takes 25 MB in all and nothing when there is more, so maps, manuals and scans would keep the plan itself out of it.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="datastore/" />
+        <exclude domain="file" path="map_tiles/" />
+        <exclude domain="file" path="local_maps/" />
+        <exclude domain="file" path="hub_files/" />
+        <exclude domain="file" path="doc_vault/" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="datastore/" />
     </device-transfer>
-    -->
 </data-extraction-rules>

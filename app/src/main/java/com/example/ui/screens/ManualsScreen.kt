@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
+import com.example.ui.components.rememberFilePicker
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import com.example.data.model.ReadyDateUtil
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -125,14 +128,14 @@ private fun buildGroups(
     }.sortedWith(compareBy<EquipmentGroup> { it.key == "none" }.thenBy { it.title.lowercase() })
 }
 
-private fun readPicked(context: Context, uri: Uri): Triple<ByteArray, String, String>? = runCatching {
+private suspend fun readPicked(context: Context, uri: Uri): Triple<ByteArray, String, String>? = withContext(Dispatchers.IO) { runCatching {
     val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
         if (c.moveToFirst()) c.getString(0) else null
     } ?: "file"
     val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
     Triple(bytes, name, mime)
-}.getOrNull()
+}.getOrNull() }
 
 /** Snippets come back with matches wrapped in **…**. */
 internal fun boldStars(text: String): AnnotatedString = buildAnnotatedString {
@@ -182,8 +185,9 @@ fun ManualsScreen(
     var viewing by remember { mutableStateOf<Triple<String, File, Int>?>(null) }
     var detailManual by remember { mutableStateOf<ReadyManual?>(null) }
     var editingDoc by remember { mutableStateOf<ReadyEquipmentDoc?>(null) }
-    var docUploadTarget by remember { mutableStateOf<ReadyEquipmentDoc?>(null) }
-    var newDocFor by remember { mutableStateOf<EquipmentGroup?>(null) }
+    // Kept while the file is chosen, also when Android closes the app behind the picker: the receipt, or the group of a new one.
+    var docUploadTarget by rememberSaveable { mutableStateOf<Long?>(null) }
+    var newDocFor by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(hubConnected, isOnline) { if (hubConnected && isOnline) onRefreshStatus() }
 
@@ -205,21 +209,26 @@ fun ManualsScreen(
         }
     }
 
-    val manualPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        uris.forEach { uri -> readPicked(context, uri)?.let { (bytes, name, _) -> onUploadManual(bytes, name) } }
+    val manualPicker = rememberFilePicker(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        scope.launch {
+            uris.forEach { uri -> readPicked(context, uri)?.let { (bytes, name, _) -> onUploadManual(bytes, name) } ?: onToast("Could not read the file") }
+        }
     }
-    val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val picked = readPicked(context, uri) ?: return@rememberLauncherForActivityResult
+    val docPicker = rememberFilePicker(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberFilePicker
         val target = docUploadTarget
         val group = newDocFor
-        if (target != null) {
-            onUploadDocFile(picked.first, picked.second, picked.third, target.id, null, null, null)
-        } else {
-            val coll = group?.key?.takeIf { it.contains(':') && !it.startsWith("manual:") }?.substringBefore(':')
-            val itemId = group?.key?.takeIf { coll != null }?.substringAfter(':')?.toLongOrNull()
-            val manualId = group?.key?.takeIf { it.startsWith("manual:") }?.substringAfter(':')?.toLongOrNull()
-            onUploadDocFile(picked.first, picked.second, picked.third, null, coll, itemId, manualId)
+        scope.launch {
+            val picked = readPicked(context, uri)
+            if (picked == null) onToast("Could not read the file")
+            else if (target != null) {
+                onUploadDocFile(picked.first, picked.second, picked.third, target, null, null, null)
+            } else {
+                val coll = group?.takeIf { it.contains(':') && !it.startsWith("manual:") }?.substringBefore(':')
+                val itemId = group?.takeIf { coll != null }?.substringAfter(':')?.toLongOrNull()
+                val manualId = group?.takeIf { it.startsWith("manual:") }?.substringAfter(':')?.toLongOrNull()
+                onUploadDocFile(picked.first, picked.second, picked.third, null, coll, itemId, manualId)
+            }
         }
         docUploadTarget = null
         newDocFor = null
@@ -406,7 +415,7 @@ fun ManualsScreen(
                                         )
                                     }) { Text("+ Receipt / warranty") }
                                     if (canUseHub && g.key != "none") {
-                                        TextButton(onClick = { newDocFor = g; docUploadTarget = null; docPicker.launch(arrayOf("application/pdf", "image/*", "message/rfc822", "text/*")) }) { Text("Upload file") }
+                                        TextButton(onClick = { newDocFor = g.key; docUploadTarget = null; docPicker.launch(arrayOf("application/pdf", "image/*", "message/rfc822", "text/*")) }) { Text("Upload file") }
                                     }
                                 }
                             }
@@ -444,10 +453,10 @@ fun ManualsScreen(
             equipment = equipment,
             manuals = manuals,
             canUseHub = canUseHub,
-            onSave = { updated -> onSaveDoc(d.id.takeIf { it > 0 }, updated); editingDoc = null },
-            onDelete = if (d.id > 0) ({ onDeleteDoc(d.id); editingDoc = null }) else null,
+            onSave = { updated -> onSaveDoc(d.id.takeIf { it != 0L }, updated); editingDoc = null },
+            onDelete = if (d.id != 0L) ({ onDeleteDoc(d.id); editingDoc = null }) else null,
             onAttachFile = if (d.id > 0 && canUseHub) ({
-                docUploadTarget = d; newDocFor = null
+                docUploadTarget = d.id; newDocFor = null
                 docPicker.launch(arrayOf("application/pdf", "image/*", "message/rfc822", "text/*"))
             }) else null,
             onDismiss = { editingDoc = null }
@@ -645,7 +654,7 @@ private fun EquipmentDocDialog(
     var manualMenu by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (doc.id > 0) "Receipt / warranty" else "Add receipt / warranty") },
+        title = { Text(if (doc.id != 0L) "Receipt / warranty" else "Add receipt / warranty") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(d.name, { d = d.copy(name = it) }, label = { Text("Name *") }, modifier = Modifier.fillMaxWidth())
@@ -665,7 +674,7 @@ private fun EquipmentDocDialog(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(d.purchaseDate ?: "", { d = d.copy(purchaseDate = it.ifBlank { null }) }, label = { Text("Bought (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(d.purchaseDate ?: "", { d = d.copy(purchaseDate = it.ifBlank { null }) }, label = { Text("Bought (YYYY-MM-DD)") }, isError = ReadyDateUtil.isBadDate(d.purchaseDate), singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(priceText, { priceText = com.example.ui.components.decimalInput(it) }, label = { Text("Price") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
                 }
                 OutlinedTextField(d.store, { d = d.copy(store = it) }, label = { Text("Store") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -673,7 +682,7 @@ private fun EquipmentDocDialog(
                     OutlinedTextField(d.orderNumber, { d = d.copy(orderNumber = it) }, label = { Text("Order #") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(d.serialNumber, { d = d.copy(serialNumber = it) }, label = { Text("Serial #") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
-                OutlinedTextField(d.warrantyUntil ?: "", { d = d.copy(warrantyUntil = it.ifBlank { null }) }, label = { Text("Warranty until (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(d.warrantyUntil ?: "", { d = d.copy(warrantyUntil = it.ifBlank { null }) }, label = { Text("Warranty until (YYYY-MM-DD)") }, isError = ReadyDateUtil.isBadDate(d.warrantyUntil), singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(d.warrantyProvider, { d = d.copy(warrantyProvider = it) }, label = { Text("Warranty provider") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(d.claimContact, { d = d.copy(claimContact = it) }, label = { Text("How to claim") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(d.coverage, { d = d.copy(coverage = it) }, label = { Text("Coverage") }, minLines = 2, modifier = Modifier.fillMaxWidth())
@@ -687,7 +696,10 @@ private fun EquipmentDocDialog(
             }
         },
         confirmButton = {
-            Button(enabled = d.name.isNotBlank(), onClick = { onSave(d.copy(price = priceText.toDoubleOrNull())) }) { Text("Save") }
+            Button(
+                enabled = d.name.isNotBlank() && !ReadyDateUtil.isBadDate(d.purchaseDate) && !ReadyDateUtil.isBadDate(d.warrantyUntil),
+                onClick = { onSave(d.copy(price = priceText.toDoubleOrNull(), purchaseDate = d.purchaseDate?.trim(), warrantyUntil = d.warrantyUntil?.trim())) }
+            ) { Text("Save") }
         },
         dismissButton = {
             Row {

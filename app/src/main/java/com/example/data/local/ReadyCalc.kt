@@ -68,6 +68,20 @@ object ReadyCalc {
     /** Rain collected from a roof: area × rainfall × runoff efficiency. Returns liters. */
     fun rainwaterLiters(areaM2: Double, rainMm: Double, efficiency: Double): Double = areaM2 * rainMm * efficiency
 
+    /** Heat index in °F (NWS Rothfusz regression with its adjustments), as on the Hub. */
+    fun heatIndexF(tempF: Double, humidity: Double): Double {
+        val simple = 0.5 * (tempF + 61 + (tempF - 68) * 1.2 + humidity * 0.094)
+        if ((simple + tempF) / 2 < 80) return simple
+        val hi = -42.379 + 2.04901523 * tempF + 10.14333127 * humidity - 0.22475541 * tempF * humidity -
+            0.00683783 * tempF * tempF - 0.05481717 * humidity * humidity + 0.00122874 * tempF * tempF * humidity +
+            0.00085282 * tempF * humidity * humidity - 0.00000199 * tempF * tempF * humidity * humidity
+        return when {
+            humidity < 13 && tempF in 80.0..112.0 -> hi - ((13 - humidity) / 4) * kotlin.math.sqrt((17 - kotlin.math.abs(tempF - 95)) / 17)
+            humidity > 85 && tempF in 80.0..87.0 -> hi + ((humidity - 85) / 10) * ((87 - tempF) / 5)
+            else -> hi
+        }
+    }
+
     // ---------------------------------------------------------------- vehicles
 
     data class Range(val liters: Double, val km: Int, val miles: Int)

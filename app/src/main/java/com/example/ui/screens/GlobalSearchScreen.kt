@@ -116,6 +116,8 @@ fun GlobalSearchScreen(
     onBack: () -> Unit,
     library: List<com.example.data.model.LibraryItem> = emptyList(),
     onOpenLibrary: (String) -> Unit = {},
+    /** The vault lock is on and closed: people, medications, documents and cash are left out. */
+    vaultClosed: Boolean = false,
     onOpenSupplies: () -> Unit,
     onOpenList: (Long) -> Unit,
     onOpenScenario: (Long) -> Unit,
@@ -265,7 +267,7 @@ fun GlobalSearchScreen(
                         key = "med_${med.id}",
                         category = "People & Meds",
                         title = med.name,
-                        subtitle = "${med.dose} · ${med.qty.toInt()} ${med.unit}",
+                        subtitle = "${med.dose} · ${com.example.ui.components.numberText(med.estimatedLeftToday())} ${med.unit}",
                         icon = Icons.Filled.Groups,
                         tone = ReadyTone.RED,
                         onOpen = onOpenHousehold
@@ -356,7 +358,7 @@ fun GlobalSearchScreen(
                         key = "veh_${v.id}",
                         category = "Vehicles",
                         title = v.name,
-                        subtitle = "${v.makeModel.ifBlank { v.fuelType }} · ${v.fuelPct}% fuel (~${v.estimatedRangeKm.toInt()} km)",
+                        subtitle = "${v.makeModel.ifBlank { v.fuelType }} · ${v.fuelPct}% fuel${v.estimatedRangeKm?.let { " (~${it.toInt()} km)" } ?: ""}",
                         icon = Icons.Filled.DirectionsCar,
                         tone = ReadyTone.GREEN,
                         onOpen = onOpenVehicles
@@ -525,7 +527,7 @@ fun GlobalSearchScreen(
                             FieldEmptyState(
                                 icon = Icons.Filled.Search,
                                 title = "No matches for \"$query\"",
-                                subtitle = "Try a shorter keyword, category name, or frequency."
+                                subtitle = if (vaultClosed) "People, medications, documents and cash are locked: open their page to unlock them." else "Try a shorter keyword, category name, or frequency."
                             )
                         }
                     } else {

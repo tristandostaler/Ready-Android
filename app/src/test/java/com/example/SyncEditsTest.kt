@@ -7,6 +7,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FieldsteadDatabase
 import com.example.data.local.ThemePreferences
+import com.example.data.model.DocumentAttachmentEntity
 import com.example.data.model.MutationOp
 import com.example.data.model.ReadyCollections
 import com.example.data.repository.FieldsteadRepository
@@ -294,5 +295,64 @@ class SyncEditsTest {
         assertEquals(30, prefs.getHouseholdSettingsSnapshot().targetDays)
         assertEquals(0, repo.pendingPlanSettings().length())
         assertNotNull(before); assertFalse(before.targetDays == 30)
+    }
+
+    /** A list changed here and deleted on the Hub, with something new in it. */
+    private suspend fun listInConflict(): Long {
+        add(lists, "name" to "Bag")
+        sync()
+        val list = here(lists).single().getLong("id")
+        add(items, "list_id" to list, "name" to "Torch")
+        sync()
+        patch(lists, list, "name" to "Big bag")
+        rows.clear()
+        sync()
+        return db.syncConflictDao().getAll().single { it.collection == lists }.id
+    }
+
+    @Test
+    fun `keeping a list that the hub deleted keeps what is in it`() = runBlocking {
+        repo.resolveConflictUseLocal(listInConflict()).getOrThrow()
+        sync()
+        assertEquals("Big bag", hub(lists).single().getString("name"))
+        assertEquals("Torch", hub(items).single().getString("name"))
+        assertEquals(hub(lists).single().getLong("id"), hub(items).single().getLong("list_id"))
+        sync()
+        allSent()
+        assertEquals(1, here(items).size)
+    }
+
+    @Test
+    fun `accepting that the hub deleted a list leaves nothing of it`() = runBlocking {
+        repo.resolveConflictUseHub(listInConflict()).getOrThrow()
+        assertEquals(0, db.readyRecordDao().getAllForCollection(lists).size + db.readyRecordDao().getAllForCollection(items).size)
+        sync()
+        assertEquals(0, rows.size)
+        allSent()
+    }
+
+    @Test
+    fun `quick taps on the stock add up`() = runBlocking {
+        val id = add("inventory", "name" to "Water", "qty" to 0.1)
+        repo.addToStock(id, 0.2)
+        sync()
+        repo.addToStock(id, 1.0)
+        repo.addToStock(id, 1.0)
+        assertEquals(2.3, here("inventory").single().getDouble("qty"), 0.0)
+        repo.addToStock(id, -5.0)
+        assertEquals(0.0, here("inventory").single().getDouble("qty"), 0.0)
+    }
+
+    @Test
+    fun `the scans of a deleted document stay as long as it can be brought back`() = runBlocking {
+        val id = add("documents", "title" to "Passport")
+        db.documentAttachmentDao().insert(DocumentAttachmentEntity(documentId = id, displayName = "scan.jpg", mimeType = "image/jpeg", localFileName = "none.jpg"))
+        repo.deleteRecordOfflineFirst("documents", id)
+        repo.dropDeletedScans()
+        repo.revertHistoryEntry(db.recordHistoryDao().getRecent().first { it.op == MutationOp.DELETE }.id).getOrThrow()
+        assertEquals("scan.jpg", db.documentAttachmentDao().getForDocument(here("documents").single().getLong("id")).single().displayName)
+        repo.deleteRecordOfflineFirst("documents", here("documents").single().getLong("id"))
+        repo.clearHistory()
+        assertEquals(0, db.documentAttachmentDao().getAll().size)
     }
 }

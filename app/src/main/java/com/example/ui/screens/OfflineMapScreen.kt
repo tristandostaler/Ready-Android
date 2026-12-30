@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.rememberFilePicker
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -403,7 +404,7 @@ fun OfflineMapScreen(
             log2(minOf(size.width / 256.0 / (lonToMx(b[2]) - lonToMx(b[0])).coerceAtLeast(1e-9), size.height / 256.0 / (latToMy(b[1]) - latToMy(b[3])).coerceAtLeast(1e-9))).toFloat().coerceIn(2f, 14f)
         }
     }
-    val pickMapFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val pickMapFile = rememberFilePicker(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val display = runCatching {
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->

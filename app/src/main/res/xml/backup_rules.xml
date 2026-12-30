@@ -1,13 +1,9 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
--->
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older: see data_extraction_rules.xml, which says the same for newer ones. -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="file" path="datastore/" />
+    <exclude domain="file" path="map_tiles/" />
+    <exclude domain="file" path="local_maps/" />
+    <exclude domain="file" path="hub_files/" />
+    <exclude domain="file" path="doc_vault/" />
 </full-backup-content>

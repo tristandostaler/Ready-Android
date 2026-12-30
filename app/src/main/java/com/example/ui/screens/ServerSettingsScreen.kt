@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.rememberFilePicker
 import android.Manifest
 import android.content.Intent
 import android.os.Build
@@ -178,6 +179,8 @@ fun ServerSettingsScreen(
     onSyncNow: () -> Unit,
     onDisconnect: () -> Unit,
     onDiscardMutation: (PendingMutationEntity) -> Unit,
+    /** Asks for the vault lock, when it is closed, before a backup is made. */
+    beforeBackup: (() -> Unit) -> Unit = { it() },
     onExportBackup: ((String) -> Unit) -> Unit,
     onImportBackup: (String) -> Unit,
     onRestoreStarterData: () -> Unit,
@@ -286,51 +289,48 @@ fun ServerSettingsScreen(
         }
     }
 
-    val savePlainBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
+    fun saveBackup(uri: android.net.Uri?, saved: String, failed: String) {
         val payload = pendingFileExportText
         pendingFileExportText = null
-        if (uri != null && !payload.isNullOrBlank()) {
-            scope.launch {
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(payload) }
-                        true
-                    }.getOrDefault(false)
-                }
-                Toast.makeText(
-                    context,
-                    if (ok) "Backup saved to file" else "Could not write backup file",
-                    Toast.LENGTH_SHORT
-                ).show()
+        if (uri == null) return
+        scope.launch {
+            val ok = !payload.isNullOrBlank() && withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openOutputStream(uri)!!.bufferedWriter().use { it.write(payload) } }.isSuccess
             }
+            // An empty file would look like a backup.
+            if (!ok) withContext(Dispatchers.IO) { runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) } }
+            Toast.makeText(context, if (ok) saved else failed, Toast.LENGTH_SHORT).show()
         }
     }
 
-    val saveEncryptedBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
-        val payload = pendingFileExportText
-        pendingFileExportText = null
-        if (uri != null && !payload.isNullOrBlank()) {
-            scope.launch {
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(payload) }
-                        true
-                    }.getOrDefault(false)
+    /** As a file: Android refuses to hand over a text the size of a whole plan. */
+    fun shareBackup(text: String, extension: String) {
+        scope.launch {
+            val shared = runCatching {
+                val uri = withContext(Dispatchers.IO) {
+                    val dir = java.io.File(context.cacheDir, "share").apply { mkdirs() }
+                    dir.listFiles().orEmpty().filter { it.name.startsWith("ready_backup_") }.forEach { it.delete() }
+                    val f = java.io.File(dir, "ready_backup_${ReadyDateUtil.todayIso()}.$extension").apply { writeText(text) }
+                    androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", f)
                 }
-                Toast.makeText(
-                    context,
-                    if (ok) "Encrypted backup saved (.ready-enc)" else "Could not write encrypted backup",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = if (extension == "json") "application/json" else "application/octet-stream"
+                    putExtra(Intent.EXTRA_SUBJECT, "Ready Backup — ${householdSettings.householdName}")
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = android.content.ClipData.newRawUri("", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(send, "Share Ready Backup"))
+            }.isSuccess
+            if (!shared) Toast.makeText(context, "Could not share the backup", Toast.LENGTH_SHORT).show()
         }
     }
 
-    val openBackupLauncher = rememberLauncherForActivityResult(
+    val savePlainBackupLauncher = rememberFilePicker(ActivityResultContracts.CreateDocument("application/json")) { uri -> saveBackup(uri, "Backup saved to file", "Could not write backup file") }
+
+    val saveEncryptedBackupLauncher = rememberFilePicker(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> saveBackup(uri, "Encrypted backup saved (.ready-enc)", "Could not write encrypted backup") }
+
+    val openBackupLauncher = rememberFilePicker(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
@@ -1751,9 +1751,11 @@ fun ServerSettingsScreen(
                             ) {
                                 Button(
                                     onClick = {
-                                        onExportBackup { json ->
-                                            pendingFileExportText = json
-                                            savePlainBackupLauncher.launch("ready_backup_${ReadyDateUtil.todayIso()}.json")
+                                        beforeBackup {
+                                            onExportBackup { json ->
+                                                pendingFileExportText = json
+                                                savePlainBackupLauncher.launch("ready_backup_${ReadyDateUtil.todayIso()}.json")
+                                            }
                                         }
                                     },
                                     shape = RoundedCornerShape(10.dp),
@@ -1767,16 +1769,7 @@ fun ServerSettingsScreen(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        onExportBackup { json ->
-                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "application/json"
-                                                putExtra(Intent.EXTRA_SUBJECT, "Ready Backup — ${householdSettings.householdName}")
-                                                putExtra(Intent.EXTRA_TEXT, json)
-                                            }
-                                            runCatching {
-                                                context.startActivity(Intent.createChooser(shareIntent, "Share Ready Backup JSON"))
-                                            }
-                                        }
+                                        beforeBackup { onExportBackup { json -> shareBackup(json, "json") } }
                                     },
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
@@ -1791,11 +1784,13 @@ fun ServerSettingsScreen(
 
                             Button(
                                 onClick = {
-                                    encryptPassphrase = ""
-                                    encryptPassphraseConfirm = ""
-                                    encryptError = null
-                                    encryptBusy = false
-                                    showEncryptExportDialog = true
+                                    beforeBackup {
+                                        encryptPassphrase = ""
+                                        encryptPassphraseConfirm = ""
+                                        encryptError = null
+                                        encryptBusy = false
+                                        showEncryptExportDialog = true
+                                    }
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
@@ -2049,14 +2044,7 @@ fun ServerSettingsScreen(
                                                 encryptPassphrase = ""
                                                 encryptPassphraseConfirm = ""
                                                 showEncryptExportDialog = false
-                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "text/plain"
-                                                    putExtra(Intent.EXTRA_SUBJECT, "Ready Encrypted Backup — ${householdSettings.householdName}")
-                                                    putExtra(Intent.EXTRA_TEXT, encrypted)
-                                                }
-                                                runCatching {
-                                                    context.startActivity(Intent.createChooser(shareIntent, "Share Encrypted Ready Backup"))
-                                                }
+                                                shareBackup(encrypted, "ready-enc")
                                             }.onFailure { err ->
                                                 encryptError = err.message ?: "Encryption failed"
                                             }

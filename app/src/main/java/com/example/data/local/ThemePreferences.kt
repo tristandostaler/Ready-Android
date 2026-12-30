@@ -473,7 +473,7 @@ class ThemePreferences(private val context: Context) {
             currency = prefs[keyCurrency]?.ifBlank { "USD" } ?: "USD",
             units = prefs[keyUnits]?.ifBlank { "metric" } ?: "metric",
             expiryWarnDays = (prefs[keyExpiryWarnDays] ?: 45).coerceIn(7, 365)
-        )
+        ).also { com.example.data.model.ReadyInventoryItem.expiryWarnDays = it.expiryWarnDays }
     }
 
     val aiConfig: Flow<AiConfig> = context.dataStore.data.map { prefs ->

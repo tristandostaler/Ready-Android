@@ -309,10 +309,13 @@ fun FieldsteadApp(
     }
 
     // Handle deep-link navigation from Home Screen Widget or Offline Reminders
-    LaunchedEffect(pendingRoute) {
+    // Only once the app is unlocked: until then there are no pages to go to.
+    val appLocked = vaultLockSettings.enabled && vaultLockSettings.lockEntireApp && !isVaultUnlocked
+    LaunchedEffect(pendingRoute, appLocked) {
         val target = pendingRoute
-        if (!target.isNullOrBlank()) {
-            navController.navigate(target) { launchSingleTop = true }
+        if (!target.isNullOrBlank() && !appLocked) {
+            // Any app can start this one, with any route.
+            runCatching { navController.navigate(target) { launchSingleTop = true } }
             onConsumePendingRoute()
         }
     }
@@ -336,13 +339,21 @@ fun FieldsteadApp(
     }
     val phoneImportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { viewModel.askPhoneImport(it) }
 
-    if (vaultLockSettings.enabled && vaultLockSettings.lockEntireApp && !isVaultUnlocked) {
+    if (appLocked) {
         VaultLockGateScreen(
             title = "Ready is Locked",
             subtitle = "Authenticate with biometrics or your device PIN to open your preparedness plans.",
             onUnlocked = { isVaultUnlocked = true }
         )
         return
+    }
+
+    /** Does something the vault lock protects, after a check when it is closed. A phone that lost its screen lock can't check. */
+    fun afterUnlock(title: String, subtitle: String, action: () -> Unit) {
+        val activity = ReadyBiometricLock.findFragmentActivity(context)
+        if (vaultLockSettings.enabled && !isVaultUnlocked && activity != null && ReadyBiometricLock.isDeviceAuthenticationAvailable(context)) {
+            ReadyBiometricLock.promptUnlock(activity, title, subtitle, onSuccess = action, onError = { viewModel.postToast(it) })
+        } else action()
     }
 
     val phoneTransfer by viewModel.phoneTransfer.collectAsStateWithLifecycle()
@@ -415,7 +426,7 @@ fun FieldsteadApp(
                     }
                 )
                 viewModel.setInventoryCategoryPreselect(
-                    when (routeKey) { "supplies_water" -> "water"; "supplies_food" -> "food"; else -> null }?.let { com.example.data.model.ReadyChoices.current.categoryFor(it) }
+                    when (routeKey) { "supplies_water" -> "water"; "supplies_food" -> "food"; else -> null }?.let { com.example.data.model.ReadyChoices.current.categoryFor(it) } ?: "ALL"
                 )
                 navigateTopLevel(ROUTE_INVENTORY)
             }
@@ -568,7 +579,7 @@ fun FieldsteadApp(
                                 onNavigateRoute = ::navigateByAreaRoute,
                                 onNavigateSupplies = { filter, cat ->
                                     viewModel.setInventoryQuickFilter(filter)
-                                    viewModel.setInventoryCategoryPreselect(cat)
+                                    viewModel.setInventoryCategoryPreselect(cat ?: "ALL")
                                     navigateTopLevel(ROUTE_INVENTORY)
                                 },
                                 onOpenScenario = { scenarioId ->
@@ -816,8 +827,11 @@ fun FieldsteadApp(
                                 onSaveReminderSettings = { s -> viewModel.saveReminderSettings(context, s) },
                                 onTestRemindersNow = { viewModel.runReminderCheckNow(context) },
                                 onSaveVaultLockSettings = { s ->
-                                    if (!s.enabled) isVaultUnlocked = true
-                                    viewModel.saveVaultLockSettings(s)
+                                    if (s.enabled) viewModel.saveVaultLockSettings(s)
+                                    else afterUnlock("Turn off Vault Lock", "Documents, cash and medical records will open without a check") {
+                                        isVaultUnlocked = true
+                                        viewModel.saveVaultLockSettings(s)
+                                    }
                                 },
                                 onLockVaultNow = {
                                     isVaultUnlocked = false
@@ -839,18 +853,12 @@ fun FieldsteadApp(
                                 onDisconnect = viewModel::disconnectServer,
                                 onDiscardMutation = viewModel::discardPendingMutation,
                                 onExportBackup = viewModel::exportBackupJson,
+                                beforeBackup = { go -> afterUnlock("Unlock to export", "The file includes your documents, cash and medical records", go) },
                                 onImportBackup = viewModel::importBackupJson,
                                 onRestoreStarterData = viewModel::restoreStarterData,
                                 onClearAllLocalData = viewModel::clearAllLocalData,
                                 onExportPhoneData = {
-                                    // The file holds the attachments that the vault lock protects.
-                                    val activity = ReadyBiometricLock.findFragmentActivity(context)
-                                    if (vaultLockSettings.enabled && !isVaultUnlocked && activity != null) {
-                                        ReadyBiometricLock.promptUnlock(
-                                            activity, "Unlock to export", "The file includes your document attachments",
-                                            onSuccess = { viewModel.askPhoneExport() }, onError = { viewModel.postToast(it) }
-                                        )
-                                    } else viewModel.askPhoneExport()
+                                    afterUnlock("Unlock to export", "The file includes your document attachments") { viewModel.askPhoneExport() }
                                 },
                                 onImportPhoneData = { phoneImportPicker.launch(arrayOf("*/*")) }
                             )
@@ -1049,6 +1057,7 @@ fun FieldsteadApp(
                         composable(ROUTE_GLOBAL_SEARCH) {
                             val books by viewModel.library.items.collectAsStateWithLifecycle()
                             val hubBooks by viewModel.library.hubItems.collectAsStateWithLifecycle()
+                            val closed = vaultLockSettings.enabled && !isVaultUnlocked
                             GlobalSearchScreen(
                                 library = remember(books, hubBooks) { books.filter { it.isReady } + hubBooks.filter { it.isReady && viewModel.library.copyOf(it) == null } },
                                 onOpenLibrary = { key -> libraryKey = key; navController.navigate(ROUTE_LIBRARY) },
@@ -1059,10 +1068,11 @@ fun FieldsteadApp(
                                 contacts = contacts,
                                 meetingPoints = meetingPoints,
                                 radioChannels = radioChannels,
-                                members = members,
-                                medications = medications,
-                                documents = documents,
-                                cashStashes = cashStashes,
+                                members = if (closed) emptyList() else members,
+                                medications = if (closed) emptyList() else medications,
+                                documents = if (closed) emptyList() else documents,
+                                cashStashes = if (closed) emptyList() else cashStashes,
+                                vaultClosed = closed,
                                 powerStations = powerStations,
                                 generators = generators,
                                 powerLoads = powerLoads,

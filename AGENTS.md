@@ -180,6 +180,7 @@ Everything is under `app/src/main/java/com/example/`.
   readable one exists only in the cache while the viewer shows it. Never give the assistant vault files, log their
   names or export them in `PhoneTransfer`. A wrong vault password is a 401 that must never be sent twice (the Hub counts tries).
   Opening the vault takes one check: the app's own lock does not cover the page while the vault is closed, only when the user returns to it still open.
+- **Chats have the Hub's number of their copy there** (`hubChatId`). It is only good for that Hub: `forgetHubChats` drops it when the Hub changes, and a turn answered on the phone drops it too, so that the next one on the Hub starts with the conversation so far.
 - **Custom instructions for the assistant** are the Hub's `ai_instructions` setting, with a copy in the phone's preferences
   for the local AI. Save them with `saveAiInstructions`; the first sync with a Hub joins both texts (`adoptHubAiInstructions`).
 - **Replace Hub data in one transaction**, so screens never show half-loaded figures. Figures are null until every
@@ -189,6 +190,9 @@ Everything is under `app/src/main/java/com/example/`.
 
 - **Very large composables can stop the app from opening.** A function that needs more than 256 registers can be refused by Android (`VerifyError`), which no unit test sees;
   1.75 (262) closed at start because of `OfflineMapScreen`; 1.76 (257) opened only by luck. The release build fails above 240 (`scripts/check-apk-registers.sh <apk>`). Put dialogs and sheets in functions of their own.
+- **Android's file picker and camera cover the app**, and the app lock would close behind them and lose what was picked. Open them with `rememberFilePicker` (`ui/components/FilePicker.kt`)
+  or `rememberTakePhoto`, never with `rememberLauncherForActivityResult` directly.
+- **The app's data in Android's own backup** leaves out `datastore/` (connection, passcodes, keys) and large files: `res/xml/backup_rules.xml` and `data_extraction_rules.xml`. A new folder with secrets or big files goes in both.
 - **Room version bumps need a migration.** `FieldsteadDatabase` falls back to a destructive migration, so changing an
   entity and the version without a `Migration` wipes the user's plan, including changes not yet synced.
 - **Keep the numbers the same as the Hub.** Needs, scores and alerts are ports of `server/calc.mjs`; when one side

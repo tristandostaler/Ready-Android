@@ -51,7 +51,7 @@ class LibraryIndex(private val dir: File) {
     fun has(item: Long): Boolean = texts.rawQuery("SELECT 1 FROM texts WHERE item = ? LIMIT 1", arrayOf(item.toString())).use { it.moveToFirst() }
 
     fun page(item: Long, page: Int): String? =
-        texts.rawQuery("SELECT body FROM texts WHERE item = ? AND page = ?", arrayOf(item.toString(), page.toString())).use { if (it.moveToFirst()) it.getString(0) else null }
+        runCatching { texts.rawQuery("SELECT body FROM texts WHERE item = ? AND page = ?", arrayOf(item.toString(), page.toString())).use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull()
 
     private fun match(words: List<String>, any: Boolean) = words.joinToString(if (any) " OR " else " ") { w -> LibraryPages.stem(w).let { if (w.length > 4 && !w[0].isDigit()) "$it*" else w } }
 
@@ -69,9 +69,12 @@ class LibraryIndex(private val dir: File) {
 
     fun searchTexts(query: String, item: Long?, limit: Int): List<Hit> =
         ranked(texts, "texts", if (item != null) "AND item = '$item'" else "", LibraryPages.words(query), limit).mapNotNull { (id, loose) ->
-            texts.rawQuery("SELECT body, item, page FROM texts WHERE docid = ?", arrayOf(id.toString())).use { c ->
-                if (c.moveToFirst()) Hit(id, c.getString(1).toLong(), c.getString(2).toInt(), c.getString(0), loose) else null
-            }
+            // Android can't read a row above 2 MB: one that is there from before [MAX_ROW] must not end the whole search.
+            runCatching {
+                texts.rawQuery("SELECT body, item, page FROM texts WHERE docid = ?", arrayOf(id.toString())).use { c ->
+                    if (c.moveToFirst()) Hit(id, c.getString(1).toLong(), c.getString(2).toInt(), c.getString(0), loose) else null
+                }
+            }.getOrNull()
         }
 
     /** Entry numbers of the pages of an archive with these words, best first, and whether only some of the words are there. */
@@ -131,6 +134,8 @@ class LibraryIndex(private val dir: File) {
 
     companion object {
         private const val MAX_SCORED = 5000
+        /** Characters of one page: Android can't read a row above 2 MB. */
+        const val MAX_ROW = 500_000
 
         /** How well a row matches: rare words count more than common ones, and words in the title more than in the text. */
         internal fun score(info: ByteArray): Double {

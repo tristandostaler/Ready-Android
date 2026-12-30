@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.data.model.ReadyDateUtil
 import com.example.data.model.SkillFields
 import com.example.data.local.ReadyBuiltInReference
 import androidx.compose.animation.AnimatedContent
@@ -821,6 +822,7 @@ fun SkillsScreen(
                         value = lastPracticed,
                         onValueChange = { lastPracticed = it },
                         label = { Text("Last practiced (YYYY-MM-DD)") },
+                        isError = ReadyDateUtil.isBadDate(lastPracticed),
                         placeholder = { Text("2026-12-15") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -829,7 +831,7 @@ fun SkillsScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
+                Button(enabled = name.isNotBlank() && !ReadyDateUtil.isBadDate(lastPracticed), onClick = {
                     if (name.isNotBlank()) {
                         onSaveSkill(
                             target?.id,

@@ -85,7 +85,7 @@ class SelectableTextTest {
             .put("address", "12 Lake road").put("lat", 45.5017).put("lon", -73.5673).put("notes", "Key under the stone").toString()))
         VehiclesRoutesScreen(
             vehicles = emptyList(), waypoints = listOf(wp), onBack = {},
-            onSaveVehicle = { _, _, _, _, _, _, _, _, _, _ -> }, onUpdateVehicleFuel = { _, _ -> }, onDeleteVehicle = {},
+            onSaveVehicle = { _, _, _, _, _, _, _, _, _, _, _ -> }, onUpdateVehicleFuel = { _, _ -> }, onDeleteVehicle = {},
             onSaveWaypoint = { _, _, _, _, _, _, _, _, _ -> }, onDeleteWaypoint = {}
         )
     }

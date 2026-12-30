@@ -78,7 +78,7 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFieldsteadStatusColors
 
 private val ListKinds = listOf("kit", "checklist", "packing", "shopping", "other")
-private val ScenarioCategories = listOf("natural", "infrastructure", "health", "economic", "security", "personal")
+private val ScenarioCategories get() = com.example.data.model.ReadyChoices.current.values("scenario_category")
 private val ScenarioStrategies = listOf("shelter-in-place", "evacuate", "either")
 
 @Composable
@@ -779,7 +779,7 @@ private fun CreateScenarioDialog(
     onCreate: (String, String, String, Int, String, String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("natural") }
+    var category by remember { mutableStateOf(com.example.data.model.ReadyChoices.current.default("scenarios", "category")?.toString() ?: ScenarioCategories.firstOrNull() ?: "natural") }
     var strategy by remember { mutableStateOf("either") }
     var daysText by remember { mutableStateOf("3") }
     var description by remember { mutableStateOf("") }

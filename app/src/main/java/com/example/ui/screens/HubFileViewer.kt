@@ -1,7 +1,7 @@
 package com.example.ui.screens
 
+import com.example.data.local.ReadyPhotos
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
@@ -85,6 +85,7 @@ fun HubFileViewerDialog(
     var error by remember(file) { mutableStateOf<String?>(null) }
     var pageInput by remember(file) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     // PDFs: one renderer for the whole viewing; it renders one page at a time, so pages take turns.
     var renderer by remember(file) { mutableStateOf<PdfRenderer?>(null) }
@@ -124,11 +125,7 @@ fun HubFileViewerDialog(
             runCatching {
                 when {
                     isImage -> {
-                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeFile(file.absolutePath, opts)
-                        val maxDim = maxOf(opts.outWidth, opts.outHeight)
-                        val sample = if (maxDim > 2000) (maxDim / 2000).coerceAtLeast(1) else 1
-                        bitmap = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                        bitmap = ReadyPhotos.load(context.contentResolver, android.net.Uri.fromFile(file), 2000)
                             ?: run { error = "This image can't be shown on this device."; null }
                     }
                     else -> text = (DocumentText.of(file.readBytes(), ext, asIs = true) ?: file.readText()).take(200_000)

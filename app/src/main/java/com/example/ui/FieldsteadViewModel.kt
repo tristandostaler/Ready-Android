@@ -109,6 +109,7 @@ class FieldsteadViewModel(
         viewModelScope.launch {
             repository.ensureSeeded()
             refreshHubAiStatus()
+            runCatching { repository.dropDeletedScans() }
         }
     }
 
@@ -516,12 +517,7 @@ class FieldsteadViewModel(
 
     fun adjustInventoryQuantity(item: ReadyInventoryItem, delta: Double) {
         viewModelScope.launch {
-            val next = (item.qty + delta).coerceAtLeast(0.0)
-            repository.patchRecordOfflineFirst(
-                ReadyCollections.INVENTORY,
-                item.id,
-                JSONObject().put("qty", next)
-            )
+            repository.addToStock(item.id, delta)
         }
     }
 
@@ -577,19 +573,22 @@ class FieldsteadViewModel(
 
     fun updateList(id: Long, name: String, kind: String, description: String, location: String, owner: String = "") {
         viewModelScope.launch {
-            val icon = when (kind) {
+            fun iconOf(kind: String) = when (kind) {
                 "kit" -> "🎒"
                 "packing" -> "🧳"
                 "shopping" -> "🛒"
                 else -> "📋"
             }
+            // An icon chosen on the Hub stays: only the usual one of a kind follows the kind.
+            val old = listsWithItems.value.firstOrNull { it.list.id == id }?.list
+            val icon = iconOf(kind).takeIf { old != null && old.kind != kind && (old.icon.isBlank() || old.icon == iconOf(old.kind)) }
             repository.patchRecordOfflineFirst(
                 ReadyCollections.LISTS,
                 id,
                 JSONObject().apply {
                     put("name", name.trim())
                     put("kind", kind)
-                    put("icon", icon)
+                    if (icon != null) put("icon", icon)
                     put("description", description.trim())
                     put("location", location.trim())
                     put("owner", owner.trim())
@@ -820,7 +819,7 @@ class FieldsteadViewModel(
                 ReadyCollections.CRISIS_LOG,
                 JSONObject().apply {
                     put("at", ReadyDateUtil.nowIsoUtc())
-                    if (scenarioId != null && scenarioId > 0L) put("scenario_id", scenarioId)
+                    if (scenarioId != null) put("scenario_id", scenarioId)
                     put("kind", kind)
                     put("text", text.trim())
                     if (who.isNotBlank()) put("who", who.trim())
@@ -1170,12 +1169,14 @@ class FieldsteadViewModel(
                     put("member_id", memberId)
                     put("name", name.trim())
                     put("dose", dose.trim())
-                    put("qty", qty.coerceAtLeast(0.0))
                     put("unit", unit.ifBlank { "tablets" })
                     put("per_day", perDay.coerceAtLeast(0.0))
-                    // A new count restarts the countdown; editing other fields must not.
+                    // [qty] is what is left today. A new count, or another dose from today on, restarts the countdown; editing other fields must not.
                     val previous = medications.value.firstOrNull { it.id == id }
-                    if (previous == null || previous.qty != qty.coerceAtLeast(0.0)) put("counted_on", ReadyDateUtil.todayIso())
+                    if (previous == null || kotlin.math.abs(previous.estimatedLeftToday() - qty) > 1e-6 || previous.perDay != perDay.coerceAtLeast(0.0)) {
+                        put("qty", qty.coerceAtLeast(0.0))
+                        put("counted_on", ReadyDateUtil.todayIso())
+                    }
                     if (!expiryDate.isNullOrBlank()) put("expiry_date", expiryDate.trim()) else put("expiry_date", JSONObject.NULL)
                     put("notes", notes.trim())
                 }
@@ -1763,6 +1764,7 @@ class FieldsteadViewModel(
     ) {
         viewModelScope.launch {
             themePreferences.saveAiConfig(mode, preset, baseUrl, model, apiKey, hubModel)
+            repository.saveHubModel(hubModel)
             _syncToast.value = "AI settings saved"
         }
     }
@@ -1879,6 +1881,7 @@ class FieldsteadViewModel(
 
             val job = viewModelScope.launch {
                 val thisTurn = coroutineContext.job
+                var partial: Long? = null
                 val result = repository.sendAssistantMessage(
                     chatId = chatId,
                     userText = displayUserText,
@@ -1887,6 +1890,14 @@ class FieldsteadViewModel(
                     currentMetrics = readyMetrics.value ?: ReadyDashboardMetrics.EMPTY,
                     hubStatus = _hubAiStatus.value,
                     replaceFromId = replaceFromId,
+                    onPartialSaved = { id ->
+                        partial = id
+                        // Stopped: the saved copy is shown instead. A new question asked meanwhile is not this one's to change.
+                        if (!thisTurn.isActive) _liveTurnsByChat.update { map ->
+                            val shown = map[chatId]
+                            if (shown == null || shown.isStreaming || shown.savedMessageId != null) map else map + (chatId to shown.copy(savedMessageId = id))
+                        }
+                    },
                     onStreamUpdate = { sourceLabel, liveText, liveReason, tools ->
                         // A word that arrives after Stop must not bring the answer back
                         _liveTurnsByChat.update {
@@ -1919,7 +1930,7 @@ class FieldsteadViewModel(
                     if (_activeAiChatId.value != chatId) _unreadAiChats.update { it + chatId }
                 }.onFailure { err ->
                     _liveTurnsByChat.update {
-                        it + (chatId to turn.copy(isStreaming = false, error = err.message ?: "Assistant request failed"))
+                        it + (chatId to turn.copy(isStreaming = false, error = err.message ?: "Assistant request failed", partialMessageId = partial))
                     }
                 }
             }
@@ -1957,9 +1968,10 @@ class FieldsteadViewModel(
         name: String,
         makeModel: String,
         fuelType: String,
-        tankLiters: Double,
+        tankLiters: Double?,
         fuelPct: Int,
-        rangeKm: Double,
+        rangeKm: Double?,
+        rangeChanged: Boolean,
         hasKit: Boolean,
         lastService: String?,
         notes: String
@@ -1970,14 +1982,17 @@ class FieldsteadViewModel(
                 .put("name", name.trim())
                 .put("make_model", makeModel.trim())
                 .put("fuel", fuelType.ifBlank { "gasoline" }.let { if (it in listOf("gasoline", "diesel", "electric", "other")) it else "other" })
-                .put("tank_l", tankLiters.coerceAtLeast(0.0))
+                .put("tank_l", tankLiters?.coerceAtLeast(0.0) ?: JSONObject.NULL)
                 .put("fuel_pct", fuelPct.coerceIn(0, 100))
-                .put("range_km", rangeKm.coerceAtLeast(0.0))
-                // Server keeps consumption; full-tank range is derived from it on read.
-                .put("l_per_100km", if (rangeKm > 0.0 && tankLiters > 0.0) tankLiters / rangeKm * 100.0 else JSONObject.NULL)
                 .put("has_kit", hasKit)
                 .put("last_service", lastService?.trim()?.ifBlank { null } ?: JSONObject.NULL)
                 .put("notes", notes.trim())
+            if (rangeChanged) {
+                body.put("range_km", rangeKm?.coerceAtLeast(0.0) ?: JSONObject.NULL)
+                // The Hub keeps the consumption; the range of a full tank is worked out from it.
+                if (rangeKm != null && rangeKm > 0.0 && tankLiters != null && tankLiters > 0.0) body.put("l_per_100km", tankLiters / rangeKm * 100.0)
+                else if (rangeKm == null && tankLiters != null && existingId != null && repository.vehicles.first().any { it.id == existingId && it.rangeKm != null }) body.put("l_per_100km", JSONObject.NULL)
+            }
             if (existingId == null) {
                 repository.createRecordOfflineFirst(ReadyCollections.VEHICLES, body)
             } else {

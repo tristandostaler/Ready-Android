@@ -130,9 +130,11 @@ data class ReadyVehicle(
     val name: String,
     val makeModel: String,
     val fuelType: String,
-    val tankLiters: Double,
+    /** Null when the plan does not say. */
+    val tankLiters: Double?,
     val fuelPct: Int,
-    val rangeKm: Double,
+    /** With a full tank; null when the plan does not say. */
+    val rangeKm: Double?,
     val hasKit: Boolean,
     val lastService: String?,
     val notes: String,
@@ -141,15 +143,19 @@ data class ReadyVehicle(
     val extraL: Double = 0.0,
     val seats: Int = 5
 ) {
-    /** Range on the current tank plus fuel carried in cans. */
-    val estimatedRangeKm: Double get() {
+    /** Range on the current tank plus fuel carried in cans; null when the plan does not say enough. */
+    val estimatedRangeKm: Double? get() {
         val per100 = lPer100km
-        return if (per100 != null && per100 > 0.0) {
+        return if (per100 != null && per100 > 0.0 && tankLiters != null) {
             (tankLiters * fuelPct.coerceIn(0, 100) / 100.0 + extraL) / per100 * 100.0
         } else {
-            rangeKm * (fuelPct.coerceIn(0, 100) / 100.0)
+            rangeKm?.let { it * (fuelPct.coerceIn(0, 100) / 100.0) }
         }
     }
+
+    /** Liters for 100 km, given or from the range of a full tank. */
+    val fullConsumption: Double? get() = lPer100km?.takeIf { it > 0.0 }
+        ?: tankLiters?.takeIf { it > 0.0 }?.let { t -> rangeKm?.takeIf { it > 0.0 }?.let { t / it * 100.0 } }
 
     companion object {
         fun fromRecord(rec: ReadyRecordEntity): ReadyVehicle {
@@ -159,13 +165,13 @@ data class ReadyVehicle(
                 name = j.extStr("name", "Vehicle"),
                 makeModel = j.extStr("make_model", ""),
                 fuelType = j.extStrOrNull("fuel") ?: j.extStr("fuel_type", "gasoline"),
-                tankLiters = j.extDblOrNull("tank_l") ?: j.extDbl("tank_liters", 55.0),
+                tankLiters = j.extDblOrNull("tank_l") ?: j.extDblOrNull("tank_liters"),
                 fuelPct = j.extInt("fuel_pct", 75).coerceIn(0, 100),
                 rangeKm = run {
                     // Server stores consumption (l_per_100km); full-tank range is derived from it.
-                    val tank = j.extDblOrNull("tank_l") ?: j.extDbl("tank_liters", 55.0)
+                    val tank = j.extDblOrNull("tank_l") ?: j.extDblOrNull("tank_liters")
                     val per100 = j.extDblOrNull("l_per_100km")
-                    if (per100 != null && per100 > 0.0) tank / per100 * 100.0 else j.extDbl("range_km", 550.0)
+                    if (per100 != null && per100 > 0.0 && tank != null) tank / per100 * 100.0 else j.extDblOrNull("range_km")
                 },
                 hasKit = j.extBool("has_kit", false),
                 lastService = j.extStrOrNull("last_service"),

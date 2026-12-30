@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.rememberFilePicker
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.ScrollableTabRow
 import org.json.JSONObject
@@ -10,7 +11,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -319,7 +319,7 @@ fun TasksScreen(
     if (showAdd || editingTask != null) {
         val target = editingTask
         var title by remember(target?.id) { mutableStateOf(target?.title ?: "") }
-        var category by remember(target?.id) { mutableStateOf(target?.category ?: "General") }
+        var category by remember(target?.id) { mutableStateOf(target?.category ?: (com.example.data.model.ReadyChoices.current.default("tasks", "category")?.toString() ?: "General")) }
         var dueDate by remember(target?.id) { mutableStateOf(target?.dueDate ?: "") }
         var interval by remember(target?.id) { mutableStateOf(target?.intervalDays?.toString() ?: if (target == null) "90" else "") }
         var priority by remember(target?.id) { mutableStateOf(target?.priority ?: "normal") }
@@ -351,6 +351,7 @@ fun TasksScreen(
                             value = dueDate,
                             onValueChange = { dueDate = it },
                             label = { Text("Due (YYYY-MM-DD)") },
+                            isError = ReadyDateUtil.isBadDate(dueDate),
                             placeholder = { Text("2026-12-31") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -384,7 +385,7 @@ fun TasksScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
+                Button(enabled = title.isNotBlank() && !ReadyDateUtil.isBadDate(dueDate), onClick = {
                     if (title.isNotBlank()) {
                         val due = dueDate.trim().ifBlank { null }
                         val iv = interval.toIntOrNull()
@@ -434,7 +435,7 @@ fun CommsScreen(
     var chirpError by remember { mutableStateOf<String?>(null) }
     var showPresets by remember { mutableStateOf(false) }
     var showContactExport by remember { mutableStateOf(false) }
-    val chirpOpenLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val chirpOpenLauncher = rememberFilePicker(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching {
                 val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
@@ -452,7 +453,7 @@ fun CommsScreen(
     var editingPoint by remember { mutableStateOf<ReadyMeetingPoint?>(null) }
     var editingChannel by remember { mutableStateOf<ReadyRadioChannel?>(null) }
 
-    val chirpSaveLauncher = rememberLauncherForActivityResult(
+    val chirpSaveLauncher = rememberFilePicker(
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
         if (uri != null) {
@@ -843,7 +844,7 @@ fun CommsScreen(
     if ((showAdd && tab == 0) || editingContact != null) {
         val target = editingContact
         var name by remember(target?.id) { mutableStateOf(target?.name ?: "") }
-        var role by remember(target?.id) { mutableStateOf(target?.role ?: "family") }
+        var role by remember(target?.id) { mutableStateOf(target?.role ?: (com.example.data.model.ReadyChoices.current.default("contacts", "role")?.toString() ?: "family")) }
         var relation by remember(target?.id) { mutableStateOf(target?.relation ?: "") }
         var phone by remember(target?.id) { mutableStateOf(target?.phone ?: "") }
         var altPhone by remember(target?.id) { mutableStateOf(target?.altPhone ?: "") }
@@ -862,7 +863,7 @@ fun CommsScreen(
                 ) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("family", "out-of-area", "neighbor", "friend", "medical", "utility", "emergency-service", "work", "school", "other")) { r ->
+                        items(com.example.data.model.ReadyChoices.current.values("contact_role")) { r ->
                             FilterChip(selected = role.equals(r, true), onClick = { role = r }, label = { Text(r.replaceFirstChar { it.uppercase() }) })
                         }
                     }
@@ -900,7 +901,7 @@ fun CommsScreen(
     if ((showAdd && tab == 1) || editingPoint != null) {
         val target = editingPoint
         var name by remember(target?.id) { mutableStateOf(target?.name ?: "") }
-        var kind by remember(target?.id) { mutableStateOf(target?.kind ?: "neighborhood") }
+        var kind by remember(target?.id) { mutableStateOf(target?.kind ?: (com.example.data.model.ReadyChoices.current.default("meeting_points", "kind")?.toString() ?: "neighborhood")) }
         var address by remember(target?.id) { mutableStateOf(target?.address ?: "") }
         var route by remember(target?.id) { mutableStateOf(target?.route ?: "") }
         var distKm by remember(target?.id) { mutableStateOf(target?.distanceKm?.toString() ?: "") }
@@ -915,7 +916,7 @@ fun CommsScreen(
                 ) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("home", "neighborhood", "town", "out-of-area", "evacuation-destination")) { k ->
+                        items(com.example.data.model.ReadyChoices.current.values("meeting_point_kind")) { k ->
                             FilterChip(selected = kind.equals(k, true), onClick = { kind = k }, label = { Text(k.replace('_', ' ')) })
                         }
                     }
@@ -1393,6 +1394,7 @@ fun HouseholdScreen(
                         value = birthDate,
                         onValueChange = { birthDate = it },
                         label = { Text("Birth date (YYYY-MM-DD)") },
+                        isError = ReadyDateUtil.isBadDate(birthDate),
                         supportingText = { Text(if (isPet) "An estimate is fine" else "Age and life stage come from it") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -1443,7 +1445,7 @@ fun HouseholdScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
+                Button(enabled = name.isNotBlank() && !ReadyDateUtil.isBadDate(birthDate), onClick = {
                     if (name.isNotBlank()) {
                         val extras = MemberExtras(
                             birthDate = birthDate.trim().ifBlank { null },
@@ -1474,9 +1476,9 @@ fun HouseholdScreen(
         var selectedMemberId by remember(target?.id) { mutableStateOf(target?.memberId ?: members.firstOrNull()?.id ?: 0L) }
         var name by remember(target?.id) { mutableStateOf(target?.name ?: "") }
         var dose by remember(target?.id) { mutableStateOf(target?.dose ?: "") }
-        var qty by remember(target?.id) { mutableStateOf(target?.qty?.toString() ?: "30") }
+        var qty by remember(target?.id) { mutableStateOf(target?.let { com.example.ui.components.numberText(it.estimatedLeftToday()) } ?: "30") }
         var unit by remember(target?.id) { mutableStateOf(target?.unit ?: "tablets") }
-        var perDay by remember(target?.id) { mutableStateOf(target?.perDay?.toString() ?: "1") }
+        var perDay by remember(target?.id) { mutableStateOf(target?.let { com.example.ui.components.numberText(it.perDay) } ?: "1") }
         var expiry by remember(target?.id) { mutableStateOf(target?.expiryDate ?: "") }
         var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
         AlertDialog(
@@ -1503,7 +1505,7 @@ fun HouseholdScreen(
                             OutlinedTextField(
                                 value = qty,
                                 onValueChange = { qty = com.example.ui.components.decimalInput(it) },
-                                label = { Text("Qty on hand") },
+                                label = { Text("Left today") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
@@ -1529,6 +1531,7 @@ fun HouseholdScreen(
                                 value = expiry,
                                 onValueChange = { expiry = it },
                                 label = { Text("Expiry (YYYY-MM-DD)") },
+                                isError = ReadyDateUtil.isBadDate(expiry),
                                 singleLine = true,
                                 modifier = Modifier.weight(1.2f)
                             )
@@ -1539,10 +1542,10 @@ fun HouseholdScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = (members.isNotEmpty() || target != null) && name.isNotBlank(),
+                    enabled = (members.isNotEmpty() || target != null) && name.isNotBlank() && !ReadyDateUtil.isBadDate(expiry),
                     onClick = {
                         if (target == null) {
-                            onCreateMedication(selectedMemberId, name, dose, qty.toDoubleOrNull() ?: 0.0, unit.ifBlank { "tablets" }, perDay.toDoubleOrNull() ?: 1.0, expiry.trim().ifBlank { null }, notes)
+                            onCreateMedication(selectedMemberId, name, dose, qty.toDoubleOrNull() ?: 0.0, unit.ifBlank { "tablets" }, perDay.toDoubleOrNull() ?: 0.0, expiry.trim().ifBlank { null }, notes)
                         } else {
                             onUpdateMedication(target.id, selectedMemberId, name, dose, qty.toDoubleOrNull() ?: 0.0, unit.ifBlank { "tablets" }, perDay.toDoubleOrNull() ?: 0.0, expiry.trim().ifBlank { null }, notes)
                         }
@@ -1586,7 +1589,7 @@ fun DocumentsCashScreen(
     var showAdd by remember { mutableStateOf(false) }
     var editingDoc by remember { mutableStateOf<ReadyDocument?>(null) }
     var editingCash by remember { mutableStateOf<ReadyCashStash?>(null) }
-    var attachTargetDocId by remember { mutableStateOf<Long?>(null) }
+    var attachTargetDocId by rememberSaveable { mutableStateOf<Long?>(null) }
     var viewingAttachment by remember { mutableStateOf<DocumentAttachmentEntity?>(null) }
 
     val attachmentsByDoc = remember(attachments) { attachments.groupBy { it.documentId } }
@@ -1622,21 +1625,23 @@ fun DocumentsCashScreen(
         }
     }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
+    val photoPickerLauncher = rememberFilePicker(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         val docId = attachTargetDocId
         if (uri != null && docId != null) readUriAttachment(docId, uri)
+        else if (uri != null) onToast("Could not attach the file. Try again.")
     }
 
-    val filePickerLauncher = rememberLauncherForActivityResult(
+    val filePickerLauncher = rememberFilePicker(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         val docId = attachTargetDocId
         if (uri != null && docId != null) readUriAttachment(docId, uri)
+        else if (uri != null) onToast("Could not attach the file. Try again.")
     }
 
-    val binderSaveLauncher = rememberLauncherForActivityResult(
+    val binderSaveLauncher = rememberFilePicker(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
         if (uri != null) {
@@ -1960,9 +1965,9 @@ fun DocumentsCashScreen(
     if ((showAdd && tab == 0) || editingDoc != null) {
         val target = editingDoc
         var name by remember(target?.id) { mutableStateOf(target?.name ?: "") }
-        var category by remember(target?.id) { mutableStateOf(target?.category ?: "Identity") }
-        var priority by remember(target?.id) { mutableStateOf(target?.priority ?: "high") }
-        var location by remember(target?.id) { mutableStateOf(target?.location ?: "") }
+        var category by remember(target?.id) { mutableStateOf(target?.category ?: (com.example.data.model.ReadyChoices.current.default("documents", "category")?.toString() ?: "Identity")) }
+        var priority by remember(target?.id) { mutableStateOf(target?.priority ?: (com.example.data.model.ReadyChoices.current.default("documents", "priority")?.toString() ?: "high")) }
+        var location by remember(target?.id) { mutableStateOf(target?.location ?: (com.example.data.model.ReadyChoices.current.default("documents", "location")?.toString() ?: "")) }
         var notes by remember(target?.id) { mutableStateOf(target?.notes ?: "") }
         var why by remember(target?.id) { mutableStateOf(target?.why ?: "") }
         var copies by remember(target?.id) { mutableStateOf((target?.copies ?: 0).toString()) }
@@ -1978,7 +1983,7 @@ fun DocumentsCashScreen(
                 ) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Document Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("Identity", "Financial", "Medical", "Property & Insurance", "Legal", "Contacts", "Maps & Routes", "Reference & Manuals", "Family & Pets")) { c ->
+                        items(com.example.data.model.ReadyChoices.current.values("document_category")) { c ->
                             FilterChip(selected = category.equals(c, true), onClick = { category = c }, label = { Text(c) })
                         }
                     }
@@ -2167,7 +2172,7 @@ private fun ContactExportDialog(contacts: List<ReadyContact>, onDismiss: () -> U
     var iceOnly by remember { mutableStateOf(false) }
     val rows = if (iceOnly) contacts.filter { it.isIce } else contacts
     fun content() = com.example.data.local.ReadyContactExport.build(format, rows)
-    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+    val saveLauncher = rememberFilePicker(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         if (uri != null) {
             runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(content().toByteArray(Charsets.UTF_8)) } }
             onDismiss()

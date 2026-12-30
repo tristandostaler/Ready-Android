@@ -447,9 +447,9 @@ private fun NumberPair(a: String, av: String, onA: (String) -> Unit, b: String, 
     }
 
 @Composable
-private fun TextFieldRow(label: String, value: String, tag: String? = null, onChange: (String) -> Unit) =
+private fun TextFieldRow(label: String, value: String, tag: String? = null, error: Boolean = false, onChange: (String) -> Unit) =
     OutlinedTextField(
-        value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true,
+        value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true, isError = error,
         modifier = Modifier.fillMaxWidth().then(if (tag != null) Modifier.testTag(tag) else Modifier)
     )
 
@@ -568,7 +568,7 @@ internal fun GeneratorEditor(generator: ReadyGenerator?, onDismiss: () -> Unit, 
     val dual = fuel in DUAL_FUELS
     EditorDialog(
         if (generator == null) "Add generator" else "Edit generator",
-        canSave = name.isNotBlank(),
+        canSave = name.isNotBlank() && !ReadyDateUtil.isBadDate(lastRun) && !ReadyDateUtil.isBadDate(oilChanged),
         onDismiss = onDismiss,
         onSave = {
             // With a single fuel it runs on that one, and the propane rating of a propane unit is its only rating.
@@ -613,10 +613,10 @@ internal fun GeneratorEditor(generator: ReadyGenerator?, onDismiss: () -> Unit, 
             Note("Leave the propane ratings empty to use 90% of the gasoline ones.")
         }
         NumberPair("Tank (L)", tank, { tank = it }, "Hours per tank", runtime) { runtime = it }
-        TextFieldRow("Last run (YYYY-MM-DD)", lastRun) { lastRun = it }
+        TextFieldRow("Last run (YYYY-MM-DD)", lastRun, error = ReadyDateUtil.isBadDate(lastRun)) { lastRun = it }
         TextFieldRow("Test run every (days)", runEvery, tag = "generator_run_every") { runEvery = it }
         Note("Leave empty to follow your recurring task for it, or every 30 days without one. 0 = no reminders.")
-        TextFieldRow("Oil changed (YYYY-MM-DD)", oilChanged) { oilChanged = it }
+        TextFieldRow("Oil changed (YYYY-MM-DD)", oilChanged, error = ReadyDateUtil.isBadDate(oilChanged)) { oilChanged = it }
         TextFieldRow("Storage location", location) { location = it }
         TextFieldRow("Notes (spark plug, oil grade, cords)", notes) { notes = it }
     }

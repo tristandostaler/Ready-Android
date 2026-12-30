@@ -449,7 +449,7 @@ private fun WaterPurificationCalculatorCard(isImperial: Boolean) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 MetricOutputBox(
                     label = "BLEACH DOSE",
-                    value = if (totalDrops < 60) "${totalDrops.roundToInt()} drops" else "${"%.1f".format(totalMl)} mL",
+                    value = if (totalDrops < 60) "${if (totalDrops > 0) totalDrops.roundToInt().coerceAtLeast(1) else 0} drops" else "${"%.1f".format(totalMl)} mL",
                     sub = if (totalDrops < 60) "≈ ${"%.2f".format(totalMl)} mL (${"%.2f".format(totalTsp)} tsp)"
                     else "≈ ${"%.1f".format(totalTsp)} tsp (${totalDrops.roundToInt()} drops)",
                     valueColor = statusColors.ready,
@@ -966,14 +966,7 @@ private fun WindChillHeatIndexCalculatorCard(isImperial: Boolean) {
         riskText = triple.first; riskTone = triple.second; riskColor = triple.third
     } else {
         val rh = (humidityInput.toDoubleOrNull() ?: 50.0).coerceIn(0.0, 100.0)
-        feelsLikeF = if (tempF >= 80.0 && rh >= 40.0) {
-            -42.379 + 2.04901523 * tempF + 10.14333127 * rh -
-                0.22475541 * tempF * rh - 0.00683783 * tempF * tempF -
-                0.05481717 * rh * rh + 0.00122874 * tempF * tempF * rh +
-                0.00085282 * tempF * rh * rh - 0.00000199 * tempF * tempF * rh * rh
-        } else {
-            tempF
-        }
+        feelsLikeF = com.example.data.local.ReadyCalc.heatIndexF(tempF, rh)
         val triple = when {
             feelsLikeF >= 125.0 -> Triple("Extreme Danger: heat stroke imminent", ReadyTone.RED, statusColors.critical)
             feelsLikeF >= 103.0 -> Triple("Danger: heat cramps / exhaustion likely", ReadyTone.RED, statusColors.critical)
@@ -1158,17 +1151,21 @@ private fun MorseAndNatoToolCard() {
         }
     }
 
+    // Only a light that this card turned on is turned off: it may be the flashlight from the quick settings.
+    val torch = remember { booleanArrayOf(false) }
+    fun light(on: Boolean) {
+        if (on || torch[0]) setDeviceTorch(context, flashCameraId, on)
+        torch[0] = on
+    }
     DisposableEffect(flashCameraId) {
-        onDispose {
-            setDeviceTorch(context, flashCameraId, false)
-        }
+        onDispose { light(false) }
     }
 
     LaunchedEffect(isTransmitting, message, useTorch, useScreenStrobe, useAudio, loopSignal, unitMs) {
         if (!isTransmitting) {
             signalLit = false
             activeSymbolLabel = ""
-            setDeviceTorch(context, flashCameraId, false)
+            light(false)
             return@LaunchedEffect
         }
         val words = message.uppercase().trim().split(Regex("\\s+")).filter { it.isNotBlank() }
@@ -1185,14 +1182,14 @@ private fun MorseAndNatoToolCard() {
                             val dur = if (sym == '-') unitMs * 3L else unitMs.toLong()
                             activeSymbolLabel = "$ch ($sym)"
                             signalLit = true
-                            if (useTorch) setDeviceTorch(context, flashCameraId, true)
+                            if (useTorch) light(true)
                             if (useAudio) {
                                 playMorseTone(dur)
                             } else {
                                 delay(dur)
                             }
                             signalLit = false
-                            if (useTorch) setDeviceTorch(context, flashCameraId, false)
+                            if (useTorch) light(false)
                             if (sIdx < code.lastIndex) delay(unitMs.toLong())
                         }
                         if (cIdx < word.lastIndex) delay(unitMs * 3L)
@@ -1201,11 +1198,12 @@ private fun MorseAndNatoToolCard() {
                 }
                 if (loopSignal) delay(unitMs * 7L)
             } while (loopSignal && isTransmitting)
+            // Not when a setting changes meanwhile: then the signal starts again with it.
+            isTransmitting = false
         } finally {
             signalLit = false
             activeSymbolLabel = ""
-            setDeviceTorch(context, flashCameraId, false)
-            isTransmitting = false
+            light(false)
         }
     }
 

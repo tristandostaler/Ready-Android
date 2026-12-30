@@ -480,7 +480,7 @@ fun DashboardScreen(
                                 barColor = readyScoreColor(waterRatio),
                                 caption = waterCaption,
                                 testTag = "kpi_water_card",
-                                onClick = { onNavigateSupplies(InventoryQuickFilter.ALL, "Water") }
+                                onClick = { onNavigateRoute("supplies_water") }
                             )
                         )
                         add(
@@ -494,7 +494,7 @@ fun DashboardScreen(
                                 barColor = readyScoreColor(foodRatio),
                                 caption = "${metrics.foodPerDayKcal.roundToInt()} kcal/day",
                                 testTag = "kpi_food_card",
-                                onClick = { onNavigateSupplies(InventoryQuickFilter.ALL, "Food") }
+                                onClick = { onNavigateRoute("supplies_food") }
                             )
                         )
                         if (customizeSettings.isModuleVisible("power")) {
@@ -583,11 +583,7 @@ fun DashboardScreen(
                                         AreaTileCard(
                                             area = area,
                                             onClick = {
-                                                when (area.route) {
-                                                    "supplies_water" -> onNavigateSupplies(InventoryQuickFilter.ALL, "Water")
-                                                    "supplies_food" -> onNavigateSupplies(InventoryQuickFilter.ALL, "Food")
-                                                    else -> onNavigateRoute(area.route)
-                                                }
+                                                onNavigateRoute(area.route)
                                             },
                                             modifier = Modifier.weight(1f)
                                         )

@@ -270,7 +270,9 @@ internal fun MapPlaceEditDialog(
     var position by remember { mutableStateOf(if (place.hasLocation) formatLatLon(place.lat!!, place.lon!!) else "") }
     val parsed = ReadyCalc.parsePosition(position)
     val positionError = position.isNotBlank() && parsed == null
-    val canSave = !positionError && (if (place.isHome) parsed != null else name.isNotBlank())
+    // A waypoint is a place on the map: the Hub refuses one without a position. A meeting point can do without.
+    val needsPosition = place.isHome || place.key.startsWith("wp")
+    val canSave = !positionError && (if (place.isHome) parsed != null else name.isNotBlank() && (parsed != null || !needsPosition))
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -306,7 +308,7 @@ internal fun MapPlaceEditDialog(
                             when {
                                 positionError -> "Not a position. Try 45.5017, -73.5673 · 42.36N 71.06W · 45°30'N 73°34'W · 18T XR 11 34"
                                 parsed != null -> "= ${formatLatLon(parsed.first, parsed.second)}" + runCatching { " · MGRS " + ReadyCalc.toMgrs(parsed.first, parsed.second) }.getOrDefault("")
-                                place.isHome -> "Required"
+                                needsPosition -> "Required"
                                 else -> "Empty = not shown on the map"
                             }
                         )

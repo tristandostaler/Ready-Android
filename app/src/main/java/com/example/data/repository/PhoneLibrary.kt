@@ -140,8 +140,10 @@ class PhoneLibrary(
     @Synchronized
     private fun edit(save: Boolean = true, change: (List<LibraryItem>) -> List<LibraryItem>) {
         _items.value = change(_items.value)
-        if (save) write(list, JSONArray().apply { _items.value.forEach { put(it.toJson()) } })
+        // On a full phone the list can't be saved: it is right in memory, and the next change saves it.
+        if (save) unsaved = try { write(list, JSONArray().apply { _items.value.forEach { put(it.toJson()) } }); false } catch (e: IOException) { true }
     }
+    @Volatile private var unsaved = false
 
     private fun set(id: Long, save: Boolean = true, change: (LibraryItem) -> LibraryItem) = edit(save) { all -> all.map { if (it.id == id) change(it) else it } }
 
@@ -169,7 +171,9 @@ class PhoneLibrary(
             index.remove(id)
             partOf(id).delete()
             if (it.file.isNotEmpty()) fileOf(it).delete()
-            if (it.uri.isNotEmpty()) runCatching { app.contentResolver.releasePersistableUriPermission(Uri.parse(it.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            // There is room again.
+            if (unsaved) edit { all -> all }
+            if (it.uri.isNotEmpty() && _items.value.none { x -> x.uri == it.uri }) runCatching { app.contentResolver.releasePersistableUriPermission(Uri.parse(it.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
     }
 
@@ -334,7 +338,7 @@ class PhoneLibrary(
     private fun indexText(item: LibraryItem) {
         when (item.kind) {
             "epub" -> epub(item).let { b ->
-                index.putText(item.id, b.spine.map { p -> (b.toc.firstOrNull { it.path == p }?.title ?: "") to LibraryPages.text(String(b.file(p)?.second ?: ByteArray(0), Charsets.UTF_8)) })
+                index.putText(item.id, b.spine.map { p -> (b.toc.firstOrNull { it.path == p }?.title ?: "") to LibraryPages.text(String(b.file(p)?.second ?: ByteArray(0), Charsets.UTF_8)).take(LibraryIndex.MAX_ROW) })
             }
             "text", "html" -> fileOf(item).takeIf { it.length() < 20_000_000 }?.readText()?.let { s ->
                 index.putText(item.id, (if (item.kind == "html") LibraryPages.text(s) else s).chunked(PAGE_CHARS).map { "" to it })
@@ -786,7 +790,12 @@ class PhoneLibrary(
                 // The Hub was restarted and no longer knows the upload: from the start.
                 val forgotten = e is ReadyApiException && e.statusCode == 404 && now.uploadId.isNotEmpty()
                 if (forgotten) set(id) { it.copy(uploadId = "", sent = 0) }
-                val passing = forgotten || e is ReadyApiException && (e.isNetworkError || e.statusCode in setOf(408, 409, 429, 502, 503, 504))
+                // A connection that broke halfway is a plain IOException, a Hub that went away in between an IllegalStateException.
+                val passing = forgotten || when (e) {
+                    is ReadyApiException -> e.isNetworkError || e.statusCode in setOf(408, 409, 429, 502, 503, 504)
+                    is LibraryException, is java.io.FileNotFoundException -> false
+                    else -> e is IOException || e is IllegalStateException
+                }
                 if (!passing) {
                     dropUpload(now.uploadId)
                     set(id) { it.copy(send = ERROR, sendError = e.message ?: "It could not be sent", sent = 0, uploadId = "") }
@@ -968,8 +977,8 @@ class PhoneLibrary(
         val have = _items.value
         val add = new.filter { n -> have.none { it.id == n.id || (n.sourceUrl.isNotEmpty() && it.sourceUrl == n.sourceUrl) } }.mapNotNull { n ->
             when {
-                onlyHere(n) -> n.copy(send = "", sendError = "", uploadId = "", fulltext = if (n.kind == "pdf" || n.kind == "zim" && n.docs == null && n.map == null) "queued" else "").takeIf { FILE.matches(n.file) && File(dir, n.file).isFile }
-                n.sourceUrl.isNotEmpty() || n.hubId != null -> n.copy(status = PAUSED, received = 0, file = "", kind = "", fulltext = "", etag = "", map = null)
+                onlyHere(n) -> n.copy(send = "", sendError = "", uploadId = "", fulltext = if (n.fulltext == "off") "off" else if (n.kind == "pdf" || n.kind == "zim" && n.docs == null && n.map == null) "queued" else "").takeIf { FILE.matches(n.file) && File(dir, n.file).isFile }
+                n.sourceUrl.isNotEmpty() || n.hubId != null -> n.copy(status = PAUSED, received = 0, file = "", kind = "", fulltext = "", etag = "", map = null).let { p -> if (n.sourceUrl.isNotEmpty()) p.copy(hubId = null, hubMap = null) else p }
                 else -> null
             }
         }

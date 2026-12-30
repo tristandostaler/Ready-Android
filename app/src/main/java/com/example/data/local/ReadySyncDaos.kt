@@ -151,6 +151,10 @@ interface RecordHistoryDao {
     @Query("SELECT * FROM record_history ORDER BY createdAtMillis DESC, id DESC LIMIT 200")
     suspend fun getRecent(): List<RecordHistoryEntity>
 
+    /** Deletions of [collection] that were not undone. */
+    @Query("SELECT * FROM record_history WHERE collection = :collection AND op = 'DELETE' AND reverted = 0")
+    suspend fun deleted(collection: String): List<RecordHistoryEntity>
+
     @Query("SELECT * FROM record_history WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): RecordHistoryEntity?
 

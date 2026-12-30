@@ -160,7 +160,9 @@ data class LiveAssistantTurn(
     /** The user message being edited or retried: it and everything after it are replaced by this turn. */
     val replacesFromId: Long? = null,
     /** Set once the finished answer is saved: from then on the saved message is shown instead, as soon as it is loaded. */
-    val savedMessageId: Long? = null
+    val savedMessageId: Long? = null,
+    /** With an [error]: what there was of the answer, saved after the question. */
+    val partialMessageId: Long? = null
 )
 
 data class AiConflictMergeProposal(
@@ -322,7 +324,8 @@ data class ReadyPowerStation(
     val acChargeW: Double? = null,
     val lastCharged: String? = null,
     val rechargeEveryDays: Int = 90,
-    val notes: String = ""
+    val notes: String = "",
+    val createdAt: String? = null
 ) {
     /** Watt-hours available right now (all units, after inverter losses). */
     val usableWhNow: Double get() = capacityWh * quantity.coerceAtLeast(1) * usablePercent / 100.0 * chargePct / 100.0
@@ -360,7 +363,8 @@ data class ReadyPowerStation(
                 acChargeW = if (j.has("ac_charge_w") && !j.isNull("ac_charge_w")) j.optDouble("ac_charge_w") else null,
                 lastCharged = j.optString("last_charged", "").takeIf { it.isNotBlank() && it != "null" },
                 rechargeEveryDays = j.optInt("recharge_every_days", 90).coerceAtLeast(1),
-                notes = j.optString("notes", "").let { if (it == "null") "" else it }
+                notes = j.optString("notes", "").let { if (it == "null") "" else it },
+                createdAt = j.optString("created_at", "").takeIf { it.isNotBlank() && it != "null" }
             )
         }
     }

@@ -148,6 +148,7 @@ fun OfflineFieldSensorsPane(
     val context = LocalContext.current
     val openInAppMap = com.example.ui.screens.LocalOpenInAppMap.current
     val statusColors = LocalFieldsteadStatusColors.current
+    val view = androidx.compose.ui.platform.LocalView.current
 
     // ---- 1. Magnetic Compass via SensorManager (Zero permissions required) ----
     var headingDeg by remember { mutableFloatStateOf(0f) }
@@ -174,6 +175,20 @@ fun OfflineFieldSensorsPane(
             var smoothedDeg = 0f
             var initialized = false
 
+            // Where the top of the screen points, also when the screen is turned.
+            val turned = FloatArray(9)
+            fun azimuth(): Float {
+                val (x, y) = when (view.display?.rotation) {
+                    android.view.Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
+                    android.view.Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
+                    android.view.Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
+                    else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
+                }
+                SensorManager.remapCoordinateSystem(rMat, x, y, turned)
+                SensorManager.getOrientation(turned, orient)
+                return (orient[0] * 180.0 / PI).toFloat()
+            }
+
             fun pushHeading(rawDeg: Float) {
                 val normalized = ((rawDeg % 360f) + 360f) % 360f
                 if (!initialized) {
@@ -193,16 +208,13 @@ fun OfflineFieldSensorsPane(
                     when (event.sensor.type) {
                         Sensor.TYPE_ROTATION_VECTOR -> {
                             SensorManager.getRotationMatrixFromVector(rMat, event.values)
-                            SensorManager.getOrientation(rMat, orient)
-                            val deg = (orient[0] * 180.0 / PI).toFloat()
-                            pushHeading(deg)
+                            pushHeading(azimuth())
                         }
                         Sensor.TYPE_ACCELEROMETER -> {
                             System.arraycopy(event.values, 0, gravity, 0, 3)
                             hasGravity = true
                             if (hasGeo && SensorManager.getRotationMatrix(rMat, null, gravity, geomagnetic)) {
-                                SensorManager.getOrientation(rMat, orient)
-                                pushHeading((orient[0] * 180.0 / PI).toFloat())
+                                pushHeading(azimuth())
                             }
                         }
                         Sensor.TYPE_MAGNETIC_FIELD -> {
@@ -215,8 +227,7 @@ fun OfflineFieldSensorsPane(
                             )
                             magneticFieldUt = mag
                             if (rotSensor == null && hasGravity && SensorManager.getRotationMatrix(rMat, null, gravity, geomagnetic)) {
-                                SensorManager.getOrientation(rMat, orient)
-                                pushHeading((orient[0] * 180.0 / PI).toFloat())
+                                pushHeading(azimuth())
                             }
                         }
                     }
@@ -301,6 +312,10 @@ fun OfflineFieldSensorsPane(
         }
     }
 
+    // Bearings to places are from true north, the compass shows magnetic north: this is what lies between them here.
+    val declination = remember(currentLocation?.let { it.latitude.roundToInt() to it.longitude.roundToInt() }) {
+        currentLocation?.let { android.hardware.GeomagneticField(it.latitude.toFloat(), it.longitude.toFloat(), it.altitude.toFloat(), System.currentTimeMillis()).declination } ?: 0f
+    }
     val geoWaypoints = remember(waypoints) { waypoints.filter { it.lat != null && it.lng != null } }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -599,7 +614,7 @@ fun OfflineFieldSensorsPane(
                     val loc = currentLocation
                     val distKm = loc?.let { haversineKm(it.latitude, it.longitude, lat, lng) }
                     val brng = loc?.let { bearingDegrees(it.latitude, it.longitude, lat, lng) }
-                    val relAngle = if (brng != null && hasCompassSensor) ((brng - headingDeg + 360f) % 360f) else (brng ?: 0f)
+                    val relAngle = if (brng != null && hasCompassSensor) ((brng - headingDeg - declination + 720f) % 360f) else (brng ?: 0f)
 
                     ReadyCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -655,7 +670,7 @@ fun OfflineFieldSensorsPane(
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                     Text(
-                                        text = "${brng.roundToInt()}° ${cardinalDirection(brng)}",
+                                        text = "${brng.roundToInt()}° true ${cardinalDirection(brng)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -687,7 +702,7 @@ fun OfflineFieldSensorsPane(
     val locForSave = currentLocation
     if (showSaveWaypointDialog && locForSave != null) {
         var name by remember { mutableStateOf("") }
-        var kind by remember { mutableStateOf("rally") }
+        var kind by remember { mutableStateOf("other") }
         var notes by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showSaveWaypointDialog = false },
@@ -712,13 +727,11 @@ fun OfflineFieldSensorsPane(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
-                        value = kind,
-                        onValueChange = { kind = it },
-                        label = { Text("Type (rally, evac, water, shelter, cache)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(MAP_WAYPOINT_KINDS) { (k, glyph) ->
+                            androidx.compose.material3.FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text("$glyph $k") })
+                        }
+                    }
                     OutlinedTextField(
                         value = notes,
                         onValueChange = { notes = it },
@@ -733,7 +746,7 @@ fun OfflineFieldSensorsPane(
                         if (name.isNotBlank()) {
                             onQuickSaveWaypoint(
                                 name.trim(),
-                                kind.trim().ifBlank { "rally" }.lowercase(Locale.US),
+                                kind,
                                 locForSave.latitude,
                                 locForSave.longitude,
                                 notes.trim()

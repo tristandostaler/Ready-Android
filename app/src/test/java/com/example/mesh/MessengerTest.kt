@@ -149,6 +149,8 @@ class MessengerTest {
         val key = "ab".repeat(16)
         val ra = FakeRadio(air, "Alex", 1); val rb = FakeRadio(air, "Zoé", 2)
         val a = Phone("Alex", ra, key = key).on(); val b = Phone("Zoé", rb, key = key).on()
+        // What they ask on the old frequency must not be answered on the new one: an answer is not given twice within minutes.
+        delay(1000)
         val before = RadioTuning(910525, 62500, 7, 5, false)
         assertEquals(before, a.m.radio.value.tuning)
         val offGrid = RadioPresets.OFF_GRID.single { it.name.endsWith("918") }

@@ -173,7 +173,14 @@ fun CustomizeDataScreen(
             group = g,
             value = value,
             onDismiss = { editing = null },
-            onApply = { o -> op(g.key, o); editing = null }
+            // The dialog stays when the Hub refuses: what was typed is not lost. One after the other, and no further after an error.
+            onApply = { ops ->
+                fun next(i: Int) {
+                    if (i == ops.size) { if (editing == g to value) editing = null }
+                    else onEditChoices(g.key, ops[i]) { err -> if (err != null) error = err else next(i + 1) }
+                }
+                next(0)
+            }
         )
     }
     editingDefault?.let { d ->
@@ -251,7 +258,7 @@ private fun ChoiceGroupCard(
 }
 
 @Composable
-private fun ChoiceValueDialog(group: ChoiceGroup, value: String?, onDismiss: () -> Unit, onApply: (JSONObject) -> Unit) {
+private fun ChoiceValueDialog(group: ChoiceGroup, value: String?, onDismiss: () -> Unit, onApply: (List<JSONObject>) -> Unit) {
     var text by remember { mutableStateOf(value.orEmpty()) }
     var icon by remember { mutableStateOf(value?.let { group.icons?.get(it) }.orEmpty()) }
     var counts by remember { mutableStateOf(value?.let { group.counts?.get(it) }.orEmpty()) }
@@ -286,11 +293,11 @@ private fun ChoiceValueDialog(group: ChoiceGroup, value: String?, onDismiss: () 
         confirmButton = {
             Button(onClick = {
                 when {
-                    removing -> onApply(JSONObject().put("action", "remove").put("value", value).put("move_to", moveTo))
-                    value == null -> if (text.isNotBlank()) onApply(JSONObject().put("action", "add").put("value", text.trim()).apply {
+                    removing -> onApply(listOf(JSONObject().put("action", "remove").put("value", value).put("move_to", moveTo)))
+                    value == null -> if (text.isNotBlank()) onApply(listOf(JSONObject().put("action", "add").put("value", text.trim()).apply {
                         if (group.icons != null) put("icon", icon)
                         if (group.counts != null) put("counts", counts)
-                    })
+                    }))
                     else -> {
                         val extras = JSONObject().put("action", "set").put("value", value).apply {
                             if (group.icons != null) put("icon", icon)
@@ -298,9 +305,8 @@ private fun ChoiceValueDialog(group: ChoiceGroup, value: String?, onDismiss: () 
                         }
                         if (text.isNotBlank() && text.trim() != value) {
                             // Rename first, then apply icon / counts to the new name.
-                            onApply(JSONObject().put("action", "rename").put("value", value).put("to", text.trim()))
-                            onApply(extras.put("value", text.trim()))
-                        } else onApply(extras)
+                            onApply(listOf(JSONObject().put("action", "rename").put("value", value).put("to", text.trim()), extras.put("value", text.trim())))
+                        } else onApply(listOf(extras))
                     }
                 }
             }) { Text(if (removing) "Remove" else "Save") }
