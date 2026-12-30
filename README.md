@@ -86,9 +86,11 @@ settings (see below). Then, on each phone:
      password are set in the radio's firmware. This also finds RemoteTerm's virtual node.
 2. With a Hub, every phone gets the key of the family's channel by itself. Without one, tap **Show the key** on one phone, and **Scan the key** on the others (version 1.70 or later) or type it.
 
-**Places and reactions** (version 1.72 or later): in a conversation, the paper clip → **Place** sends a waypoint, a meeting point, where you are, coordinates or a spot chosen on the map. On the map, tap a place or hold your finger on any spot, then
+**Places and reactions** (version 1.73 or later): in a conversation, the paper clip → **Place** sends a waypoint, a meeting point, where you are, coordinates or a spot chosen on the map. On the map, tap a place or hold your finger on any spot, then
 **Send in Messages**. Whoever gets it can show it on the map or save it as a waypoint. The smiley under a message reacts to it. **Where I am** sends your position once, to those you write to, whether **Share my position** is on or not.
 This works through the Hub, by radio and from phone to phone, and the MeshCore Open app understands both. Older versions of Ready show them as codes.
+
+**Read on one, read on all** (version 1.72 or later, with a Hub 1.72 or later): what you read on this phone is also read on your other phones and in browsers with your name, and the other way round. Notifications of what you read elsewhere go away once the phone hears of it from the Hub.
 
 **Notifications** (version 1.71 or later): a phone tells you of new messages, also with the app closed and reminders off. By radio and nearby phones they come at once. Through the Hub, a closed app looks about every
 15 minutes; turn on **Settings → Reminders & notifications → Instant alerts** to get them within seconds. What you have not read is also on the dashboard, and a dot on **More** says that something waits.

@@ -68,6 +68,7 @@ class MessengerTest {
     private inner class Phone(val name: String, val radio: FakeRadio?, val hubUrl: String? = null, route: Route = Route.AUTO, silence: Long = 1_800_000, key: String? = null) {
         val choices = MutableStateFlow(MessagingSettings(name, MessageIds.hash(name).repeat(2), if (radio != null) "tcp:radio:1" else "", "", route, route))
         @Volatile var reachable = true
+        val readElsewhere = java.util.Collections.synchronizedList(mutableListOf<String>())
         val news = java.util.Collections.synchronizedList(mutableListOf<ChatMessage>())
         val store = MessageStore(context, folder.newFolder()).apply { key?.let { this["channel"] = it } }
         val m = Messenger(
@@ -83,7 +84,7 @@ class MessengerTest {
                 override suspend fun hasHub() = hubUrl != null
                 override suspend fun setRadio(address: String, name: String) { choices.value = choices.value.copy(radio = address, radioName = name) }
             },
-            link = { radio!!.link() }, onNew = { _, _, m -> news += m }, pieceEvery = 5, askAfter = 1500, relayAfter = 200L..700L, silence = silence, store = store
+            link = { radio!!.link() }, onNew = { _, _, m -> news += m }, onRead = { readElsewhere += it }, pieceEvery = 5, askAfter = 1500, relayAfter = 200L..700L, silence = silence, store = store
         )
         suspend fun on() = apply { scope.launch { m.runRadio(200) }; until("radio of $name") { m.radio.value.status == RadioState.Status.ON } }
         fun chat(c: String) = store.list(c, 100)
@@ -515,6 +516,91 @@ class MessengerTest {
         assertEquals(0, b.chats().single().unread)
     }
 
+    private fun Phone.unread(c: String = Chats.FAMILY) = store.chats().find { it.chat == c }?.unread ?: 0
+
+    @Test
+    fun readOnOneDeviceIsReadOnTheOthers() = runBlocking {
+        val h = FakeHub().also { hub = it }
+        val alex = Phone("Alex", null, h.url); val zoe = Phone("Zoé", null, h.url)
+        // The same person as Zoé, with another phone.
+        val tablet = Phone("Zoé", null, h.url).apply { choices.value = choices.value.copy(deviceId = "zoes-tablet") }
+        suspend fun all() = listOf(alex, zoe, tablet).forEach { it.m.refresh().getOrThrow() }
+        all()
+        alex.m.sendText(Chats.FAMILY, "One", Route.AUTO)
+        alex.m.sendText(Chats.person("Zoé"), "For you", Route.AUTO)
+        until("on the Hub") { h.messages.size == 2 }
+        all()
+        assertEquals(listOf(1, 1), listOf(tablet.unread(), tablet.unread(Chats.person("Alex"))))
+        assertEquals(2, tablet.news.size)
+
+        zoe.m.markRead(Chats.FAMILY)
+        until("told") { h.reads!!["zoé"]?.get("family") != null }
+        tablet.m.refresh().getOrThrow()
+        assertEquals("only that conversation", listOf(0, 1), listOf(tablet.unread(), tablet.unread(Chats.person("Alex"))))
+        assertEquals(listOf(Chats.FAMILY), tablet.readElsewhere)
+
+        // Read while the Hub is away, and something newer waits there: what is unread stays so.
+        zoe.reachable = false
+        zoe.m.markRead(Chats.person("Alex"))
+        alex.m.sendText(Chats.person("Zoé"), "And this", Route.AUTO)
+        until("on the Hub") { h.messages.size == 3 }
+        delay(300)
+        zoe.reachable = true
+        zoe.m.refresh().getOrThrow()
+        tablet.m.refresh().getOrThrow()
+        assertEquals(listOf(1, 1), listOf(zoe.unread(Chats.person("Alex")), tablet.unread(Chats.person("Alex"))))
+
+        // What was read elsewhere before it came is no news, and a new phone starts where the others are.
+        alex.m.sendText(Chats.FAMILY, "Two", Route.AUTO)
+        until("on the Hub") { h.messages.size == 4 }
+        zoe.m.refresh().getOrThrow(); zoe.m.markRead(Chats.FAMILY)
+        until("told again") { h.reads!!["zoé"]!!["family"] == h.messages.last().getLong("rev") }
+        val before = tablet.news.size
+        tablet.m.refresh().getOrThrow()
+        assertEquals(before, tablet.news.size)
+        val newPhone = Phone("Zoé", null, h.url).apply { choices.value = choices.value.copy(deviceId = "zoes-new-phone") }
+        newPhone.m.refresh().getOrThrow()
+        assertEquals(listOf(0, 1), listOf(newPhone.unread(), newPhone.unread(Chats.person("Alex"))))
+        assertTrue(newPhone.news.isEmpty())
+        assertTrue(zoe.m.concerns("{\"rev\":1,\"reader\":\"zoé\"}") && zoe.m.concerns("{\"rev\":1}") && !zoe.m.concerns("{\"rev\":1,\"reader\":\"alex\"}"))
+    }
+
+    @Test
+    fun anOlderHubDoesNotKeepWhatWasRead() = runBlocking {
+        val h = FakeHub().also { hub = it; it.reads = null }
+        val alex = Phone("Alex", null, h.url); val zoe = Phone("Zoé", null, h.url)
+        alex.m.refresh().getOrThrow(); zoe.m.refresh().getOrThrow()
+        alex.m.sendText(Chats.FAMILY, "One", Route.AUTO)
+        until("on the Hub") { h.messages.size == 1 }
+        zoe.m.refresh().getOrThrow()
+        assertEquals(1, zoe.unread())
+        zoe.m.markRead(Chats.FAMILY)
+        zoe.m.refresh().getOrThrow()
+        assertEquals(0, zoe.unread())
+        assertTrue(zoe.m.hubState.value.reachable)
+    }
+
+    @Test
+    fun messagesOfAnOlderVersionKeepWhatWasRead() {
+        val dir = folder.newFolder()
+        val old = MessageStore(context, dir)
+        for (i in 1..3) old.add(ChatMessage(0, Chats.FAMILY, "u$i", false, "Alex", 1_790_000_000L + i, "$i", null, Sent.CONFIRMED, Sent.NO, "", false, ""), "Family")
+        old["rev"] = "500"
+        old.close()
+        android.database.sqlite.SQLiteDatabase.openDatabase(File(dir, "messages.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("UPDATE chats SET read_id = 2")
+            it.execSQL("ALTER TABLE messages DROP COLUMN hub_rev"); it.execSQL("ALTER TABLE messages DROP COLUMN seen"); it.version = 2
+        }
+        val new = MessageStore(context, dir)
+        assertEquals(1, new.chats().single().unread)
+        assertTrue("not known to be read", new.readUpTo().isEmpty())
+        assertFalse(new.readOnHub(Chats.FAMILY, 499))
+        assertTrue(new.readOnHub(Chats.FAMILY, 500))
+        assertEquals(0, new.chats().single().unread)
+        assertEquals(mapOf(Chats.FAMILY to 500L), new.readUpTo())
+        new.close()
+    }
+
     /** With a real Hub: `READY_HUB=http://127.0.0.1:8787`, one with a throwaway DATA_DIR and no passcode. */
     @Test
     fun withARealHub() = runBlocking {
@@ -539,5 +625,13 @@ class MessengerTest {
         assertEquals(1, a.chat(Chats.FAMILY).count { it.text.contains(tag) })
         a.m.offerPosition(PositionFix(10.0, 20.0, 5.0, System.currentTimeMillis()), byHub = false, now = true)
         until("position on the Hub") { ReadyApiClient().getText(ServerConfig(serverUrl = url), {}, "/api/people").contains("Alex$tag") }
+        // Another phone of the same person.
+        val c = Phone(b.name, null, url).apply { choices.value = choices.value.copy(deviceId = "tablet-$tag") }
+        c.m.refresh().getOrThrow()
+        a.m.sendText(Chats.person(b.name), "seen $tag", Route.HUB)
+        until("on both") { b.m.refresh(); c.m.refresh(); listOf(b, c).all { p -> p.texts(Chats.person(a.name)).contains("seen $tag") } }
+        assertTrue(c.unread(Chats.person(a.name)) > 0)
+        b.m.markRead(Chats.person(a.name))
+        until("read on both") { c.m.refresh(); c.unread(Chats.person(a.name)) == 0 }
     }
 }

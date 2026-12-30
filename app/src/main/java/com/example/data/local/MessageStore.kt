@@ -34,18 +34,25 @@ data class ChatInfo(val chat: String, val title: String, val last: ChatMessage?,
 class MessageStore(context: Context, val dir: File = File(context.noBackupFilesDir, "messages")) {
     private val filesDir = File(dir, "files").apply { mkdirs() }
 
-    private val helper = object : SQLiteOpenHelper(context, File(dir, "messages.db").path, null, 2) {
+    private val helper = object : SQLiteOpenHelper(context, File(dir, "messages.db").path, null, 3) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, uid TEXT NOT NULL, mine INTEGER NOT NULL, name TEXT NOT NULL, time INTEGER NOT NULL, " +
                     "text TEXT NOT NULL, file_name TEXT, file_mime TEXT, file_size INTEGER, file_tag TEXT, file_hub TEXT, have INTEGER NOT NULL DEFAULT 0, " +
-                    "hub INTEGER NOT NULL, mesh INTEGER NOT NULL, route TEXT NOT NULL, via_mesh INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '', $NEAR, UNIQUE(chat, uid, mine))"
+                    "hub INTEGER NOT NULL, mesh INTEGER NOT NULL, route TEXT NOT NULL, via_mesh INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '', $NEAR, $READS, UNIQUE(chat, uid, mine))"
             )
             db.execSQL("CREATE INDEX messages_time ON messages(chat, time)")
             db.execSQL("CREATE TABLE chats(chat TEXT PRIMARY KEY, title TEXT NOT NULL, read_id INTEGER NOT NULL DEFAULT 0, compress INTEGER NOT NULL DEFAULT 1)")
             db.execSQL("CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         }
-        override fun onUpgrade(db: SQLiteDatabase, from: Int, to: Int) { if (from < 2) NEAR.split(", ").forEach { db.execSQL("ALTER TABLE messages ADD COLUMN $it") } }
+        override fun onUpgrade(db: SQLiteDatabase, from: Int, to: Int) {
+            if (from < 2) NEAR.split(", ").forEach { db.execSQL("ALTER TABLE messages ADD COLUMN $it") }
+            if (from < 3) {
+                READS.split(", ").forEach { db.execSQL("ALTER TABLE messages ADD COLUMN $it") }
+                // Where exactly these are on the Hub is not known, but not after the last one seen.
+                db.execSQL("UPDATE messages SET hub_rev = COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'rev'), 0) WHERE hub = ${Sent.CONFIRMED.ordinal} AND (chat = 'family' OR chat LIKE 'p:%')")
+            }
+        }
     }
     private val db get() = helper.writableDatabase
 
@@ -143,6 +150,8 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     fun forgetHub() {
         db.execSQL("UPDATE messages SET mesh = ${Sent.FAILED.ordinal} WHERE hub = ${Sent.WAITING.ordinal} AND mesh = ${Sent.NO.ordinal} AND near = ${Sent.NO.ordinal} AND mine = 1")
         db.execSQL("UPDATE messages SET hub = ${Sent.NO.ordinal} WHERE hub = ${Sent.WAITING.ordinal}")
+        // Another Hub counts for itself.
+        db.execSQL("UPDATE messages SET hub_rev = 0")
         changed()
     }
 
@@ -174,9 +183,29 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
         changed()
     }
 
+    // ---- what was read, the same on all devices of a person ----
+
+    /** Which one a message is on the Hub: they count up. */
+    fun setHubRev(chat: String, uid: String, mine: Boolean, rev: Long) {
+        db.execSQL("UPDATE messages SET hub_rev = ? WHERE chat = ? AND uid = ? AND mine = ?", arrayOf<Any>(rev, chat, uid, if (mine) 1 else 0))
+    }
+    /** Another device of this person read [chat] up to [rev]. Whether that was news. */
+    fun readOnHub(chat: String, rev: Long): Boolean {
+        val n = db.compileStatement("UPDATE messages SET seen = 1 WHERE chat = ? AND mine = 0 AND seen = 0 AND hub_rev BETWEEN 1 AND ? AND id > (SELECT read_id FROM chats WHERE chat = messages.chat)")
+            .apply { bindString(1, chat); bindLong(2, rev) }.executeUpdateDelete()
+        if (n > 0) changed()
+        return n > 0
+    }
+    fun isUnread(id: Long) = db.rawQuery("SELECT 1 FROM messages m JOIN chats c ON c.chat = m.chat WHERE m.id = ? AND m.mine = 0 AND m.seen = 0 AND m.id > c.read_id", arrayOf("$id")).use { it.moveToFirst() }
+    /** How far each conversation of the Hub was read here: everything up to there, so not past one that is unread. */
+    fun readUpTo(): Map<String, Long> = db.rawQuery(
+        "SELECT m.chat, MAX(m.hub_rev) FROM messages m WHERE m.hub_rev > 0 AND (m.chat = 'family' OR m.chat LIKE 'p:%') AND m.hub_rev < COALESCE(" +
+            "(SELECT MIN(u.hub_rev) FROM messages u JOIN chats c ON c.chat = u.chat WHERE u.chat = m.chat AND u.mine = 0 AND u.seen = 0 AND u.id > c.read_id AND u.hub_rev > 0), ${Long.MAX_VALUE}) GROUP BY m.chat", null
+    ).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1)) } }
+
     fun chats(): List<ChatInfo> {
         val last = query("id IN (SELECT (SELECT id FROM messages m WHERE m.chat = c.chat AND $SAID ORDER BY time DESC, id DESC LIMIT 1) FROM chats c)").associateBy { it.chat }
-        return db.rawQuery("SELECT chat, title, compress, (SELECT COUNT(*) FROM messages m WHERE m.chat = c.chat AND m.mine = 0 AND m.id > c.read_id AND $SAID) FROM chats c", null).use { c ->
+        return db.rawQuery("SELECT chat, title, compress, (SELECT COUNT(*) FROM messages m WHERE m.chat = c.chat AND m.mine = 0 AND m.seen = 0 AND m.id > c.read_id AND $SAID) FROM chats c", null).use { c ->
             buildList { while (c.moveToNext()) add(ChatInfo(c.getString(0), c.getString(1), last[c.getString(0)], c.getInt(3), c.getInt(2) == 1)) }
         }
     }
@@ -251,5 +280,7 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
         /** Not a reaction (`RichMessages`): those are neither unread nor the last word of a conversation. */
         private const val SAID = "(m.file_tag IS NOT NULL OR m.text NOT GLOB 'r:[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]')"
         private const val NEAR = "near INTEGER NOT NULL DEFAULT 0, via_near INTEGER NOT NULL DEFAULT 0, near_id TEXT"
+        /** [seen]: read on another device. What was read here is in `chats.read_id`. */
+        private const val READS = "hub_rev INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0"
     }
 }
