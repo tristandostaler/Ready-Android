@@ -91,6 +91,8 @@ class Messenger(
     private val prefs: Choices,
     private val link: (RadioAddress) -> MeshLink,
     private val onNew: (chat: String, title: String, message: ChatMessage) -> Unit = { _, _, _ -> },
+    /** A conversation was read on another device. */
+    private val onRead: (chat: String) -> Unit = {},
     /** Between the pieces of a file in the channel, to leave room for others. */
     private val pieceEvery: Long = 4000L,
     /** Without news of a file, ask for its missing pieces. */
@@ -267,7 +269,7 @@ class Messenger(
         // Else other radios would bring it back.
         if (m.chat == Chats.FAMILY) store["air_deleted"] = (deleted() + listOfNotNull(m.uid.take(8), m.file?.tag).map { it to m.time }).takeLast(200).joinToString("\n") { "${it.first} ${it.second}" }
         files.remove(m.id); paused.remove(m.id); store.delete(m) }
-    suspend fun markRead(chat: String) = withContext(Dispatchers.IO) { store.markRead(chat) }
+    suspend fun markRead(chat: String) = withContext(Dispatchers.IO) { store.markRead(chat); if (Chats.onHub(chat) && hubReads != null) hubWake.trySend(Unit) }
     suspend fun setCompress(chat: String, on: Boolean) = withContext(Dispatchers.IO) { store.setCompress(chat, titleOf(chat), on) }
 
     // ---------------- the Hub ----------------
@@ -277,6 +279,8 @@ class Messenger(
     private val hubLock = Mutex()
     /** What the Hub was last told about this device. */
     @Volatile private var registered = ""
+    /** How far this person read each conversation, as the Hub last said. Null while that is not known, and with a Hub before 1.72, which does not keep it. */
+    @Volatile private var hubReads: Map<String, Long>? = null
 
     /** Something may be ready to go. */
     fun kick() { hubWake.trySend(Unit); meshWake.trySend(Unit); near.kick() }
@@ -331,28 +335,54 @@ class Messenger(
         try {
             hubLock.withLock {
                 val first = store["rev"] == null
-                do {
-                    register(s)
-                    val r = try { ask("/messages?device=${s.deviceId}&after=${store["rev"] ?: "0"}") } catch (e: ReadyApiException) {
-                        // The Hub was reset: it does not know this phone any more.
-                        if (e.statusCode != 409) throw e
-                        registered = ""; register(s)
-                        ask("/messages?device=${s.deviceId}&after=${store["rev"] ?: "0"}")
-                    }
-                    take(r)
-                    val rows = r.getJSONArray("messages")
-                    for (i in 0 until rows.length()) fromHub(rows.getJSONObject(i), s, quiet = first)
-                    if (rows.length() > 0) near.kick()
-                    if (store["rev"] != r.optString("rev")) store["rev"] = r.optString("rev")
-                } while (r.optBoolean("more"))
-                if (first) store.markAllRead()
+                val arrived = mutableListOf<() -> Unit>()
+                try {
+                    do {
+                        register(s)
+                        val r = try { ask("/messages?device=${s.deviceId}&after=${store["rev"] ?: "0"}") } catch (e: ReadyApiException) {
+                            // The Hub was reset: it does not know this phone any more.
+                            if (e.statusCode != 409) throw e
+                            registered = ""; register(s)
+                            ask("/messages?device=${s.deviceId}&after=${store["rev"] ?: "0"}")
+                        }
+                        take(r)
+                        val rows = r.getJSONArray("messages")
+                        for (i in 0 until rows.length()) fromHub(rows.getJSONObject(i), s)?.let { if (!first) arrived += it }
+                        if (rows.length() > 0) near.kick()
+                        if (store["rev"] != r.optString("rev")) store["rev"] = r.optString("rev")
+                        if (!r.optBoolean("more")) hubReads = r.optJSONObject("reads")?.let { o -> o.keys().asSequence().associateWith { o.optLong(it) } }
+                    } while (r.optBoolean("more"))
+                    // On a new phone, unread is what the other devices of this person have not read. Without any that tell, nothing is news.
+                    if (first && hubReads.isNullOrEmpty()) store.markAllRead()
+                    hubReads?.forEach { (chat, rev) -> if (store.readOnHub(chat, rev) && store.chats().find { it.chat == chat }?.unread == 0) onRead(chat) }
+                } finally {
+                    // After what was read elsewhere is known. Also when the rest did not come: these are not told again.
+                    arrived.forEach { it() }
+                }
+                tellRead(s)
                 if (!_hubState.value.reachable) { _hubState.value = HubMessaging(true); kick() }
             }
             Result.success(Unit)
         } catch (e: CancellationException) { throw e } catch (e: Exception) { failed(e); Result.failure(e) }
     }
 
-    private fun fromHub(m: JSONObject, s: MessagingSettings, quiet: Boolean) {
+    /** Whether an event of the Hub's stream is about this person: others also read messages. */
+    suspend fun concerns(event: String): Boolean =
+        runCatching { JSONObject(event).optString("reader") }.getOrDefault("").let { it.isEmpty() || it == MessageIds.personKey(prefs.get().name) }
+
+    /** Tells the Hub what was read here, for the other devices of this person. */
+    private suspend fun tellRead(s: MessagingSettings) {
+        val known = hubReads ?: return
+        val news = store.readUpTo().filter { (chat, rev) -> rev > (known[chat] ?: 0) }
+        if (news.isEmpty()) return
+        try {
+            ask("/messages/read", "POST", JSONObject().put("device", s.deviceId).put("reads", JSONObject(news)))
+            hubReads = known + news
+        } catch (e: ReadyApiException) { if (e.isNetworkError) throw e } // A no is not worth more: it is told again with the next messages.
+    }
+
+    /** Gives how to announce it, when it is new and from someone else. */
+    private fun fromHub(m: JSONObject, s: MessagingSettings): (() -> Unit)? {
         val from = m.getString("from")
         val to = if (m.isNull("to")) null else m.getString("to")
         val mine = MessageIds.personKey(from) == MessageIds.personKey(s.name)
@@ -362,16 +392,18 @@ class Messenger(
         val old = store.find(chat, uid, mine)
         if (old == null) {
             val tag = f?.optString("tag").orEmpty()
-            if (f != null && !MessageStore.TAG.matches(tag)) return
+            if (f != null && !MessageStore.TAG.matches(tag)) return null
             val new = ChatMessage(
                 0, chat, uid, mine, from, m.getLong("time"), m.optString("text"),
                 f?.let { MessageFile(it.getString("name"), it.getString("mime"), it.getLong("size"), tag, it.getString("id"), 0) },
                 Sent.CONFIRMED, Sent.NO, "", m.optString("via") == "mesh", ""
             )
-            val id = store.add(new, if (chat == Chats.FAMILY) "Family" else if (mine) to!! else from) ?: return
-            if (!mine && !quiet) onNew(chat, titleOf(chat), new.copy(id = id))
+            val id = store.add(new, if (chat == Chats.FAMILY) "Family" else if (mine) to!! else from) ?: return null
+            store.setHubRev(chat, uid, mine, m.getLong("rev"))
             if (f != null && f.getLong("size") <= EAGER) scope.launch { fetch(id) }
+            if (!mine) return { if (store.isUnread(id)) onNew(chat, titleOf(chat), new.copy(id = id)) }
         } else {
+            store.setHubRev(chat, uid, mine, m.getLong("rev"))
             if (old.hub != Sent.CONFIRMED) store.setHub(old.id, Sent.CONFIRMED)
             // The Hub has a better copy than the one that came over the radio.
             if (f != null && old.file != null && !mine && f.getLong("size") > old.file.have) {
@@ -379,6 +411,7 @@ class Messenger(
                 if (f.getLong("size") <= EAGER) scope.launch { fetch(old.id) }
             }
         }
+        return null
     }
 
     private val fetching = Mutex()
@@ -422,6 +455,7 @@ class Messenger(
                 else ask(path, "PUT", JSONObject().put("name", p.name).put("lat", p.lat).put("lon", p.lon).put("age", ((System.currentTimeMillis() - p.at) / 1000).coerceAtLeast(0)).apply { p.acc?.let { put("acc", it) } })
                 toRelay.remove(MessageIds.personKey(p.name), p)
             }
+            tellRead(s)
             _hubState.value = HubMessaging(true)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             // An answer that says no to a position will say so again.
@@ -459,6 +493,7 @@ class Messenger(
         store["rev"] = null
         store["channel_hub"] = null
         registered = ""
+        hubReads = null
         store.forgetHub()
         saveDirectory(directory().map { it.copy(seen = 0) }.filter { it.radio != null })
         _hubState.value = HubMessaging()

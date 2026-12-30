@@ -3041,7 +3041,7 @@ class FieldsteadRepository(
                 // Also when the stream says nothing, because a proxy holds it back.
                 look()
                 messenger.refresh()
-                withHubSession(requireHub()) { cfg -> apiClient.listen(cfg, "/api/alerts/stream") { event, _ -> if (event == "alerts") look() else if (event == "messages") { onWake(); try { messenger.refresh() } finally { onIdle() } } } }
+                withHubSession(requireHub()) { cfg -> apiClient.listen(cfg, "/api/alerts/stream") { event, data -> if (event == "alerts") look() else if (event == "messages" && messenger.concerns(data)) { onWake(); try { messenger.refresh() } finally { onIdle() } } } }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3449,7 +3449,8 @@ class FieldsteadRepository(
                 override suspend fun setRadio(address: String, name: String) = themePreferences.setRadio(address, name)
             },
             link = { a -> com.example.mesh.linkTo(appContext, a) },
-            onNew = { chat, title, m -> com.example.notifications.MessageNotifier.show(appContext, chat, title, m, messenger) }
+            onNew = { chat, title, m -> com.example.notifications.MessageNotifier.show(appContext, chat, title, m, messenger) },
+            onRead = { chat -> com.example.notifications.MessageNotifier.clear(appContext, chat) }
         ).also { m -> repoScope.launch { _isNetworkOnline.drop(1).filter { it }.collect { m.kick() } } }
     }
 

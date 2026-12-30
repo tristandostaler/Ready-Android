@@ -86,6 +86,11 @@ settings (see below). Then, on each phone:
      password are set in the radio's firmware. This also finds RemoteTerm's virtual node.
 2. With a Hub, every phone gets the key of the family's channel by itself. Without one, tap **Show the key** on one phone, and **Scan the key** on the others (version 1.70 or later) or type it.
 
+**Read on one, read on all** (version 1.72 or later, with a Hub 1.72 or later): what you read on this phone is also read on your other phones and in browsers with your name, and the other way round. Notifications of what you read elsewhere go away once the phone hears of it from the Hub.
+
+**Notifications** (version 1.71 or later): a phone tells you of new messages, also with the app closed and reminders off. By radio and nearby phones they come at once. Through the Hub, a closed app looks about every
+15 minutes; turn on **Settings → Reminders & notifications → Instant alerts** to get them within seconds. What you have not read is also on the dashboard, and a dot on **More** says that something waits.
+
 **Radio settings** (version 1.68 or later): once the radio is connected, **Messages → Radio and family channel → Radio settings** shows its frequency and the like, and changes them.
 
 - **Off-grid 433, 869 and 918** are MeshCore's settings for places without repeaters: each radio passes on what it hears by itself, even without its phone. The radio needs recent

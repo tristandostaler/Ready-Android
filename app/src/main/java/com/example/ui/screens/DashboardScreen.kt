@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Radio
@@ -108,6 +109,9 @@ fun DashboardScreen(
     quietAlertsText: String? = null,
     /** Marks an alert as read, by its readKey. */
     onReadAlert: (String) -> Unit = {},
+    /** Conversations with something unread, the latest first. */
+    unreadChats: List<com.example.data.local.ChatInfo> = emptyList(),
+    onOpenChat: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val statusColors = LocalFieldsteadStatusColors.current
@@ -264,6 +268,8 @@ fun DashboardScreen(
             if (customizeSettings.showDashAlerts && (liveAlerts.isNotEmpty() || quietAlertsText != null)) {
                 item(key = "live_alerts") { LiveAlertsCard(liveAlerts, quietAlertsText.orEmpty(), onReadAlert) { onNavigateRoute("alerts") } }
             }
+
+            if (unreadChats.isNotEmpty()) item(key = "unread_messages") { UnreadMessagesCard(unreadChats, onOpenChat) }
 
             // 2. Offline / Queued Mutations Strip (only shown when queued changes or sync error)
             if (syncStatus.pendingCount > 0 || syncStatus.state == SyncStatusState.ERROR) {
@@ -771,6 +777,37 @@ fun DashboardScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Who wrote something that was not read yet, with the latest of each conversation. A tap opens it. */
+@Composable
+private fun UnreadMessagesCard(chats: List<com.example.data.local.ChatInfo>, onOpen: (String) -> Unit) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    ReadyCard(modifier = Modifier.fillMaxWidth().testTag("dashboard_messages"), borderColor = MaterialTheme.colorScheme.primary) {
+        Column(Modifier.padding(vertical = 12.dp)) {
+            Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Filled.Forum, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Text("Unread messages", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                ReadyBadge(text = "${chats.sumOf { it.unread }}", tone = ReadyTone.RED)
+            }
+            chats.forEach { c ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onOpen(c.chat) }.testTag("dashboard_chat_${c.chat}").padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val family = c.chat == com.example.data.repository.Chats.FAMILY
+                    Column(Modifier.weight(1f)) {
+                        Text(if (family) "Family" else c.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        c.last?.let { m ->
+                            Text((if (m.mine) "You: " else if (family) "${m.from}: " else "") + com.example.notifications.MessageNotifier.line(m), style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (chats.size > 1) ReadyBadge(text = "${c.unread}", tone = ReadyTone.RED)
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = muted, modifier = Modifier.size(18.dp))
                 }
             }
         }

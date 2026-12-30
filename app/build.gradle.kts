@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.fieldstead.kpxmvr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 71
-    versionName = "1.71"
+    versionCode = 73
+    versionName = "1.73"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
