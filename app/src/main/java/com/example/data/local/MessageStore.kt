@@ -175,8 +175,8 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     }
 
     fun chats(): List<ChatInfo> {
-        val last = query("id IN (SELECT (SELECT id FROM messages m WHERE m.chat = c.chat ORDER BY time DESC, id DESC LIMIT 1) FROM chats c)").associateBy { it.chat }
-        return db.rawQuery("SELECT chat, title, compress, (SELECT COUNT(*) FROM messages m WHERE m.chat = c.chat AND m.mine = 0 AND m.id > c.read_id) FROM chats c", null).use { c ->
+        val last = query("id IN (SELECT (SELECT id FROM messages m WHERE m.chat = c.chat AND $SAID ORDER BY time DESC, id DESC LIMIT 1) FROM chats c)").associateBy { it.chat }
+        return db.rawQuery("SELECT chat, title, compress, (SELECT COUNT(*) FROM messages m WHERE m.chat = c.chat AND m.mine = 0 AND m.id > c.read_id AND $SAID) FROM chats c", null).use { c ->
             buildList { while (c.moveToNext()) add(ChatInfo(c.getString(0), c.getString(1), last[c.getString(0)], c.getInt(3), c.getInt(2) == 1)) }
         }
     }
@@ -248,6 +248,8 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     companion object {
         val TAG = Regex("[0-9a-f]{8}")
         private val PARCEL = Regex("[0-9a-f]{32}")
+        /** Not a reaction (`RichMessages`): those are neither unread nor the last word of a conversation. */
+        private const val SAID = "(m.file_tag IS NOT NULL OR m.text NOT GLOB 'r:[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]')"
         private const val NEAR = "near INTEGER NOT NULL DEFAULT 0, via_near INTEGER NOT NULL DEFAULT 0, near_id TEXT"
     }
 }

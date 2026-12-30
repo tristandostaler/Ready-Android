@@ -13,8 +13,8 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.ChatMessage
 import com.example.data.repository.Chats
-import com.example.data.repository.MeshPlace
 import com.example.data.repository.Messenger
+import com.example.data.repository.RichMessages
 import com.example.ui.ROUTE_MESSAGES
 
 /** Says that a message came, one notification per conversation. */
@@ -30,10 +30,7 @@ object MessageNotifier {
     }
 
     /** What a message says in one line. */
-    fun line(m: ChatMessage): String = when {
-        m.file != null -> if (m.file.mime.startsWith("image/")) "Picture" else "File: ${m.file.name}"
-        else -> MeshPlace.parse(m.text)?.let { "Place: ${it.label.ifEmpty { "on the map" }}" } ?: m.text
-    }
+    fun line(m: ChatMessage): String = RichMessages.oneLine(m)
 
     fun show(context: Context, chat: String, title: String, m: ChatMessage, messenger: Messenger) {
         if (messenger.open == chat || !ReadyReminderScheduler.hasNotificationPermission(context)) return
@@ -42,7 +39,13 @@ object MessageNotifier {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(ReadyReminderScheduler.EXTRA_START_ROUTE, "$ROUTE_MESSAGES?chat=${Uri.encode(chat)}")
         }
-        val text = (if (chat == Chats.FAMILY) "${m.from}: " else "") + line(m)
+        // Only a reaction to what this person wrote is news to them.
+        val said = if (RichMessages.isReaction(m)) {
+            val emoji = RichMessages.emojiOf(m.text) ?: return
+            val to = messenger.reactedTo(m)?.takeIf { it.mine } ?: return
+            "$emoji to “${line(to)}”"
+        } else line(m)
+        val text = (if (chat == Chats.FAMILY) "${m.from}: " else "") + said
         fun base() = NotificationCompat.Builder(context, CHANNEL_ID).setSmallIcon(R.mipmap.ic_launcher)
         runCatching {
             NotificationManagerCompat.from(context).notify(

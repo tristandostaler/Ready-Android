@@ -21,6 +21,8 @@ import com.example.data.repository.PeoplePositions
 import com.example.data.repository.PersonPosition
 import com.example.data.repository.PositionFix
 import com.example.data.repository.RadioState
+import com.example.data.repository.RichMessages
+import com.example.data.repository.SharedPlace
 import com.example.data.repository.Route
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -270,6 +272,50 @@ class MessengerTest {
         until("plain") { b.chat(Chats.FAMILY).any { it.text == "plain words" && it.from == "Alex" } }
         assertTrue(b.radio!!.textsHeard.contains("AlexLoRa: plain words"))
         assertEquals("each message once", 3, b.chat(Chats.FAMILY).size)
+    }
+
+    @Test
+    fun reactionsAndPlacesByRadio() = runBlocking {
+        val key = "ab".repeat(16)
+        val bob = FakeRadio(air, "Bob", 5)
+        val ra = FakeRadio(air, "AlexLoRa", 1)
+        ra.contacts[bob.key.hex()] = "Bob"; bob.contacts[ra.key.hex()] = "AlexLoRa"
+        val a = Phone("Alex", ra, key = key).on(); val b = Phone("Zoé", FakeRadio(air, "ZoeNode", 2), key = key).on()
+        until("both know each other's radio", 40) { knows(a, "Zoé") && knows(b, "Alex") }
+        suspend fun reactions(p: Phone, chat: String = Chats.FAMILY) = p.m.conversation(chat).first().let { c -> c.messages.map { m -> m.text to c.reactions[m.id].orEmpty().map { "${it.from} ${it.emoji}" } } }
+
+        a.m.sendText(Chats.FAMILY, "Join me here", Route.MESH, SharedPlace(45.5017, -73.5673, "ABCD"))
+        until("the place") { b.texts().size == 1 }
+        val got = b.chat(Chats.FAMILY).single()
+        assertEquals("Join me here" to SharedPlace(45.5017, -73.5673, "ABCD"), RichMessages.splitPlace(got.text))
+        b.m.markRead(Chats.FAMILY); a.m.markRead(Chats.FAMILY)
+        b.m.react(got, "👍", Route.MESH)
+        until("the reaction") { reactions(a).single().second == listOf("Zoé 👍") && reactions(b).single().second == listOf("Zoé 👍") }
+        assertEquals("a reaction is about its message", got.uid, a.m.reactedTo(a.chat(Chats.FAMILY).last())!!.uid)
+        a.store.chats().single { it.chat == Chats.FAMILY }.let { assertEquals("not unread, nor the last word", 0 to got.text, it.unread to it.last!!.text) }
+        b.m.react(got, null, Route.MESH)
+        until("taken back") { reactions(a).single().second.isEmpty() }
+
+        // Another MeshCore app knows Alex by the name of the radio.
+        a.m.setCompress(Chats.FAMILY, false)
+        a.m.react(a.chat(Chats.FAMILY).first(), "🔥", Route.MESH)
+        until("own reaction") { reactions(b).single().second == listOf("Alex 🔥") }
+        val byRadioName = "r:${RichMessages.hash(got.time, "AlexLoRa", got.text)}:01"
+        bob.channels[4] = "Family" to key.unhex()
+        bob.handle(MeshProtocol.channelText(4, byRadioName, 1_790_000_100))
+        until("from another app") { reactions(a).single().second.size == 2 && reactions(b).single().second.size == 2 }
+
+        // To somebody with another app: the reaction is not compressed, and the place is alone in its message.
+        val chat = Chats.radio(bob.key.hex())
+        a.m.setCompress(chat, true)
+        bob.handle(MeshProtocol.direct(ra.key, "hi Alex", 1_790_000_001, 0))
+        until("hi") { a.texts(chat) == listOf("hi Alex") }
+        a.m.react(a.chat(chat).single(), "👍", Route.MESH)
+        a.m.sendText(chat, "Join me", Route.MESH, SharedPlace(45.5017, -73.5673, "ABCD"))
+        until("all sent") { a.chat(chat).filter { it.mine }.let { it.size == 3 && it.all { m -> m.mesh == Sent.CONFIRMED } } }
+        assertEquals(listOf("r:${RichMessages.hash(1_790_000_001, null, "hi Alex")}:00", "Join me", "m:45.501700,-73.567300|ABCD|poi"), a.texts(chat).drop(1))
+        assertTrue(bob.textsHeard.contains(a.texts(chat)[1]))
+        assertEquals(listOf("Alex 👍"), reactions(a, chat).first().second)
     }
 
     private fun picture(): Uri {

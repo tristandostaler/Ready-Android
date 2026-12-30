@@ -74,6 +74,7 @@ class FakeRadio(private val air: FakeAir, var name: String, seed: Int, private v
                 val n = air.nodes.find { it.key.hex().startsWith(to) }
                 // Like firmware: only from someone it knows.
                 if (n != null && !away && !n.away && key.hex() in n.contacts && air.heard()) {
+                    n.textsHeard += text
                     n.deliver(ByteWriter().u8(16).u8(20).u16(0).bytes(key.copyOf(6)).u8(0xFF).u8(0).u32(time).bytes(text.toByteArray()).done())
                     if (loseConfirmations > 0) loseConfirmations-- else push?.invoke(ByteWriter().u8(0x82).bytes(ack).u32(120).done())
                 }
