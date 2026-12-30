@@ -154,6 +154,7 @@ const val ROUTE_LIBRARY = "library"
 const val ROUTE_VAULT = "vault"
 const val ROUTE_ALERTS = "alerts"
 const val ROUTE_MAPS = "maps"
+const val ROUTE_MESSAGES = "messages"
 const val ROUTE_RECOVERY = "recovery"
 const val ROUTE_CUSTOMIZE_DATA = "customize_data"
 
@@ -179,7 +180,7 @@ fun FieldsteadApp(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.followHub() }
     }
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_DASHBOARD
+    val currentRoute = backStackEntry?.destination?.route?.substringBefore('?') ?: ROUTE_DASHBOARD
     val snackbarHostState = remember { SnackbarHostState() }
 
     val isLargeReaderText by viewModel.isLargeReaderText.collectAsStateWithLifecycle()
@@ -198,6 +199,7 @@ fun FieldsteadApp(
     // Null until the plan has loaded from the phone's database, so the dashboard never shows placeholder zeros.
     val loadedMetrics by viewModel.readyMetrics.collectAsStateWithLifecycle()
     val metrics = loadedMetrics ?: ReadyDashboardMetrics.EMPTY
+    val unreadMessages by viewModel.unreadMessages.collectAsStateWithLifecycle()
     val hubAlerts by viewModel.hubAlerts.collectAsStateWithLifecycle()
     val customTemplates by viewModel.customTemplates.collectAsStateWithLifecycle()
     val guides by viewModel.guides.collectAsStateWithLifecycle()
@@ -456,7 +458,8 @@ fun FieldsteadApp(
         openTasks = tasks.count { !it.done },
         overdueTasks = tasks.count { it.isOverdue },
         skills = skills.size,
-        history = recordHistory.size
+        history = recordHistory.size,
+        messages = unreadMessages
     )
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -1126,6 +1129,18 @@ fun FieldsteadApp(
                             )
                         }
 
+                        composable("$ROUTE_MESSAGES?chat={chat}", arguments = listOf(androidx.navigation.navArgument("chat") { nullable = true; defaultValue = null })) { entry ->
+                            val memberNames by viewModel.members.collectAsStateWithLifecycle()
+                            com.example.ui.screens.MessagesScreen(
+                                messenger = viewModel.messenger,
+                                hubConfigured = serverConfig.isConfigured,
+                                names = memberNames.filter { it.kind !in listOf("dog", "cat", "other_pet") }.map { it.name },
+                                actions = viewModel.messagesActions,
+                                startChat = entry.arguments?.getString("chat"),
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+
                         composable(ROUTE_MAPS) {
                             val hubMaps by viewModel.hubMaps.collectAsStateWithLifecycle()
                             val localMaps by viewModel.localMaps.collectAsStateWithLifecycle()
@@ -1134,6 +1149,8 @@ fun FieldsteadApp(
                             val routes by viewModel.routes.collectAsStateWithLifecycle()
                             val people by viewModel.people.collectAsStateWithLifecycle()
                             val sharing by viewModel.positionSharing.collectAsStateWithLifecycle()
+                            val messaging by viewModel.messaging.collectAsStateWithLifecycle()
+                            val radioSentAt by viewModel.messenger.positionSentAt.collectAsStateWithLifecycle()
                             val peopleError by viewModel.peopleError.collectAsStateWithLifecycle()
                             val memberNames by viewModel.members.collectAsStateWithLifecycle()
                             val mapLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -1143,7 +1160,8 @@ fun FieldsteadApp(
                                 sharing = com.example.ui.screens.SharingState(
                                     hub = serverConfig.isConfigured, saved = sharing, error = peopleError,
                                     names = memberNames.filter { it.kind !in listOf("dog", "cat", "other_pet") }.map { it.name },
-                                    onStart = viewModel::startPositionSharing, onStop = viewModel::stopPositionSharing
+                                    onStart = viewModel::startPositionSharing, onStop = viewModel::stopPositionSharing,
+                                    radio = messaging.radio.isNotEmpty(), route = messaging.positions, onRoute = viewModel::setPositionRoute, onSendNow = viewModel::sendPositionNow, radioSentAt = radioSentAt
                                 ),
                                 defaultMapPref = defaultMap,
                                 onSetDefaultMap = { key, label ->

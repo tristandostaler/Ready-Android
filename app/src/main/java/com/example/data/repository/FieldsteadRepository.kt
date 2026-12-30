@@ -1187,6 +1187,7 @@ class FieldsteadRepository(
                 if (rev != null) first = false
                 // The plan revision does not change with alerts and sensors, so they need a look of their own.
                 if (rev != null) forgetPosition()
+                if (rev != null) messenger.refresh()
                 if (rev != null && System.currentTimeMillis() - hubAlertsAskedAt >= 60_000L) refreshHubAlerts()
             }
             if (_isNetworkOnline.value && System.currentTimeMillis() - placesAskedAt >= PLACE_CHECK_MS) {
@@ -1466,6 +1467,7 @@ class FieldsteadRepository(
             kotlinx.coroutines.withTimeoutOrNull(5000L) { stopPositionSharing() }
             themePreferences.stopPositionSharing()
             themePreferences.positionForgotten()
+            messenger.forgetHub(tell = true)
             themePreferences.disconnectServer()
             mutationDao.clearAll()
             conflictDao.clearAll()
@@ -2799,8 +2801,10 @@ class FieldsteadRepository(
 
     // ---------------- Where people are ----------------
 
-    /** Everyone who shares their position on the Hub, as last heard. */
-    val people: Flow<List<PersonPosition>> = snapshotDao.observeSnapshot(PEOPLE).map { PeoplePositions.parse(it?.payloadJson, it?.updatedAtMillis ?: 0L) }
+    /** Everyone who shares their position on the Hub or over MeshCore, as last heard. */
+    val people: Flow<List<PersonPosition>> by lazy {
+        combine(snapshotDao.observeSnapshot(PEOPLE).map { PeoplePositions.parse(it?.payloadJson, it?.updatedAtMillis ?: 0L) }, messenger.positions) { hub, heard -> PeoplePositions.join(hub, heard) }
+    }
 
     private val _peopleError = MutableStateFlow("")
     /** Why the positions could not be sent or read; empty when all is well. */
@@ -2841,8 +2845,26 @@ class FieldsteadRepository(
     suspend fun sendPosition(fix: PositionFix): Result<Unit> = positionLock.withLock {
         val s = themePreferences.getPositionSharing()
         if (!s.on) return@withLock Result.failure(IllegalStateException("Sharing is off"))
+        lastFix = fix
+        val route = themePreferences.getMessaging().positions
+        val byHub = if (route == Route.MESH || !themePreferences.getServerConfigSnapshot().isConfigured) null else hubPosition(s, fix)
+        val byMesh = messenger.offerPosition(fix, byHub?.isSuccess == true)
+        // The Hub is asked again soon after a failure, so that it decides when both are used.
+        byHub ?: if (byMesh) Result.success(Unit) else Result.failure(java.io.IOException("The radio is not connected"))
+    }
+
+    /** Sends where this phone is over the radio at once, instead of when its turn comes. */
+    suspend fun sendPositionNow(): Result<Unit> {
+        val s = themePreferences.getPositionSharing()
+        if (!s.on) return Result.failure(IllegalStateException("Sharing is off"))
+        val at = lastFix?.takeIf { System.currentTimeMillis() - it.at < 10 * 60_000L } ?: return Result.failure(java.io.IOException("Your position is not known yet"))
+        return if (messenger.offerPosition(at, byHub = false, now = true)) Result.success(Unit) else Result.failure(java.io.IOException("The radio is not connected"))
+    }
+    @Volatile private var lastFix: PositionFix? = null
+
+    private suspend fun hubPosition(s: com.example.data.local.PositionSharing, fix: PositionFix): Result<Unit> {
         fun JSONObject.opt(key: String, v: Double?) = apply { if (v != null && v.isFinite()) put(key, v) }
-        askPeople("/${s.deviceId}", "PUT", JSONObject().put("name", s.name).put("lat", fix.lat).put("lon", fix.lon)
+        return askPeople("/${s.deviceId}", "PUT", JSONObject().put("name", s.name).put("lat", fix.lat).put("lon", fix.lon)
             .put("age", (System.currentTimeMillis() - fix.at).coerceAtLeast(0) / 1000.0)
             .opt("acc", fix.acc).opt("alt", fix.alt).opt("speed", fix.speed).opt("heading", fix.heading))
     }
@@ -2851,6 +2873,7 @@ class FieldsteadRepository(
 
     suspend fun stopPositionSharing() {
         themePreferences.stopPositionSharing()
+        withContext(Dispatchers.IO) { messenger.stopPosition() }
         forgetPosition()
     }
 
@@ -2897,7 +2920,8 @@ class FieldsteadRepository(
             try {
                 // Also when the stream says nothing, because a proxy holds it back.
                 look()
-                withHubSession(requireHub()) { cfg -> apiClient.listen(cfg, "/api/alerts/stream") { event, _ -> if (event == "alerts") look() } }
+                messenger.refresh()
+                withHubSession(requireHub()) { cfg -> apiClient.listen(cfg, "/api/alerts/stream") { event, _ -> if (event == "alerts") look() else if (event == "messages") { onWake(); try { messenger.refresh() } finally { onIdle() } } } }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3279,6 +3303,21 @@ class FieldsteadRepository(
 
     /** The Hub's document vault: files opened with the vault password, and the copies kept on this phone. */
     val vault: HubVault by lazy { HubVault(appContext, repoScope, apiClient, hubAccess) }
+
+    /** Messages with the family, by the Hub and by a MeshCore radio, and positions over the radio. */
+    val messenger: Messenger by lazy {
+        Messenger(
+            appContext, repoScope, apiClient, hubAccess,
+            object : Messenger.Choices {
+                override val settings get() = themePreferences.messaging
+                override suspend fun get() = themePreferences.getMessaging()
+                override suspend fun hasHub() = themePreferences.getServerConfigSnapshot().isConfigured
+                override suspend fun setRadio(address: String, name: String) = themePreferences.setRadio(address, name)
+            },
+            link = { a -> if (a.kind == "ble") com.example.mesh.BleLink(appContext, a.target) else com.example.mesh.TcpLink(a) },
+            onNew = { chat, title, m -> com.example.notifications.MessageNotifier.show(appContext, chat, title, m, messenger) }
+        ).also { m -> repoScope.launch { _isNetworkOnline.drop(1).filter { it }.collect { m.kick() } } }
+    }
 
     /** Books, guides and Kiwix archives: on this phone, and the way to the Hub's. */
     val library: PhoneLibrary by lazy {
@@ -3694,7 +3733,7 @@ class FieldsteadRepository(
     private val painting = kotlinx.coroutines.sync.Semaphore(4)
 
     private val localMapStore by lazy { com.example.data.local.LocalMapStore(appContext) }
-    val phoneTransfer by lazy { PhoneTransfer(appContext, database, themePreferences, localMapStore, library) }
+    val phoneTransfer by lazy { PhoneTransfer(appContext, database, themePreferences, localMapStore, library, messenger.store) }
 
     /** Reads a file made by [PhoneTransfer], then gets the plan from the Hub if one is connected. */
     suspend fun importPhoneData(from: android.net.Uri, password: String, onProgress: (String, Float) -> Unit): PhoneTransferResult {

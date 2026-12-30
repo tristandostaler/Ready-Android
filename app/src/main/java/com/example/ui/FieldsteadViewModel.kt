@@ -2347,6 +2347,29 @@ class FieldsteadViewModel(
         viewModelScope.launch { repository.stopPositionSharing() }
     }
 
+    val messaging: StateFlow<com.example.data.local.MessagingSettings> = themePreferences.messaging
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.data.local.MessagingSettings())
+
+    fun setPositionRoute(route: com.example.data.repository.Route) {
+        viewModelScope.launch { themePreferences.setPositionRoute(route) }
+    }
+
+    fun sendPositionNow() {
+        viewModelScope.launch { repository.sendPositionNow().onSuccess { postToast("Your position is on its way over MeshCore") }.onFailure { postToast(it.message ?: "Your position was not sent") } }
+    }
+
+    // ---------------- messages ----------------
+
+    val messenger get() = repository.messenger
+    val unreadMessages: StateFlow<Int> = repository.messenger.chats.map { all -> all.filter { !it.chat.startsWith("c:") }.sumOf { it.unread } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    val messagesActions = com.example.ui.screens.MessagesActions(
+        setName = { themePreferences.setMessagingName(it); repository.messenger.refresh() },
+        setRadio = { address, name -> themePreferences.setRadio(address, name); repository.messenger.kick() },
+        setRoute = { themePreferences.setMessageRoute(it) },
+        onToast = ::postToast
+    )
+
     val hubMaps: StateFlow<List<FieldsteadRepository.HubMap>> = repository.hubMaps
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

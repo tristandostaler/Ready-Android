@@ -16,6 +16,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.ThemePreferences
 import com.example.data.repository.FieldsteadRepository
 import com.example.notifications.HubAlertService
+import com.example.notifications.MeshService
+import com.example.notifications.MessageNotifier
 import com.example.notifications.PositionShareService
 import com.example.notifications.ReadyReminderScheduler
 import androidx.lifecycle.Lifecycle
@@ -36,6 +38,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         ReadyReminderScheduler.ensureChannel(applicationContext)
         ReadyReminderScheduler.ensureAlertChannels(applicationContext)
+        MessageNotifier.ensureChannel(applicationContext)
         extractRoute(intent)
 
         val themePreferences = ThemePreferences(applicationContext)
@@ -52,8 +55,13 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             // Also each time the app comes back on screen: Android may have ended it.
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(themePreferences.positionSharing.map { it.on }, themePreferences.serverConfig.map { it.isConfigured }) { on, hub -> on to hub }
+                combine(themePreferences.positionSharing.map { it.on }, themePreferences.serverConfig.map { it.isConfigured }, themePreferences.messaging.map { it.radio to it.positions }) { on, hub, mesh -> Triple(on, hub, mesh) }
                     .distinctUntilChanged().collect { PositionShareService.sync(applicationContext, onScreen = true) }
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                themePreferences.messaging.map { it.radio }.distinctUntilChanged().collect { MeshService.sync(applicationContext) }
             }
         }
         val factory = FieldsteadViewModel.Factory(repository, themePreferences)

@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
@@ -46,7 +47,9 @@ data class ReadyMenuCounts(
     val skills: Int = 0,
     val history: Int = 0,
     /** Official and sensor alerts going on now. */
-    val alerts: Int = 0
+    val alerts: Int = 0,
+    /** Messages not read yet. */
+    val messages: Int = 0
 )
 
 data class ReadyMenuItem(
@@ -78,6 +81,7 @@ fun readyMenuGroups(
             if (shown("scenarios")) add(ReadyMenuItem(ROUTE_SCENARIOS, "Scenarios", "${counts.scenarios} plans", Icons.Filled.Warning, ReadyTone.RED))
             if (shown("household")) add(ReadyMenuItem(ROUTE_HOUSEHOLD, "Household", "${counts.members} members · ${counts.medications} meds", Icons.Filled.Groups, ReadyTone.BLUE))
             if (shown("comms")) add(ReadyMenuItem(ROUTE_COMMS, "Comms & radio", "${counts.contacts} contacts · ${counts.radioChannels} channels", Icons.Filled.Radio, ReadyTone.BLUE))
+            add(ReadyMenuItem(ROUTE_MESSAGES, "Messages", "Family messages by Hub or MeshCore radio", Icons.Filled.Forum, ReadyTone.BLUE, counts.messages))
             add(ReadyMenuItem(ROUTE_MAPS, "Offline maps", "Home, meeting points, waypoints & offline maps", Icons.Filled.Map, ReadyTone.GREEN))
             add(ReadyMenuItem(ROUTE_VEHICLES_ROUTES, "Vehicles & routes", "${counts.vehicles} vehicles · ${counts.waypoints} waypoints", Icons.Filled.DirectionsCar, ReadyTone.GREEN))
         },

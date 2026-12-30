@@ -50,10 +50,11 @@ import com.example.data.local.PositionSharing
 import com.example.data.local.PhonePosition
 import com.example.data.repository.PeoplePositions
 import com.example.data.repository.PersonPosition
+import com.example.data.repository.Route
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** "Share my position" as the map shows it. [hub]: whether this phone is connected to one; without it there is nobody to share with. */
+/** "Share my position" as the map shows it. [hub]: whether this phone is connected to one; without it or a [radio] there is nobody to share with. */
 data class SharingState(
     val hub: Boolean = false,
     val saved: PositionSharing = PositionSharing(),
@@ -61,7 +62,14 @@ data class SharingState(
     /** Household members, to pick a name from. */
     val names: List<String> = emptyList(),
     val onStart: (name: String) -> Unit = {},
-    val onStop: () -> Unit = {}
+    val onStop: () -> Unit = {},
+    /** Whether this phone has a MeshCore radio, and by which way positions go. */
+    val radio: Boolean = false,
+    val route: Route = Route.AUTO,
+    val onRoute: (Route) -> Unit = {},
+    val onSendNow: () -> Unit = {},
+    /** When this phone's position last went over MeshCore; 0 when it has not. */
+    val radioSentAt: Long = 0
 )
 
 private val PERSON_COLORS = listOf(0xFF7C3AED, 0xFFC2410C, 0xFF0F766E, 0xFFBE185D, 0xFF4D7C0F, 0xFFB91C1C, 0xFF0369A1, 0xFFA16207).map { Color(it) }
@@ -70,8 +78,10 @@ private val PERSON_COLORS = listOf(0xFF7C3AED, 0xFFC2410C, 0xFF0F766E, 0xFFBE185
 internal fun personColor(p: PersonPosition, now: Long): Color =
     if (p.isStale(now)) Color(0xFF6B7280) else PERSON_COLORS[(p.id.fold(0L) { h, c -> (h * 31 + c.code) and 0xFFFFFFFFL } % PERSON_COLORS.size).toInt()]
 
-internal fun personAge(p: PersonPosition, now: Long): String {
-    val s = (now - p.at).coerceAtLeast(0) / 1000
+internal fun personAge(p: PersonPosition, now: Long): String = timeAgo(p.at, now)
+
+private fun timeAgo(at: Long, now: Long): String {
+    val s = (now - at).coerceAtLeast(0) / 1000
     return when {
         s < 45 -> "now"
         s < 60 -> "less than a minute ago"
@@ -132,7 +142,8 @@ internal fun PeopleSheet(
                         items(sharing.names) { n -> FilterChip(name == n, { name = n }, { Text(n) }) }
                     }
                     Text(
-                        "Everyone who can open your Hub, in a browser or this app, will see exactly where this phone is until you turn this off, also while Ready is closed. It uses GPS all the time, which drains the battery faster. " +
+                        (if (sharing.hub) "Everyone who can open your Hub, in a browser or this app, will see exactly where this phone is until you turn this off, also while Ready is closed. It uses GPS all the time, which drains the battery faster. "
+                        else "Everyone in the family's MeshCore channel will see exactly where this phone is until you turn this off, also while Ready is closed. ") +
                             "Your last position stays visible for up to 24 hours when the phone goes quiet.",
                         style = MaterialTheme.typography.bodySmall, color = muted
                     )
@@ -143,11 +154,30 @@ internal fun PeopleSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (!allowed) Text("Ready may not use this phone's location, so nothing is shared.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                     else if (sharing.error.isEmpty()) Text(
-                        if (mine == null) "Finding your position…" else "Shared as ${sharing.saved.name}: ${personDetail(mine, now, imperial)}",
+                        if (mine != null) "Shared as ${sharing.saved.name}: ${personDetail(mine, now, imperial)}"
+                        else if (sharing.radioSentAt > 0) "Shared as ${sharing.saved.name} by MeshCore: ${timeAgo(sharing.radioSentAt, now)}"
+                        else "Finding your position…",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     if (allowed && !precise) Text("Android only gives Ready your approximate position. Allow the precise one to be found within metres.", style = MaterialTheme.typography.bodyMedium)
                     if (!precise) OutlinedButton({ ask.launch(permissions) }) { Text(if (allowed) "Allow precise location" else "Allow location") }
+                }
+            }
+            if (on && sharing.radio) item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (sharing.hub) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(Route.entries) { r -> FilterChip(sharing.route == r, { sharing.onRoute(r) }, { Text(r.label) }, modifier = Modifier.testTag("position_route_${r.name}")) }
+                    }
+                    Text(
+                        when (if (sharing.hub) sharing.route else Route.MESH) {
+                            Route.AUTO -> "Through the Hub, and by MeshCore when the Hub is out of reach or someone with a radio has been away from it. "
+                            Route.HUB -> "Only through the Hub."
+                            Route.MESH -> if (sharing.hub) "Only by MeshCore, and not passed on to the Hub. " else "By MeshCore, to everyone in the family channel. "
+                            Route.BOTH -> "Through the Hub and by MeshCore. "
+                        } + if (sharing.route != Route.HUB || !sharing.hub) "MeshCore sends it every 10 minutes, or after 3 when you moved more than 500 m." else "",
+                        style = MaterialTheme.typography.bodySmall, color = muted
+                    )
+                    if (sharing.route != Route.HUB || !sharing.hub) OutlinedButton(sharing.onSendNow, Modifier.testTag("position_send_now")) { Text("Send now by MeshCore") }
                 }
             }
             if (refused && !precise) item {

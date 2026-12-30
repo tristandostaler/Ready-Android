@@ -15,7 +15,8 @@ planner (called the **Hub** in the app), to share one plan between devices.
 | **Plan** | Scenarios, a stay-or-go plan, recovery and claims after an emergency, household members and medications, contacts and radio channels, vehicles and routes |
 | **Stock** | Supplies with photos and expiry dates, go-bags and checklists, documents and cash, manuals and warranties (searched inside with no internet once saved on the phone), power and batteries (how long stored power, solar and generator fuel last), shopping list with everything missing for your goal |
 | **Library** | Books, guides and offline sites to read without internet: PDF, EPUB, web pages and Kiwix archives (`.zim`: Wikipedia, medical and repair sites), opened by Ready itself. Download suggestions, search the Kiwix catalogue, look inside an item before you download it, add your own files, search inside them (PDFs too, with no Hub). With a Hub: read what it has, copy it to the phone, or send it yours |
-| **Offline maps** | Choose between street (OpenStreetMap), topographic (OpenTopoMap), dark and satellite (Esri) maps, from the map's name at the top. Every tile you view is saved. Also opens maps downloaded in the Library, MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline. **People** (needs a Hub, version 1.62 or later) shows where everyone who shares their position is, and shares yours if you turn it on, also while the app is closed. The magnifier goes to typed coordinates, offline too (`45.5017, -73.5673`, `42.36N 71.06W`, `45°30'06"N 73°34'02"W`, MGRS or UTM), or to an address. Long-press the coordinates of a place to copy them; its text can be selected too, to share all of it |
+| **Offline maps** | Choose between street (OpenStreetMap), topographic (OpenTopoMap), dark and satellite (Esri) maps, from the map's name at the top. Every tile you view is saved. Also opens maps downloaded in the Library, MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline. **People** (needs a Hub, version 1.62 or later, or a MeshCore radio) shows where everyone who shares their position is, and shares yours if you turn it on, also while the app is closed. The magnifier goes to typed coordinates, offline too (`45.5017, -73.5673`, `42.36N 71.06W`, `45°30'06"N 73°34'02"W`, MGRS or UTM), or to an address. Long-press the coordinates of a place to copy them; its text can be selected too, to share all of it |
+| **Messages** | Texts, pictures and files to the whole family or one person, through your Hub (version 1.67 or later) and, without internet, through a **MeshCore radio** connected with Bluetooth or over the network. **Auto** uses the Hub and turns to the radio when the Hub is out of reach; you can also choose one or both. Works with radios only, with no Hub |
 | **Field tools** | Calculators, reference cards and guides that work offline |
 | **Tasks & skills** | Recurring maintenance, drills and skills, with reminders on the phone. Choose what notifies in Settings → Reminders & notifications; **Instant alerts** passes on your Hub's weather and home sensor alerts (a water leak, smoke) within seconds |
 | **Assistant** | Optional AI chat, through your Hub or directly with Ollama, LM Studio, DeepSeek or another OpenAI-compatible server |
@@ -46,11 +47,33 @@ Hub, the app asks you which version to keep.
 
 Plain HTTP is allowed so that you can reach a Hub on your home network. Use HTTPS or a VPN for anything beyond it.
 
+## MeshCore radios (optional)
+
+Each person needs a [MeshCore](https://meshcore.co.uk) radio with its *companion* firmware (Bluetooth or Wi-Fi), all on the same frequency
+settings, which you choose with the MeshCore app. Then, on each phone:
+
+1. Open **Messages**, choose your name, and tap **Connect a radio**. A radio talks to one phone app at a time, so
+   disconnect it from the MeshCore app first.
+2. With a Hub, every phone gets the key of the family's channel by itself. Without one, tap **Show the key** on one phone and type it on the others.
+
+| Over the radio | How |
+|---|---|
+| Messages | To the family's channel, or directly to one person, with a confirmation |
+| Positions | While **Share my position** is on: every 10 minutes, or after 3 if you moved more than 500 m, or at once with **Send now by MeshCore** |
+| Pictures and files | Pictures are shrunk to about 5 KB, other files can be about 8 KB; allow a few minutes. The full picture goes through the Hub |
+
+Everything Ready sends is compressed with MCMP v3. Of the other MeshCore apps, only MeshCore Open Advanced can read such texts; the paper clip
+in a conversation turns compression off. Files and pictures can be read only by Ready. Phones that have both a radio and the Hub pass the family's radio messages on to the Hub.
+
+A radio keeps some messages for a phone that is away from it, but a radio that is off or out of range misses what is sent. Messages to one person say when they were not confirmed, so you can send them again.
+
 ## What leaves your phone
 
 Your plan is stored on the phone. The app contacts:
 
-- **your Hub**, if you connect one. It receives your exact position only while **Share my position** is on (off by default);
+- **your Hub**, if you connect one. It receives your exact position only while **Share my position** is on (off by default), and the messages you send through it;
+- **your MeshCore radio**, if you connect one. It sends your messages and, while **Share my position** is on, your exact position, encrypted for the family's
+  channel or for one person. Whoever has the channel's key can read them;
 - **OpenStreetMap**, for map tiles and address searches;
 - **OpenTopoMap** and **Esri**, for map tiles, only while you view their maps;
 - **the Kiwix catalogue**, and the site of each file you choose to preview or download, if you use the library;
@@ -81,6 +104,9 @@ important against official sources, and follow the instructions of your local au
 ## License
 
 The code is under the [MIT License](LICENSE).
+
+The MeshCore client is ported from [MeshCore Open Advanced](https://github.com/HDDen/meshcore-open), including its compression model
+(MIT License, © 2025 zjs81).
 
 Map data is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The topographic map is by
 [OpenTopoMap](https://opentopomap.org/about) (CC-BY-SA), with SRTM elevation data; the dark and satellite maps are

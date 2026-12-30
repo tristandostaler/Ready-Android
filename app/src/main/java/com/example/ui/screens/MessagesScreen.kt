@@ -1,0 +1,537 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.example.data.local.ChatInfo
+import com.example.data.local.ChatMessage
+import com.example.data.local.MessagingSettings
+import com.example.data.local.Sent
+import com.example.data.repository.Chats
+import com.example.data.repository.HubMessaging
+import com.example.data.repository.MeshPlace
+import com.example.data.repository.Messenger
+import com.example.data.repository.Person
+import com.example.data.repository.RadioState
+import com.example.data.repository.Route
+import com.example.mesh.BleLink
+import com.example.mesh.RadioAddress
+import com.example.notifications.MessageNotifier
+import com.example.ui.components.PhotoTrip
+import com.example.ui.components.ReadyBadge
+import com.example.ui.components.ReadyCard
+import com.example.ui.components.ReadyIconTile
+import com.example.ui.components.ReadyTone
+import com.example.ui.components.copyOnLongPress
+import com.example.ui.components.readyAmbientBackground
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.DateFormat
+import java.util.Date
+
+/** What the page can change besides messages. */
+class MessagesActions(
+    val setName: suspend (String) -> Unit = {},
+    /** Address and name; empty for none. */
+    val setRadio: suspend (String, String) -> Unit = { _, _ -> },
+    val setRoute: suspend (Route) -> Unit = {},
+    val onToast: (String) -> Unit = {}
+)
+
+private fun clock(time: Long): String {
+    val day = DateFormat.getDateInstance(DateFormat.MEDIUM)
+    val d = Date(time * 1000)
+    return (if (day.format(d) == day.format(Date())) "" else day.format(d) + " ") + DateFormat.getTimeInstance(DateFormat.SHORT).format(d)
+}
+
+/** What happened to a message this phone sent. */
+internal fun sentText(m: ChatMessage): String {
+    val parts = listOfNotNull(
+        when (m.hub) { Sent.CONFIRMED -> "Hub ✓"; Sent.WAITING -> "waiting for the Hub"; Sent.FAILED -> "not sent by the Hub"; else -> null },
+        when (m.mesh) { Sent.CONFIRMED -> "MeshCore, received"; Sent.SENT -> if (m.chat == Chats.FAMILY || m.chat.startsWith("c:")) "MeshCore, sent" else "MeshCore, waiting for confirmation"; Sent.WAITING -> "waiting for the radio"; Sent.FAILED -> "not confirmed by MeshCore"; else -> null }
+    )
+    return parts.joinToString(" · ")
+}
+
+/** Messages with the family, one person or a radio contact, by the Hub and by MeshCore. */
+@Composable
+fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<String>, actions: MessagesActions, onBack: () -> Unit, startChat: String? = null, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val settings by messenger.settings.collectAsState(null)
+    val chats by messenger.chats.collectAsState(emptyList())
+    val people by messenger.people.collectAsState(emptyList())
+    val radio by messenger.radio.collectAsState()
+    val hub by messenger.hubState.collectAsState()
+    var chat by rememberSaveable { mutableStateOf(startChat) }
+    // A notification of another conversation, tapped while this page is open.
+    var started by rememberSaveable { mutableStateOf(startChat) }
+    if (started != startChat) { started = startChat; chat = startChat }
+    var radioSheet by rememberSaveable { mutableStateOf(false) }
+
+    // While the page is on screen, what is new on the Hub shows within seconds.
+    LifecycleResumeEffect(chat) {
+        messenger.open = chat
+        chat?.let { MessageNotifier.clear(context, it) }
+        onPauseOrDispose { messenger.open = null }
+    }
+    LaunchedEffect(Unit) { while (true) { messenger.refresh(); delay(5000) } }
+
+    val s = settings ?: return
+    val title = when (val c = chat) { null -> "Messages"; else -> chatTitle(c, chats, people, radio) }
+    BackHandler(chat != null && startChat == null) { chat = null }
+    Scaffold(
+        modifier = modifier.fillMaxSize().readyAmbientBackground(), containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground,
+        topBar = { SubPageTopBar(title) { if (chat != null && startChat == null) chat = null else onBack() } }
+    ) { inner ->
+        Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
+            val c = chat
+            if (c != null && s.ready) ChatPane(messenger, c, s, hubConfigured, chats.find { it.chat == c }, actions, onRadio = { radioSheet = true })
+            else ChatList(s, chats, people, radio, hub, hubConfigured, names, actions, onOpen = { chat = it }, onRadio = { radioSheet = true })
+        }
+    }
+    if (radioSheet) RadioSheet(messenger, s, radio, hubConfigured, actions) { radioSheet = false }
+}
+
+private fun chatTitle(chat: String, chats: List<ChatInfo>, people: List<Person>, radio: RadioState) = when {
+    chat == Chats.FAMILY -> "Family"
+    else -> people.find { Chats.person(it.name) == chat }?.name ?: radio.contacts.find { Chats.radio(it.key) == chat }?.name ?: chats.find { it.chat == chat }?.title ?: "Messages"
+}
+
+@Composable
+private fun ChatList(
+    s: MessagingSettings, chats: List<ChatInfo>, people: List<Person>, radio: RadioState, hub: HubMessaging, hubConfigured: Boolean, names: List<String>,
+    actions: MessagesActions, onOpen: (String) -> Unit, onRadio: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    LazyColumn(Modifier.fillMaxSize().widthIn(max = 840.dp).testTag("messages_list"), contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!s.ready) {
+            item(key = "name") {
+                var name by rememberSaveable { mutableStateOf(s.name) }
+                ReadyCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Write to your family", style = MaterialTheme.typography.titleMedium)
+                        Text("Messages go through your Hub, or without internet through a MeshCore radio. Choose the name the others see.", color = muted)
+                        OutlinedTextField(name, { name = it.take(60) }, singleLine = true, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth().testTag("messages_name"))
+                        if (names.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(names) { n -> FilterChip(name == n, { name = n }, { Text(n) }) } }
+                        Button({ scope.launch { actions.setName(name) } }, enabled = name.isNotBlank(), modifier = Modifier.testTag("messages_start")) { Text("Start") }
+                    }
+                }
+            }
+            return@LazyColumn
+        }
+        item(key = "ways") {
+            ReadyCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Hub", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        if (!hubConfigured) ReadyBadge("NOT SET UP") else if (hub.reachable) ReadyBadge("CONNECTED", ReadyTone.GREEN) else ReadyBadge("OUT OF REACH", ReadyTone.YELLOW)
+                    }
+                    if (hubConfigured && hub.error.isNotEmpty()) Text(hub.error, style = MaterialTheme.typography.bodySmall, color = muted)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("MeshCore radio", style = MaterialTheme.typography.titleSmall)
+                            if (s.radio.isNotEmpty()) Text(s.radioName, style = MaterialTheme.typography.bodySmall, color = muted)
+                        }
+                        RadioBadge(s, radio)
+                    }
+                    if (s.radio.isNotEmpty() && radio.error.isNotEmpty()) Text(radio.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    OutlinedButton(onRadio, Modifier.testTag("messages_radio")) { Text(if (s.radio.isEmpty()) "Connect a radio" else "Radio and family channel") }
+                }
+            }
+        }
+        val family = chats.find { it.chat == Chats.FAMILY } ?: ChatInfo(Chats.FAMILY, "Family", null, 0, true)
+        item(key = Chats.FAMILY) { ChatRow(family, "Family", "Everyone", Icons.Filled.Group, ReadyTone.ACCENT) { onOpen(Chats.FAMILY) } }
+        val me = Chats.person(s.name)
+        val persons = (people.map { Chats.person(it.name) to it.name } + chats.filter { it.chat.startsWith("p:") }.map { it.chat to it.title }).distinctBy { it.first }.filter { it.first != me }
+            .map { (c, n) -> (chats.find { it.chat == c } ?: ChatInfo(c, n, null, 0, true)) to n }.sortedWith(compareByDescending<Pair<ChatInfo, String>> { it.first.last?.time ?: 0 }.thenBy { it.second })
+        items(persons, key = { it.first.chat }) { (c, n) ->
+            val p = people.find { Chats.person(it.name) == c.chat }
+            ChatRow(c, n, if (p?.radio != null) "Has a MeshCore radio" else "Through the Hub", Icons.Filled.Person, ReadyTone.BLUE) { onOpen(c.chat) }
+        }
+        if (persons.isEmpty()) item(key = "nobody") {
+            Text("The others appear here once they open Messages, in this app or in your Hub's web app, or once their radio has said hello in the family channel.", style = MaterialTheme.typography.bodySmall, color = muted)
+        }
+        val known = people.mapNotNull { it.radio }.toSet() + radio.key
+        val others = (chats.filter { it.chat.startsWith("m:") && it.last != null }.map { it.chat to it.title } + radio.contacts.filter { it.isPerson && it.key !in known }.sortedByDescending { it.lastAdvert }.map { Chats.radio(it.key) to it.name }).distinctBy { it.first }
+        if (others.isNotEmpty()) item(key = "others") { Text("Other radio contacts", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
+        items(others, key = { it.first }) { (c, n) -> ChatRow(chats.find { it.chat == c } ?: ChatInfo(c, n, null, 0, true), n.ifBlank { "No name" }, "On your radio", Icons.Filled.CellTower, ReadyTone.GREEN) { onOpen(c) } }
+        val channels = chats.filter { it.chat.startsWith("c:") && it.last != null }
+        if (channels.isNotEmpty()) item(key = "channels") { Text("Other channels", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
+        items(channels, key = { it.chat }) { c -> ChatRow(c, c.title, "", Icons.Filled.Tag, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
+    }
+}
+
+@Composable
+private fun RadioBadge(s: MessagingSettings, radio: RadioState) = when {
+    s.radio.isEmpty() -> ReadyBadge("NONE")
+    radio.status == RadioState.Status.ON -> ReadyBadge("CONNECTED", ReadyTone.GREEN)
+    radio.status == RadioState.Status.LOST -> ReadyBadge("NOT CONNECTED", ReadyTone.YELLOW)
+    else -> ReadyBadge("CONNECTING", ReadyTone.BLUE)
+}
+
+@Composable
+private fun ChatRow(c: ChatInfo, title: String, about: String, icon: androidx.compose.ui.graphics.vector.ImageVector, tone: ReadyTone, onClick: () -> Unit) {
+    ReadyCard(Modifier.fillMaxWidth().testTag("chat_${c.chat}"), onClick = onClick) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ReadyIconTile(icon, tone)
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    c.last?.let { Text(clock(it.time), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                Text(
+                    c.last?.let { m -> (if (m.mine) "You: " else if (c.chat == Chats.FAMILY || c.chat.startsWith("c:")) "${m.from}: " else "") + MessageNotifier.line(m) } ?: about,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (c.unread > 0) FontWeight.Bold else null
+                )
+            }
+            if (c.unread > 0) Badge { Text("${c.unread}") }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, hubConfigured: Boolean, info: ChatInfo?, actions: MessagesActions, onRadio: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val messages by remember(chat) { messenger.messages(chat) }.collectAsState(null)
+    val progress by messenger.progress.collectAsState()
+    var text by rememberSaveable(chat) { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var attach by remember { mutableStateOf(false) }
+    var chosen by remember { mutableStateOf<ChatMessage?>(null) }
+    var viewing by remember { mutableStateOf<ChatMessage?>(null) }
+    var saving by remember { mutableStateOf<ChatMessage?>(null) }
+    val onHub = Chats.onHub(chat)
+    val hasRadio = s.radio.isNotEmpty()
+    // Only MeshCore can reach a radio contact.
+    val route = if (!onHub || !hubConfigured) Route.MESH else if (!hasRadio) Route.HUB else s.messages
+    val list = rememberLazyListState()
+    val shown = messages.orEmpty().asReversed()
+    LaunchedEffect(shown.firstOrNull()?.id) { if (shown.isNotEmpty()) { messenger.markRead(chat); if (shown.first().mine || list.firstVisibleItemIndex < 3) list.animateScrollToItem(0) } }
+
+    fun sendFile(uri: Uri?) {
+        PhotoTrip.end()
+        if (uri == null) return
+        busy = true
+        scope.launch { messenger.sendFile(chat, uri, route).onFailure { actions.onToast(it.message ?: "The file could not be sent") }; busy = false }
+    }
+    val picture = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia(), ::sendFile)
+    val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), ::sendFile)
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        PhotoTrip.end()
+        val m = saving; saving = null
+        if (uri != null && m?.file != null) scope.launch {
+            val ok = withContext(Dispatchers.IO) { runCatching { context.contentResolver.openOutputStream(uri)!!.use { out -> messenger.store.file(m.file.tag).inputStream().use { it.copyTo(out) } } }.isSuccess }
+            actions.onToast(if (ok) "Saved" else "The file could not be saved")
+        }
+    }
+
+    Column(Modifier.fillMaxSize().widthIn(max = 840.dp).imePadding().navigationBarsPadding()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("chat_messages"), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(shown, key = { it.id }) { m -> Bubble(messenger, m, group = chat == Chats.FAMILY || chat.startsWith("c:"), progress[m.file?.tag ?: m.uid.take(8)], onPicture = { viewing = m }, onLong = { chosen = m }) }
+            if (messages?.isEmpty() == true) item { Text("No messages yet.", Modifier.fillMaxWidth().padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        // Files still coming in over the radio.
+        val coming = progress.filterKeys { k -> shown.none { (it.file?.tag ?: it.uid.take(8)) == k } }
+        if (coming.isNotEmpty()) coming.values.first().let { (n, of) ->
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                Text("A file is arriving over MeshCore: $n of $of parts", style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator({ n.toFloat() / of }, Modifier.fillMaxWidth())
+            }
+        }
+        LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!hasRadio && route == Route.MESH) item { TextButton(onRadio) { Text("Connect a MeshCore radio to send") } }
+            else if (onHub && hubConfigured && hasRadio) items(Route.entries) { r ->
+                FilterChip(route == r, { scope.launch { actions.setRoute(r) } }, { Text(r.label) }, Modifier.testTag("route_${r.name}"))
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
+            Box {
+                IconButton({ attach = true }, enabled = !busy) { Icon(Icons.Filled.AttachFile, "Attach") }
+                DropdownMenu(attach, { attach = false }) {
+                    DropdownMenuItem({ Text("Picture") }, { attach = false; PhotoTrip.start(); picture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                    DropdownMenuItem({ Text("File") }, { attach = false; PhotoTrip.start(); file.launch(arrayOf("*/*")) })
+                    if (hasRadio) DropdownMenuItem(
+                        { Text(if (info?.compress != false) "Compression over MeshCore: on" else "Compression over MeshCore: off") },
+                        {
+                            attach = false
+                            val on = info?.compress == false
+                            scope.launch { messenger.setCompress(chat, on); actions.onToast(if (on) "Messages here are compressed" else "Messages here can be read by every MeshCore app, but take longer to send") }
+                        }
+                    )
+                }
+            }
+            OutlinedTextField(
+                text, { text = it.take(4000) }, Modifier.weight(1f).testTag("message_text"), placeholder = { Text("Message") }, maxLines = 5,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
+            )
+            IconButton({ val t = text; text = ""; scope.launch { messenger.sendText(chat, t, route) } }, enabled = text.isNotBlank() && (route != Route.MESH || hasRadio), modifier = Modifier.testTag("message_send")) {
+                Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+
+    chosen?.let { m ->
+        AlertDialog(
+            { chosen = null }, title = { Text(if (m.mine) "Your message" else m.from) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(clock(m.time) + if (m.mine) "" else if (m.viaMesh) " · heard over MeshCore" else " · from the Hub")
+                    if (m.mine) Text(sentText(m))
+                    if (m.error.isNotEmpty()) Text(m.error, color = MaterialTheme.colorScheme.error)
+                    if (m.text.isNotEmpty()) Text(m.text, Modifier.copyOnLongPress(m.text))
+                    m.file?.let { Text("${it.name} · ${fileSize(it.size)}") }
+                }
+            },
+            confirmButton = {
+                if (m.mine && (m.hub == Sent.FAILED || m.mesh == Sent.FAILED)) TextButton({ chosen = null; scope.launch { messenger.retry(m) } }) { Text("Send again") }
+                else if (m.file != null && m.file.have > 0) TextButton({ chosen = null; saving = m; PhotoTrip.start(); saver.launch(m.file.name) }) { Text("Save") }
+                else TextButton({ chosen = null }) { Text("Close") }
+            },
+            dismissButton = { TextButton({ chosen = null; scope.launch { messenger.delete(m) } }) { Text("Delete from this phone") } }
+        )
+    }
+    viewing?.file?.let { f ->
+        Dialog({ viewing = null }, DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(Modifier.fillMaxSize().background(Color.Black).clickable { viewing = null }, contentAlignment = Alignment.Center) {
+                rememberPicture(messenger.store.file(f.tag), f.have, 2000)?.let { Image(it.asImageBitmap(), f.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberPicture(file: File, size: Long, max: Int): Bitmap? {
+    var picture by remember(file.path) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(file.path, size) {
+        if (size > 0) picture = withContext(Dispatchers.IO) {
+            runCatching {
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.path, o)
+                var n = 1
+                while (maxOf(o.outWidth, o.outHeight) / (n * 2) >= max) n *= 2
+                BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = n })
+            }.getOrNull()
+        } ?: picture
+    }
+    return picture
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Bubble(messenger: Messenger, m: ChatMessage, group: Boolean, progress: Pair<Int, Int>?, onPicture: () -> Unit, onLong: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val openMap = LocalOpenInAppMap.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val place = remember(m.text) { MeshPlace.parse(m.text) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.mine) Arrangement.End else Arrangement.Start) {
+        Column(
+            Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(if (m.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
+                .combinedClickable(onLongClick = onLong) { if (m.file?.mime?.startsWith("image/") == true && m.file.have > 0) onPicture() else onLong() }.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (group && !m.mine) Text(m.from, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            m.file?.let { f ->
+                val picture = if (f.mime.startsWith("image/")) rememberPicture(messenger.store.file(f.tag), f.have, 640) else null
+                if (picture != null) Image(picture.asImageBitmap(), "Picture", Modifier.heightIn(max = 260.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Fit)
+                else Text("${f.name} · ${fileSize(f.size)}")
+                if (f.have == 0L && f.hubId != null) TextButton({ scope.launch { messenger.fetch(m.id) } }) { Text("Download") }
+            }
+            if (place != null) {
+                Text(place.label.ifEmpty { "Place" })
+                TextButton({ openMap(MapFocus(label = place.label.ifEmpty { "From ${m.from}" }, lat = place.lat, lon = place.lon)) }) { Text("Show on the map") }
+            } else if (m.text.isNotEmpty()) Text(m.text)
+            if (progress != null) {
+                Text("${progress.first} of ${progress.second} parts over MeshCore", style = MaterialTheme.typography.labelSmall, color = muted)
+                LinearProgressIndicator({ progress.first.toFloat() / progress.second }, Modifier.fillMaxWidth())
+            }
+            val failed = m.mine && (m.hub == Sent.FAILED || m.mesh == Sent.FAILED) && m.hub != Sent.CONFIRMED && m.mesh != Sent.CONFIRMED
+            Text(
+                listOf(clock(m.time), if (m.mine) sentText(m) else if (m.viaMesh) "MeshCore" else "").filter { it.isNotEmpty() }.joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall, color = if (failed) MaterialTheme.colorScheme.error else muted
+            )
+        }
+    }
+}
+
+/** The radio: finding it, how it is doing, and the key of the family's channel. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RadioSheet(messenger: Messenger, s: MessagingSettings, radio: RadioState, hubConfigured: Boolean, actions: MessagesActions, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    var searching by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf("") }
+    val found = remember { mutableStateMapOf<String, String>() }
+    var address by rememberSaveable { mutableStateOf("") }
+    var key by remember { mutableStateOf<String?>(null) }
+    var typed by remember { mutableStateOf("") }
+    val fixed = remember(s, radio) { messenger.channelFromHub }
+
+    val permissions = buildList {
+        addAll(BleLink.PERMISSIONS)
+        // For the notification that keeps the connection, and those of messages.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+    }.toTypedArray()
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { got ->
+        if (BleLink.PERMISSIONS.all { got[it] == true }) { problem = ""; found.clear(); searching = true }
+        else problem = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Allow \"Nearby devices\" for Ready in Android's settings to find a radio." else "Android needs location allowed to search for Bluetooth radios."
+    }
+    if (searching) LaunchedEffect(Unit) {
+        kotlinx.coroutines.withTimeoutOrNull(30_000) { BleLink.scan(context).catch { problem = it.message ?: "Bluetooth could not search" }.collect { (a, n) -> found[a] = n } }
+        if (found.isEmpty() && problem.isEmpty()) problem = "No radio found. Is it on, near, and not connected to another phone? It needs MeshCore's companion firmware for Bluetooth."
+        searching = false
+    }
+
+    ModalBottomSheet(onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("radio_sheet"), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item { Text("MeshCore radio", style = MaterialTheme.typography.titleLarge) }
+            if (s.radio.isEmpty()) {
+                item { Text("A MeshCore radio carries messages, positions and small pictures without internet or phone network. Each person needs one, set to the same frequency settings in the MeshCore app.", color = muted, style = MaterialTheme.typography.bodyMedium) }
+                item { Button({ ask.launch(permissions) }, enabled = !searching, modifier = Modifier.testTag("radio_search")) { Text(if (searching) "Searching…" else "Search with Bluetooth") } }
+                items(found.entries.toList(), key = { it.key }) { (a, n) ->
+                    ReadyCard(Modifier.fillMaxWidth(), onClick = { searching = false; scope.launch { actions.setRadio("ble:$a", n) } }) {
+                        Column(Modifier.padding(12.dp)) { Text(n, style = MaterialTheme.typography.titleSmall); Text("Tap to connect. Android may ask for the radio's pairing code.", style = MaterialTheme.typography.bodySmall, color = muted) }
+                    }
+                }
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Or over the network", style = MaterialTheme.typography.titleSmall)
+                        OutlinedTextField(address, { address = it }, singleLine = true, label = { Text("Address, such as 192.168.1.20:5000") }, modifier = Modifier.fillMaxWidth().testTag("radio_address"))
+                        OutlinedButton({
+                            val a = RadioAddress.network(address)
+                            if (a == null) problem = "That is not an address" else { problem = ""; scope.launch { actions.setRadio(a.toString(), a.target) } }
+                        }, enabled = address.isNotBlank(), modifier = Modifier.testTag("radio_connect")) { Text("Connect") }
+                    }
+                }
+                if (problem.isNotEmpty()) item { Text(problem, color = MaterialTheme.colorScheme.error) }
+            } else {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) { Text(radio.name.ifEmpty { s.radioName }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium); RadioBadge(s, radio) }
+                        val about = listOfNotNull(radio.model.ifEmpty { null }, radio.battery?.let { "Battery ${"%.2f".format(it / 1000.0)} V" }, if (radio.status == RadioState.Status.ON) "${radio.contacts.size} contact${if (radio.contacts.size == 1) "" else "s"}" else null)
+                        if (about.isNotEmpty()) Text(about.joinToString(" · "), color = muted)
+                        if (radio.error.isNotEmpty()) Text(radio.error, color = MaterialTheme.colorScheme.error)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (radio.status == RadioState.Status.ON) OutlinedButton({ scope.launch { messenger.announce().onSuccess { actions.onToast("Announced: radios in reach now know yours") }.onFailure { actions.onToast(it.message ?: "Not announced") } } }) { Text("Announce my radio") }
+                            else OutlinedButton({ messenger.reconnectNow() }) { Text("Try again") }
+                            TextButton({ scope.launch { actions.setRadio("", "") } }, Modifier.testTag("radio_remove")) { Text("Disconnect") }
+                        }
+                    }
+                }
+            }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Family channel", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (fixed) "Your Hub gives every phone the same key, so there is nothing to do." else if (hubConfigured) "Your Hub will give every phone the same key once it is reached."
+                        else "Every phone of the family needs the same key. Show it here and type it on the others, once. Whoever has it can read the family channel.",
+                        style = MaterialTheme.typography.bodyMedium, color = muted
+                    )
+                    key?.let { k -> Text(k.chunked(4).joinToString(" "), Modifier.copyOnLongPress(k), fontFamily = FontFamily.Monospace) }
+                    TextButton({ if (key != null) key = null else scope.launch { key = withContext(Dispatchers.IO) { messenger.channelKey() } } }) { Text(if (key == null) "Show the key" else "Hide the key") }
+                    if (!fixed) {
+                        OutlinedTextField(typed, { typed = it.take(60) }, singleLine = true, label = { Text("Key from another phone") }, modifier = Modifier.fillMaxWidth())
+                        OutlinedButton({ scope.launch { if (withContext(Dispatchers.IO) { messenger.typeChannelKey(typed) }) { typed = ""; key = null; actions.onToast("This phone uses the family's key now") } else actions.onToast("A key has 32 letters and digits, 0-9 and a-f") } }, enabled = typed.isNotBlank()) { Text("Use this key") }
+                    }
+                }
+            }
+            item {
+                Text(
+                    "Texts and positions are compressed (MCMP v3), and pictures are made very small, about 5 KB, which still takes a few minutes to send. Other MeshCore apps cannot read compressed messages, except MeshCore Open Advanced; turn compression off in a conversation with the paper clip. " +
+                        "What the family says over the radio is also passed on to your Hub by the phones that have both.",
+                    style = MaterialTheme.typography.bodySmall, color = muted
+                )
+            }
+        }
+    }
+}

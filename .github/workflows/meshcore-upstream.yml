@@ -1,0 +1,31 @@
+name: Watch MeshCore upstream
+
+# Ready's MeshCore client is a port of parts of HDDen/meshcore-open. Once a week
+# this looks whether those files changed there, and opens an issue that lists
+# them (or updates the one that is still open). Nothing is changed by itself.
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TITLE: MeshCore changed upstream
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          node scripts/check-meshcore-upstream.mjs > changes.md
+          [ -s changes.md ] || { echo "Nothing changed."; exit 0; }
+          cat changes.md
+          open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then gh issue edit "$open" --body-file changes.md
+          else gh issue create --title "$TITLE" --body-file changes.md; fi

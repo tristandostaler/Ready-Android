@@ -1,0 +1,33 @@
+{
+  "repo": "HDDen/meshcore-open",
+  "files": {
+    "lib/connector/meshcore_protocol.dart": {
+      "sha": "ffe2d51226eacbeb352b1ffdc40d4e4e24bb8e70",
+      "port": "mesh/MeshProtocol.kt"
+    },
+    "lib/helpers/mesh_compressor.dart": {
+      "sha": "57adf11dffa90d9ed6498f06b7c1f07587f7746c",
+      "port": "mesh/Mcmp.kt"
+    },
+    "lib/helpers/mcmp_app_codec.dart": {
+      "sha": "d410e880d9f5156822290c7fad65f17cbdffba59",
+      "port": "mesh/Mcmp.kt"
+    },
+    "assets/models/model-en-ru.json": {
+      "sha": "558042eee5daef20312c1be2087de34f79ca16d1",
+      "port": "assets/mesh/model-en-ru.json"
+    },
+    "docs/BLE_PROTOCOL.md": {
+      "sha": "42d940b7c4b67f70f850e99bfd78808d903c20a1",
+      "port": "mesh/MeshLink.kt, mesh/MeshProtocol.kt"
+    },
+    "docs/MCMP_V3_PROTOCOL.md": {
+      "sha": "a2c799ef816c21fcebc51edd8d0c7a7f745ef904",
+      "port": "mesh/Mcmp.kt"
+    },
+    "docs/CHANNEL_APP_DATA.md": {
+      "sha": "77884ad89c92d87f5dad764b020538c80cc7dffe",
+      "port": "mesh/MeshProtocol.kt"
+    }
+  }
+}

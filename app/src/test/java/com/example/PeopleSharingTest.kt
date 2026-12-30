@@ -19,7 +19,10 @@ import com.example.data.model.ReadyPlanSettings
 import com.example.data.repository.FieldsteadRepository
 import com.example.data.repository.PersonPosition
 import com.example.data.repository.PositionFix
+import com.example.data.repository.Route
 import com.example.ui.screens.OfflineMapScreen
+import com.example.ui.screens.PeopleSheet
+import androidx.compose.runtime.mutableStateOf
 import com.example.ui.screens.SharingState
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.flow.first
@@ -140,5 +143,28 @@ class PeopleSharingTest {
         compose.onNodeWithText("Route to here").assertExists()
         compose.onNodeWithText("Edit").assertDoesNotExist()
         saveScreen(compose, "people_map")
+    }
+
+    @Test
+    fun choosesHowThePositionGoes() {
+        val now = System.currentTimeMillis()
+        val chosen = mutableListOf<Route>()
+        var sent = 0
+        val state = mutableStateOf(SharingState(
+            hub = true, saved = PositionSharing(true, "Alex", "device-me"), radio = true, onRoute = { chosen += it }, onSendNow = { sent++ }, radioSentAt = now - 4 * 60_000
+        ))
+        compose.setContent { PeopleSheet(emptyList(), null, state.value, now, false, null, {}, {}, {}) }
+        compose.onNodeWithText("Shared as Alex by MeshCore: 4 min ago", substring = true).assertDoesNotExist() // no permission here
+        compose.onNodeWithTag("position_route_MESH").performClick()
+        compose.onNodeWithTag("position_send_now").performClick()
+        assertEquals(listOf(Route.MESH), chosen)
+        assertEquals(1, sent)
+        compose.waitForIdle()
+        saveScreen(compose, "people_routes")
+        state.value = state.value.copy(route = Route.HUB)
+        compose.onNodeWithTag("position_send_now").assertDoesNotExist()
+        state.value = state.value.copy(hub = false)
+        compose.onNodeWithTag("position_route_MESH").assertDoesNotExist()
+        compose.onNodeWithTag("position_send_now").assertExists()
     }
 }

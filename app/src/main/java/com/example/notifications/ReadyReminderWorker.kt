@@ -344,6 +344,8 @@ class HubAlertWorker(
     workerParams: WorkerParameters
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
+        // Messages too, whatever the reminders are set to.
+        FieldsteadRepository.get(applicationContext).messenger.refresh()
         val settings = ThemePreferences(applicationContext).getReminderSettingsSnapshot()
         if (!settings.enabled || !(settings.notifyHubAlerts || settings.notifySensorAlerts)) return Result.success()
         // Android may have ended it, and may not allow a start from here.

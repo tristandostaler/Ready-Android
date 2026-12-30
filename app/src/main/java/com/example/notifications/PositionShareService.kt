@@ -27,6 +27,7 @@ import com.example.data.local.ThemePreferences
 import com.example.data.repository.FieldsteadRepository
 import com.example.data.repository.PeoplePositions
 import com.example.data.repository.PositionFix
+import com.example.data.repository.Route
 import com.example.ui.ROUTE_MAPS
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,12 +36,13 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * "Share my position": sends where this phone is to the Hub, as precisely as GPS allows, also while the app is closed or
+ * "Share my position": sends where this phone is to the Hub, a MeshCore radio or both, as precisely as GPS allows, also while the app is closed or
  * the screen is off. Off until the user turns it on; its notification says so for as long as it lasts.
  */
 class PositionShareService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var listening = false
+    /** How often it listens now; null when it does not. */
+    private var listening: Boolean? = null
     private var best: PositionFix? = null
     private var sent: PositionFix? = null
     private var sentAt = 0L
@@ -67,18 +69,20 @@ class PositionShareService : Service() {
         }
         scope.launch {
             val prefs = ThemePreferences(applicationContext)
-            if (prefs.getPositionSharing().on && prefs.getServerConfigSnapshot().isConfigured && PhonePosition.allowed(this@PositionShareService)) listen() else stopSelf()
+            if (wanted(prefs) && PhonePosition.allowed(this@PositionShareService)) listen(often = prefs.getServerConfigSnapshot().isConfigured && prefs.getMessaging().positions != Route.MESH) else stopSelf()
         }
         return START_STICKY
     }
 
     @SuppressLint("MissingPermission")
-    private fun listen() {
-        if (listening) return
+    /** [often]: for the Hub. The radio sends every few minutes, so the GPS can rest in between. */
+    private fun listen(often: Boolean) {
+        if (listening == often) return
+        (getSystemService(Context.LOCATION_SERVICE) as? LocationManager)?.removeUpdates(listener)
         val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
         // Also those turned off now: they start when the user turns location on.
-        for ((provider, every) in listOf(LocationManager.GPS_PROVIDER to 2000L, LocationManager.NETWORK_PROVIDER to 10_000L)) {
-            if (runCatching { lm.requestLocationUpdates(provider, every, 0f, listener, Looper.getMainLooper()) }.isSuccess) listening = true
+        for ((provider, every) in listOf(LocationManager.GPS_PROVIDER to if (often) 2000L else 30_000L, LocationManager.NETWORK_PROVIDER to if (often) 10_000L else 60_000L)) {
+            if (runCatching { lm.requestLocationUpdates(provider, every, 0f, listener, Looper.getMainLooper()) }.isSuccess) listening = often
         }
     }
 
@@ -123,7 +127,7 @@ class PositionShareService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Sharing my position", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Shown while this phone shares its position with everyone on your Hub."
+                    description = "Shown while this phone shares its position with your family."
                     setShowBadge(false)
                 }
             )
@@ -135,7 +139,7 @@ class PositionShareService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Sharing your position")
-            .setContentText("Everyone on your Hub can see where this phone is. Tap to open the map and stop.")
+            .setContentText("Your family can see where this phone is. Tap to open the map and stop.")
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
@@ -147,12 +151,16 @@ class PositionShareService : Service() {
         private const val CHANNEL_ID = "ready_position_sharing"
         private const val NOTIFICATION_ID = 4105
 
+        /** On, and there is a way to send: a Hub or a radio. */
+        private suspend fun wanted(prefs: ThemePreferences) =
+            prefs.getPositionSharing().on && (prefs.getServerConfigSnapshot().isConfigured || prefs.getMessaging().radio.isNotEmpty())
+
         /** Starts or stops the service to match the settings. [onScreen]: without it, Android wants location allowed "all the time". */
         suspend fun sync(context: Context, onScreen: Boolean) {
             val app = context.applicationContext
             val intent = Intent(app, PositionShareService::class.java)
             val prefs = ThemePreferences(app)
-            val wanted = prefs.getPositionSharing().on && prefs.getServerConfigSnapshot().isConfigured && PhonePosition.allowed(app)
+            val wanted = wanted(prefs) && PhonePosition.allowed(app)
             if (!wanted) runCatching { app.stopService(intent) }
             else if (onScreen || PhonePosition.allowedInBackground(app)) runCatching { ContextCompat.startForegroundService(app, intent) }
         }

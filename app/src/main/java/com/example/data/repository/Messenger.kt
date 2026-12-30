@@ -1,0 +1,857 @@
+package com.example.data.repository
+
+import android.content.ContentResolver
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import com.example.data.local.ChatInfo
+import com.example.data.local.ChatMessage
+import com.example.data.local.MessageFile
+import com.example.data.local.MessageStore
+import com.example.data.local.MessagingSettings
+import com.example.data.local.ReadyPhotos
+import com.example.data.local.Sent
+import com.example.data.remote.ReadyApiClient
+import com.example.data.remote.ReadyApiException
+import com.example.mesh.Mcmp
+import com.example.mesh.McmpMessage
+import com.example.mesh.McmpV3
+import com.example.mesh.MeshAppData
+import com.example.mesh.MeshContact
+import com.example.mesh.MeshFile
+import com.example.mesh.MeshFileReader
+import com.example.mesh.MeshFiles
+import com.example.mesh.MeshFormatException
+import com.example.mesh.MeshIncoming
+import com.example.mesh.MeshLink
+import com.example.mesh.MeshProtocol
+import com.example.mesh.MeshRefused
+import com.example.mesh.MeshSession
+import com.example.mesh.RadioAddress
+import com.example.mesh.hex
+import com.example.mesh.unhex
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.security.SecureRandom
+import java.util.TreeSet
+
+/** Someone in the family. [seen]: when the Hub last heard from them, 0 when never. [radio]: the public key of their radio. */
+data class Person(val name: String, val seen: Long, val radio: String?, val radioName: String?)
+
+data class RadioState(
+    val status: Status = Status.OFF, val name: String = "", val model: String = "", val key: String = "", val battery: Int? = null,
+    val error: String = "", val contacts: List<MeshContact> = emptyList()
+) {
+    enum class Status { OFF, CONNECTING, ON, LOST }
+}
+
+data class HubMessaging(val reachable: Boolean = false, val error: String = "")
+
+/**
+ * Messages between the people of the family, and positions over the radio. Each message goes by the Hub, by a MeshCore radio or by both; what arrives both ways
+ * is one message, by its uid. Everything waits in [store] until it can go. A phone that has both passes on to the Hub what the family says over the radio.
+ *
+ * The Hub's side is `server/messages.mjs`.
+ */
+class Messenger(
+    context: Context,
+    private val scope: CoroutineScope,
+    private val api: ReadyApiClient,
+    private val hub: HubVault.Hub,
+    private val prefs: Choices,
+    private val link: (RadioAddress) -> MeshLink,
+    private val onNew: (chat: String, title: String, message: ChatMessage) -> Unit = { _, _, _ -> },
+    /** Between the pieces of a file in the channel, to leave room for others. */
+    private val pieceEvery: Long = 4000L,
+    /** Without news of a file, ask for its missing pieces. */
+    private val askAfter: Long = 20_000L,
+    val store: MessageStore = MessageStore(context.applicationContext)
+) {
+    /** What the user chose, kept in the app's preferences. */
+    interface Choices {
+        val settings: Flow<MessagingSettings>
+        suspend fun get(): MessagingSettings
+        suspend fun hasHub(): Boolean
+        suspend fun setRadio(address: String, name: String)
+    }
+
+    private val app = context.applicationContext
+    private val mcmp get() = Mcmp.get(app)
+
+    val settings: Flow<MessagingSettings> = prefs.settings
+    val chats: Flow<List<ChatInfo>> = store.changes.map { store.chats() }.flowOn(Dispatchers.IO)
+    val people: Flow<List<Person>> = store.changes.map { directory() }.flowOn(Dispatchers.IO)
+    fun messages(chat: String, limit: Int = 500): Flow<List<ChatMessage>> = store.changes.map { store.list(chat, limit) }.flowOn(Dispatchers.IO)
+
+    private val _radio = MutableStateFlow(RadioState())
+    val radio: StateFlow<RadioState> = _radio
+    private val _hubState = MutableStateFlow(HubMessaging())
+    val hubState: StateFlow<HubMessaging> = _hubState
+    private val _progress = MutableStateFlow<Map<String, Pair<Int, Int>>>(emptyMap())
+    /** Files on their way over the radio, by tag: pieces done and all. */
+    val progress: StateFlow<Map<String, Pair<Int, Int>>> = _progress
+    /** The conversation on screen: nothing needs to be announced for it. */
+    @Volatile var open: String? = null
+    /** Called when the radio has something to do, so that a phone that sleeps can finish it. */
+    @Volatile var onBusy: () -> Unit = {}
+
+    // ---------------- who is who ----------------
+
+    private fun directory(): List<Person> = runCatching {
+        val a = JSONArray(store["people"] ?: "[]")
+        (0 until a.length()).map { i -> a.getJSONObject(i).let { Person(it.getString("name"), it.optLong("seen"), it.optString("radio").ifEmpty { null }, it.optString("radio_name").ifEmpty { null }) } }
+    }.getOrDefault(emptyList())
+
+    private fun saveDirectory(all: List<Person>) {
+        val json = JSONArray(all.map { JSONObject().put("name", it.name).put("seen", it.seen).put("radio", it.radio.orEmpty()).put("radio_name", it.radioName.orEmpty()) }).toString()
+        if (json != store["people"]) { store["people"] = json; knowPeople = true; meshWake.trySend(Unit) }
+        for (p in all) p.radio?.let { store.merge(Chats.radio(it), Chats.person(p.name), p.name) }
+    }
+
+    private fun personWithRadio(key: String) = directory().find { it.radio == key }
+    private fun personWithRadioName(name: String) = directory().find { it.radioName == name }
+
+    /** Who a conversation is with. */
+    fun titleOf(chat: String): String = when {
+        chat == Chats.FAMILY -> "Family"
+        chat.startsWith("p:") -> directory().find { Chats.person(it.name) == chat }?.name
+        chat.startsWith("m:") -> _radio.value.contacts.find { it.key == chat.drop(2) }?.name
+        else -> null
+    } ?: store.chats().find { it.chat == chat }?.title ?: chat.drop(2)
+
+    // ---------------- the family's channel ----------------
+
+    /** 32 hex digits. Whoever has it can read the family channel: never shown in a log or put in an export. */
+    fun channelKey(): String = store["channel"] ?: ByteArray(16).also(SecureRandom()::nextBytes).hex().also { store["channel"] = it }
+    val channelFromHub get() = store["channel_hub"] == "1"
+
+    /** The key another phone shows. Not used while the Hub gives one. */
+    fun typeChannelKey(typed: String): Boolean {
+        val key = typed.lowercase().filterNot { it.isWhitespace() || it == '-' }
+        if (!Regex("[0-9a-f]{32}").matches(key)) return false
+        takeChannel(key)
+        return true
+    }
+
+    private fun takeChannel(key: String) {
+        if (!Regex("[0-9a-f]{32}").matches(key) || key == store["channel"]) return
+        store["channel"]?.let { store["channel_old"] = it }
+        store["channel"] = key
+        joinChannel = true
+        meshWake.trySend(Unit)
+    }
+
+    // ---------------- writing ----------------
+
+    /** Every message of this phone has its own second: over the radio, the time tells them apart. */
+    private fun newTime(): Long = synchronized(this) {
+        maxOf(System.currentTimeMillis() / 1000, (store["last_time"]?.toLongOrNull() ?: 0) + 1).also { store["last_time"] = "$it" }
+    }
+
+    private suspend fun hasHub() = prefs.hasHub()
+
+    private suspend fun put(chat: String, text: String, file: MessageFile?, route: Route) {
+        val s = prefs.get()
+        val byHub = Chats.onHub(chat) && route != Route.MESH && hasHub()
+        val time = newTime()
+        store.add(
+            ChatMessage(
+                0, chat, MessageIds.uid(s.name, chat != Chats.FAMILY, time, file?.let { "file:${it.tag}" } ?: text), true, s.name, time, text, file,
+                hub = if (byHub) Sent.WAITING else Sent.NO, mesh = if (!byHub || route == Route.BOTH) Sent.WAITING else Sent.NO, route = route.name, viaMesh = false, error = ""
+            ), titleOf(chat)
+        )
+        kick()
+    }
+
+    suspend fun sendText(chat: String, text: String, route: Route) = withContext(Dispatchers.IO) {
+        // Other MeshCore apps cannot put a long text back together: it goes as several messages.
+        val parts = if (Chats.onHub(chat)) listOf(text.trim().take(4000)) else MeshRules.split(text, 120)
+        for (p in parts) if (p.isNotEmpty()) put(chat, p, null, route)
+    }
+
+    suspend fun sendFile(chat: String, uri: Uri, route: Route): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val r = app.contentResolver
+            val tag = ByteArray(4).also(SecureRandom()::nextBytes).hex()
+            var name = r.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+            // Some apps do not say what kind of file it is.
+            var mime = r.getType(uri)?.takeIf { it != "application/octet-stream" }
+                ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+            val picture = if (mime.startsWith("image/")) ReadyPhotos.load(r, uri, 1600) else null
+            val bytes = if (picture != null) {
+                name = name.substringBeforeLast('.') + ".jpg"; mime = "image/jpeg"
+                ReadyPhotos.toJpeg(picture, 1600)
+            } else readAtMost(r, uri, MAX_FILE)
+            if (bytes.isEmpty()) throw IOException("That file is empty")
+            store.file(tag).writeBytes(bytes)
+            val f = MessageFile(name.take(120), mime, bytes.size.toLong(), tag, null, bytes.size.toLong())
+            if (route == Route.MESH || !Chats.onHub(chat) || !hasHub()) small(f) // says at once when it is too large
+            put(chat, "", f, route)
+        }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    private fun readAtMost(r: ContentResolver, uri: Uri, max: Int): ByteArray = (r.openInputStream(uri) ?: throw IOException("Could not read that file")).use { input ->
+        val out = ByteArrayOutputStream()
+        val b = ByteArray(1 shl 16)
+        while (true) { val n = input.read(b); if (n < 0) break; out.write(b, 0, n); if (out.size() > max) throw IOException("A file can be at most ${max / 1024 / 1024} MB") }
+        out.toByteArray()
+    }
+
+    /** What goes over the radio: a small picture, or the file itself when it is small enough. The type and the bytes. */
+    private fun small(f: MessageFile): Pair<String, ByteArray> {
+        val saved = store.smallFile(f.tag)
+        val source = store.file(f.tag)
+        if (!f.mime.startsWith("image/")) return (f.mime to source.readBytes()).also { (mime, b) ->
+            if (b.size > 200_000 || MeshFiles.pack(mcmp, mime, b).second.size > MeshFiles.MAX_BYTES) throw IOException("Too large for MeshCore, which can carry about 8 KB. It can go through the Hub.")
+        }
+        if (saved.isFile) return "image/webp" to saved.readBytes()
+        val picture = BitmapFactory.decodeFile(source.path) ?: throw IOException("This picture cannot be read")
+        return "image/webp" to shrink(picture).also { saved.writeBytes(it) }
+    }
+
+    /** Again, by the ways that have not worked. */
+    suspend fun retry(m: ChatMessage) = withContext(Dispatchers.IO) {
+        if (m.hub == Sent.FAILED) store.setHub(m.id, Sent.WAITING)
+        if (m.mesh == Sent.FAILED) store.setMesh(m.id, Sent.WAITING)
+        kick()
+    }
+
+    /** From this phone only. */
+    suspend fun delete(m: ChatMessage) = withContext(Dispatchers.IO) { files.remove(m.id); paused.remove(m.id); store.delete(m) }
+    suspend fun markRead(chat: String) = withContext(Dispatchers.IO) { store.markRead(chat) }
+    suspend fun setCompress(chat: String, on: Boolean) = withContext(Dispatchers.IO) { store.setCompress(chat, titleOf(chat), on) }
+
+    // ---------------- the Hub ----------------
+
+    private val hubWake = Channel<Unit>(Channel.CONFLATED)
+    private val meshWake = Channel<Unit>(Channel.CONFLATED)
+    private val hubLock = Mutex()
+    /** What the Hub was last told about this device. */
+    @Volatile private var registered = ""
+
+    /** Something may be ready to go. */
+    fun kick() { hubWake.trySend(Unit); meshWake.trySend(Unit) }
+
+    private suspend fun ask(path: String, method: String = "GET", body: JSONObject? = null): JSONObject = hub.call { c ->
+        api.request(c, hub::saveCookie, "/api$path", method, body = body?.toString()?.toRequestBody("application/json".toMediaType())) { JSONObject(it.body?.string().orEmpty().ifBlank { "{}" }) }
+    }
+
+    private suspend fun register(s: MessagingSettings) {
+        val key = store["self_key"].orEmpty().takeIf { s.radio.isNotEmpty() }.orEmpty()
+        val what = listOf(s.name, key, store["self_name"], s.deviceId).joinToString("|")
+        if (what == registered) return
+        val body = JSONObject().put("name", s.name).put("channel_key", channelKey())
+        if (key.isNotEmpty()) body.put("mesh_key", key).put("mesh_name", store["self_name"].orEmpty())
+        take(ask("/messages/devices/${s.deviceId}", "PUT", body))
+        registered = what
+    }
+
+    private fun take(answer: JSONObject) {
+        answer.optJSONObject("channel")?.optString("key")?.let { takeChannel(it); if (!channelFromHub) store["channel_hub"] = "1" }
+        val rows = answer.optJSONArray("people") ?: return
+        val now = System.currentTimeMillis()
+        val known = directory()
+        val fromHub = (0 until rows.length()).map { rows.getJSONObject(it) }.map { p ->
+            val name = p.getString("name")
+            val old = known.find { MessageIds.personKey(it.name) == MessageIds.personKey(name) }
+            fun s(k: String) = if (p.isNull(k)) null else p.optString(k).ifEmpty { null }
+            // To the minute, so that the list is not written again at every look.
+            Person(name, (now - p.optLong("ago") * 1000) / 60_000 * 60_000, s("radio") ?: old?.radio, s("radio_name") ?: old?.radioName)
+        }
+        saveDirectory(fromHub + known.filter { k -> k.radio != null && fromHub.none { MessageIds.personKey(it.name) == MessageIds.personKey(k.name) } })
+    }
+
+    private suspend fun failed(e: Exception): Boolean {
+        val api = e as? ReadyApiException
+        val down = api == null || api.isNetworkError || api.statusCode !in 400..499 || api.statusCode in setOf(401, 403, 404, 429)
+        if (down) _hubState.value = HubMessaging(
+            false, when {
+                !hasHub() -> ""
+                api?.statusCode == 404 -> "Update your Hub to version 1.67 or later to send messages through it."
+                api?.statusCode == 401 || api?.statusCode == 403 -> "Your Hub wants you to sign in again (Settings → Server)."
+                else -> "Your Hub is out of reach."
+            }
+        )
+        return down
+    }
+
+    /** Takes what is new on the Hub. */
+    suspend fun refresh(): Result<Unit> = withContext(Dispatchers.IO) {
+        val s = prefs.get()
+        if (!s.ready || !hasHub()) return@withContext Result.success(Unit)
+        try {
+            hubLock.withLock {
+                val first = store["rev"] == null
+                do {
+                    register(s)
+                    val r = try { ask("/messages?device=${s.deviceId}&after=${store["rev"] ?: "0"}") } catch (e: ReadyApiException) {
+                        // The Hub was reset: it does not know this phone any more.
+                        if (e.statusCode != 409) throw e
+                        registered = ""; register(s)
+                        ask("/messages?device=${s.deviceId}&after=${store["rev"] ?: "0"}")
+                    }
+                    take(r)
+                    val rows = r.getJSONArray("messages")
+                    for (i in 0 until rows.length()) fromHub(rows.getJSONObject(i), s, quiet = first)
+                    if (store["rev"] != r.optString("rev")) store["rev"] = r.optString("rev")
+                } while (r.optBoolean("more"))
+                if (first) store.markAllRead()
+                if (!_hubState.value.reachable) { _hubState.value = HubMessaging(true); kick() }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { failed(e); Result.failure(e) }
+    }
+
+    private fun fromHub(m: JSONObject, s: MessagingSettings, quiet: Boolean) {
+        val from = m.getString("from")
+        val to = if (m.isNull("to")) null else m.getString("to")
+        val mine = MessageIds.personKey(from) == MessageIds.personKey(s.name)
+        val chat = if (to == null) Chats.FAMILY else Chats.person(if (mine) to else from)
+        val uid = m.getString("uid")
+        val f = m.optJSONObject("file")
+        val old = store.find(chat, uid, mine)
+        if (old == null) {
+            val tag = f?.optString("tag").orEmpty()
+            if (f != null && !MessageStore.TAG.matches(tag)) return
+            val new = ChatMessage(
+                0, chat, uid, mine, from, m.getLong("time"), m.optString("text"),
+                f?.let { MessageFile(it.getString("name"), it.getString("mime"), it.getLong("size"), tag, it.getString("id"), 0) },
+                Sent.CONFIRMED, Sent.NO, "", m.optString("via") == "mesh", ""
+            )
+            val id = store.add(new, if (chat == Chats.FAMILY) "Family" else if (mine) to!! else from) ?: return
+            if (!mine && !quiet) onNew(chat, titleOf(chat), new.copy(id = id))
+            if (f != null && f.getLong("size") <= EAGER) scope.launch { fetch(id) }
+        } else {
+            if (old.hub != Sent.CONFIRMED) store.setHub(old.id, Sent.CONFIRMED)
+            // The Hub has a better copy than the one that came over the radio.
+            if (f != null && old.file != null && !mine && f.getLong("size") > old.file.have) {
+                store.setFile(old.id, f.getString("name"), f.getString("mime"), f.getLong("size"), f.getString("id"), old.file.have)
+                if (f.getLong("size") <= EAGER) scope.launch { fetch(old.id) }
+            }
+        }
+    }
+
+    private val fetching = Mutex()
+    /** Has the Hub's copy of a file on this phone. */
+    suspend fun fetch(id: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        fetching.withLock {
+            runCatching {
+                val m = store.byId(id) ?: return@runCatching
+                val f = m.file ?: return@runCatching
+                val from = f.hubId ?: return@runCatching
+                if (f.have >= f.size) return@runCatching
+                hub.call { c -> api.downloadFile(c, hub::saveCookie, "/api/messages/files/$from", store.file(f.tag)) }
+                store.setFile(id, f.name, f.mime, f.size, from, store.file(f.tag).length())
+            }.onFailure { if (it is CancellationException) throw it }
+        }
+    }
+
+    private suspend fun sendToHub() {
+        val s = prefs.get()
+        if (!s.ready || !hasHub()) return
+        // Also without a message: the radio's key may be news.
+        val waiting = store.waitingForHub()
+        try {
+            register(s)
+            for (m in waiting) {
+                if (m.file != null && !store.file(m.file.tag).isFile) { store.setHub(m.id, Sent.FAILED, "The file is no longer on this phone"); continue }
+                try {
+                    post(m, s)
+                } catch (e: ReadyApiException) {
+                    if (e.statusCode == 409) { registered = ""; register(s); post(m, s) }
+                    else if (failed(e)) throw e
+                    else { store.setHub(m.id, Sent.FAILED, e.message.orEmpty()); continue }
+                }
+                store.setHub(m.id, Sent.CONFIRMED)
+                if (m.mine && m.route == Route.AUTO.name && m.mesh == Sent.NO && radioOn() && away(m.chat)) store.setMesh(m.id, Sent.WAITING)
+            }
+            for (p in toRelay.values.toList()) {
+                val path = "/people/mesh-${MessageIds.hash(MessageIds.personKey(p.name))}"
+                if (p.at == 0L) ask(path, "DELETE")
+                else ask(path, "PUT", JSONObject().put("name", p.name).put("lat", p.lat).put("lon", p.lon).put("age", ((System.currentTimeMillis() - p.at) / 1000).coerceAtLeast(0)).apply { p.acc?.let { put("acc", it) } })
+                toRelay.remove(MessageIds.personKey(p.name), p)
+            }
+            _hubState.value = HubMessaging(true)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            // An answer that says no to a position will say so again.
+            if (!failed(e)) toRelay.clear()
+            // The radio takes over what may go that way.
+            if (radioOn()) for (m in store.waitingForHub()) if (m.mine && m.route == Route.AUTO.name && m.mesh == Sent.NO && onAir(m.chat)) store.setMesh(m.id, Sent.WAITING)
+        }
+        meshWake.trySend(Unit)
+    }
+
+    private suspend fun post(m: ChatMessage, s: MessagingSettings) {
+        val body = JSONObject().put("device", s.deviceId).put("time", m.time).put("text", m.text)
+        if (m.chat != Chats.FAMILY) body.put("to", titleOf(m.chat))
+        if (!m.mine) body.put("from", m.from).put("via", "mesh")
+        m.file?.let { f ->
+            val bytes = store.file(f.tag).readBytes()
+            val up = hub.call { c -> api.uploadFile(c, hub::saveCookie, "/api/messages/files?name=${java.net.URLEncoder.encode(f.name, "UTF-8").replace("+", "%20")}", bytes, f.mime, f.name) }
+            body.put("file", up.getString("id")).put("file_tag", f.tag)
+        }
+        ask("/messages", "POST", body)
+    }
+
+    private fun away(chat: String): Boolean {
+        val now = System.currentTimeMillis()
+        val me = _radio.value.key
+        return MeshRules.someoneAway(directory().filter { it.radio != null && it.radio != me && (chat == Chats.FAMILY || Chats.person(it.name) == chat) }.map { if (it.seen == 0L) MeshRules.AWAY_S else (now - it.seen) / 1000 })
+    }
+    private fun onAir(chat: String) = chat == Chats.FAMILY || keyOf(chat) != null
+    private fun keyOf(chat: String): String? = if (chat.startsWith("m:")) chat.drop(2) else directory().find { Chats.person(it.name) == chat }?.radio
+
+    /** Lets go of the Hub: called when it is disconnected. */
+    suspend fun forgetHub(tell: Boolean) = withContext(Dispatchers.IO) {
+        val s = prefs.get()
+        if (tell && s.deviceId.isNotEmpty()) withTimeoutOrNull(4000) { runCatching { ask("/messages/devices/${s.deviceId}", "DELETE") } }
+        store["rev"] = null
+        store["channel_hub"] = null
+        registered = ""
+        store.forgetHub()
+        saveDirectory(directory().map { it.copy(seen = 0) }.filter { it.radio != null })
+        _hubState.value = HubMessaging()
+    }
+
+    // ---------------- the radio ----------------
+
+    @Volatile private var session: MeshSession? = null
+    @Volatile private var slot = 0
+    @Volatile private var joinChannel = false
+    private fun radioOn() = session != null
+
+    /** Stays connected to the chosen radio, for as long as there is one. */
+    suspend fun runRadio(retryMillis: Long = 5000L) = withContext(Dispatchers.IO) {
+        var wait = retryMillis
+        try {
+            while (true) {
+                val s = prefs.get()
+                val address = RadioAddress.parse(s.radio) ?: break
+                _radio.value = RadioState(RadioState.Status.CONNECTING, name = s.radioName, error = _radio.value.error)
+                val started = System.currentTimeMillis()
+                val error = try { stay(address); "" } catch (e: CancellationException) { throw e } catch (e: SecurityException) {
+                    "Android does not let Ready use Bluetooth. Allow \"Nearby devices\"."
+                } catch (e: Exception) { e.message ?: "The connection was lost" } finally { session = null; _progress.value = emptyMap() }
+                _radio.value = RadioState(RadioState.Status.LOST, name = _radio.value.name, error = error)
+                wait = if (System.currentTimeMillis() - started > 60_000) retryMillis else (wait * 2).coerceAtMost(120_000)
+                withTimeoutOrNull(wait) { reconnect.receive() }?.let { wait = retryMillis }
+            }
+        } finally { session = null; _radio.value = RadioState() }
+    }
+
+    private val reconnect = Channel<Unit>(Channel.CONFLATED)
+    fun reconnectNow() { reconnect.trySend(Unit) }
+
+    private suspend fun stay(address: RadioAddress) {
+        lateinit var s: MeshSession
+        val reader = MeshFileReader { mcmp }
+        s = MeshSession(link(address)) { m -> receive(s, m, reader) }
+        coroutineScope {
+            val run = launch {
+                s.run {
+                    val name = prefs.get().name
+                    store["self_key"] = s.self.key; store["self_name"] = s.self.name
+                    prefs.setRadio(address.toString(), s.self.name)
+                    joinChannel = false; knowPeople = true
+                    val problem = join(s)
+                    session = s
+                    _radio.value = RadioState(RadioState.Status.ON, s.self.name, s.device.model, s.self.key, s.battery.value, error = problem, contacts = s.contacts.value.values.toList())
+                    if (name.isNotBlank()) hello(always = false)
+                    kick()
+                    launch { s.contacts.collect { c -> _radio.value = _radio.value.copy(contacts = c.values.toList()) } }
+                    launch { s.battery.collect { b -> _radio.value = _radio.value.copy(battery = b) } }
+                    launch { sendOverRadio(s, reader) }
+                }
+            }
+            run.join()
+        }
+    }
+
+    /** Puts the family channel in the radio. What went wrong, or nothing: everything else still works then. */
+    private suspend fun join(s: MeshSession): String = try {
+        slot = s.channel(CHANNEL_NAME, channelKey().unhex(), store["channel_old"]?.unhex()); ""
+    } catch (e: IOException) { slot = -1; e.message.orEmpty() }
+
+    // What waits for the air besides the messages in the store.
+    @Volatile private var helloDue = false
+    @Volatile private var helloAt = 0L
+    @Volatile private var helloSoon = 0L
+    @Volatile private var knowPeople = false
+
+    private fun helloKey(key: String, radioName: String) = "$key/${channelKey().hashCode()}/${radioName.hashCode()}"
+
+    /** Tells the family which radio is this person's. Not more than twice a day by itself. */
+    private fun hello(always: Boolean) {
+        val said = store["hello"]?.split("|")
+        val what = helloKey(_radio.value.key, _radio.value.name)
+        if (!always && said?.firstOrNull() == what && System.currentTimeMillis() - (said.getOrNull(1)?.toLongOrNull() ?: 0) < 12 * 3600_000L) return
+        helloDue = true
+        meshWake.trySend(Unit)
+    }
+
+    /** Has other radios know this one, for whoever is not in the family channel yet. */
+    suspend fun announce(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching { (session ?: throw IOException("The radio is not connected")).advertise(); hello(always = true) }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    private class OutFile(val pieces: List<ByteArray>, val left: TreeSet<Int>, val total: Int)
+    private val files = java.util.concurrent.ConcurrentHashMap<Long, OutFile>()
+
+    private suspend fun sendOverRadio(s: MeshSession, reader: MeshFileReader) {
+        var pieceAt = 0L
+        while (true) {
+            if (joinChannel) { joinChannel = false; _radio.value = _radio.value.copy(error = join(s)); hello(always = true) }
+            // A radio drops direct messages from radios it does not know.
+            if (knowPeople) { knowPeople = false; for (p in directory()) if (p.radio != null && p.radio != s.self.key) runCatchingRadio { s.addPerson(p.radio, p.name) } }
+            if (helloDue) {
+                helloDue = false
+                val name = prefs.get().name
+                if (name.isNotBlank()) {
+                    toFamily(s, MeshFiles.hello(name, s.self.key, s.self.name))
+                    helloAt = System.currentTimeMillis()
+                    store["hello"] = "${helloKey(s.self.key, s.self.name)}|$helloAt"
+                }
+            }
+            if (helloSoon != 0L && System.currentTimeMillis() >= helloSoon) { helloSoon = 0; hello(always = true); continue }
+            if (store["pos_stop"] != null) { toFamily(s, MeshFiles.stopped(prefs.get().name)); store["pos_stop"] = null }
+            positionDue?.let { due ->
+                positionDue = null
+                sendFamilyText(s, due, System.currentTimeMillis() / 1000)
+                store["pos_sent"] = "1"
+            }
+            val waiting = store.waitingForMesh()
+            if (waiting.isNotEmpty()) onBusy()
+            val text = waiting.firstOrNull { it.file == null && files[it.id] == null }
+            if (text != null) { sendMessage(s, text); continue }
+
+            // Pieces that were asked for again come from files sent before.
+            val next = waiting.firstOrNull()?.also { prepare(s, it) } ?: files.entries.firstOrNull { it.value.left.isNotEmpty() }?.let { store.byId(it.key) }
+            val pause = pieceEvery - (System.currentTimeMillis() - pieceAt)
+            if (next != null && files[next.id]?.left?.isNotEmpty() == true && (pause <= 0 || !toChannel(next.chat))) {
+                sendPiece(s, next)
+                pieceAt = System.currentTimeMillis()
+                continue
+            }
+            for ((from, request) in reader.toAsk(System.currentTimeMillis(), askAfter + (0..askAfter / 2).random())) {
+                if (from == Chats.FAMILY) toFamily(s, request) else runCatchingRadio { s.sendDirect(from, MeshFiles.text(request), newTime()) }
+            }
+            showProgress(reader)
+            val idle = if (helloSoon == 0L) 5000L else (helloSoon - System.currentTimeMillis()).coerceIn(50, 5000)
+            withTimeoutOrNull(if (next != null) pause.coerceIn(50, 5000) else idle) { meshWake.receive() }
+        }
+    }
+
+    private suspend fun <T> runCatchingRadio(f: suspend () -> T): T? = try { f() } catch (e: MeshRefused) { null }
+    private fun toChannel(chat: String) = chat == Chats.FAMILY || chat.startsWith("c:")
+
+    private fun slotOf(s: MeshSession, chat: String): Int? =
+        if (chat == Chats.FAMILY) slot.takeIf { it >= 0 } else s.channels.find { it.key.hex() == chat.drop(2) }?.index
+
+    /** The most bytes of text that fit in a channel, where the radio puts its own name in front. */
+    private fun channelRoom(s: MeshSession) = MeshProtocol.MAX_TEXT - s.self.name.toByteArray().size - 2
+
+    /** Something for Ready only, in the family channel. */
+    private suspend fun toFamily(s: MeshSession, data: ByteArray, to: Int = slot) {
+        if (to < 0) return
+        if (s.takesData) try { s.sendChannelData(to, MeshAppData.READY, data); return } catch (e: MeshRefused) { if (s.takesData) return }
+        val t = MeshFiles.text(data)
+        if (t.length <= channelRoom(s)) runCatchingRadio { s.sendChannelText(to, t, newTime()) }
+    }
+
+    /** False when it does not fit in one message. */
+    private suspend fun sendChannelMessage(s: MeshSession, to: Int, text: String, time: Long): Boolean {
+        val name = prefs.get().name
+        if (s.takesData) {
+            val e = MeshAppData.envelope(name, MeshAppData.MCMP3, McmpV3.body(mcmp, McmpMessage(text, time)))
+            if (e.size <= MeshProtocol.MAX_CHANNEL_DATA) try { s.sendChannelData(to, MeshAppData.MCO, e); return true } catch (e: MeshRefused) { if (s.takesData) throw e }
+        }
+        val t = McmpV3.text(mcmp, McmpMessage(text, time, name.takeIf { it != s.self.name }))
+        if (t.toByteArray().size > channelRoom(s)) return false
+        s.sendChannelText(to, t, time)
+        return true
+    }
+
+    private suspend fun sendFamilyText(s: MeshSession, text: String, time: Long) { if (slot >= 0) runCatchingRadio { sendChannelMessage(s, slot, text, time) } }
+
+    private suspend fun sendMessage(s: MeshSession, m: ChatMessage) {
+        // The Hub delivered it while the radio was away.
+        if (m.route == Route.AUTO.name && m.hub == Sent.CONFIRMED && !away(m.chat)) { store.setMesh(m.id, Sent.NO); return }
+        val pack = store.compress(m.chat)
+        val plain = m.text.toByteArray().size
+        try {
+            if (toChannel(m.chat)) {
+                val to = slotOf(s, m.chat) ?: run { store.setMesh(m.id, Sent.FAILED, NO_CHANNEL); return }
+                val done = if (pack) sendChannelMessage(s, to, m.text, m.time) || (m.chat != Chats.FAMILY && plain <= channelRoom(s)).also { if (it) s.sendChannelText(to, m.text, m.time) }
+                else (plain <= channelRoom(s)).also { if (it) s.sendChannelText(to, m.text, m.time) }
+                if (done) { store.setMesh(m.id, Sent.SENT); return }
+            } else {
+                val key = keyOf(m.chat)
+                if (key == null) { store.setMesh(m.id, Sent.FAILED, "${titleOf(m.chat)} has no MeshCore radio that this phone knows."); return }
+                s.addPerson(key, titleOf(m.chat))
+                val packed = McmpV3.text(mcmp, McmpMessage(m.text, m.time))
+                val t = if (pack && packed.toByteArray().size <= MeshProtocol.MAX_TEXT) packed else m.text.takeIf { (!pack || !Chats.onHub(m.chat)) && plain <= MeshProtocol.MAX_TEXT }
+                if (t != null) {
+                    val ok = s.sendDirect(key, t, m.time) { store.setMesh(m.id, Sent.SENT) }
+                    store.setMesh(m.id, if (ok) Sent.CONFIRMED else Sent.FAILED, if (ok) "" else UNCONFIRMED)
+                    return
+                }
+            }
+            if (!Chats.onHub(m.chat)) { store.setMesh(m.id, Sent.FAILED, "Too long for MeshCore"); return }
+            prepare(s, m)
+        } catch (e: MeshRefused) { store.setMesh(m.id, Sent.FAILED, e.message.orEmpty()) }
+    }
+
+    /** Cuts a file, or a text too long for one message, into pieces. */
+    private suspend fun prepare(s: MeshSession, m: ChatMessage) {
+        if (files[m.id]?.left?.isNotEmpty() == true) return
+        paused.remove(m.id)?.let { files[m.id] = it; return }
+        if (m.route == Route.AUTO.name && m.hub == Sent.CONFIRMED && !away(m.chat)) { store.setMesh(m.id, Sent.NO); return }
+        try {
+            val name = prefs.get().name
+            val f = if (m.file == null) MeshFile(m.uid.take(8), m.time, name, "", MeshFiles.LONG_TEXT, m.text.toByteArray())
+            else small(m.file).let { (mime, bytes) -> MeshFile(m.file.tag, m.time, name, if (mime == "image/webp") m.file.name.substringBeforeLast('.') + ".webp" else m.file.name, mime, bytes) }
+            val room = when {
+                !toChannel(m.chat) -> MeshFiles.TEXT_ROOM
+                s.takesData -> MeshProtocol.MAX_CHANNEL_DATA
+                else -> MeshFiles.textRoom(channelRoom(s))
+            }
+            val pieces = MeshFiles.cut(mcmp, f, room)
+            files[m.id] = OutFile(pieces, TreeSet(pieces.indices.toList()), pieces.size)
+        } catch (e: IllegalArgumentException) { store.setMesh(m.id, Sent.FAILED, "Too large for MeshCore") } catch (e: IOException) { store.setMesh(m.id, Sent.FAILED, e.message.orEmpty()) }
+    }
+
+    private suspend fun sendPiece(s: MeshSession, m: ChatMessage) {
+        val f = files[m.id] ?: return
+        val i = f.left.first()
+        if (toChannel(m.chat)) {
+            val to = slotOf(s, m.chat)
+            if (to == null) { store.setMesh(m.id, Sent.FAILED, NO_CHANNEL); files.remove(m.id); return }
+            toFamily(s, f.pieces[i], to)
+            f.left.remove(i)
+            // Kept for a while, for whoever missed a piece.
+            if (f.left.isEmpty()) { store.setMesh(m.id, Sent.SENT); while (files.size > 8) files.remove(files.keys.min()) }
+        } else {
+            val key = keyOf(m.chat)
+            if (key == null) { store.setMesh(m.id, Sent.FAILED, "${titleOf(m.chat)} has no MeshCore radio that this phone knows."); files.remove(m.id); return }
+            val ok = try { s.addPerson(key, titleOf(m.chat)); s.sendDirect(key, MeshFiles.text(f.pieces[i]), newTime()) } catch (e: MeshRefused) { store.setMesh(m.id, Sent.FAILED, e.message.orEmpty()); files.remove(m.id); return }
+            if (ok) { f.left.remove(i); if (f.left.isEmpty()) { store.setMesh(m.id, Sent.CONFIRMED); files.remove(m.id) } }
+            // What was confirmed is not sent again at the next try, as long as the app runs.
+            else { store.setMesh(m.id, Sent.FAILED, UNCONFIRMED); paused[m.id] = f; files.remove(m.id) }
+        }
+        showProgress(null)
+    }
+    private val paused = java.util.concurrent.ConcurrentHashMap<Long, OutFile>()
+
+    @Volatile private var arriving: Map<String, Pair<Int, Int>> = emptyMap()
+    private fun showProgress(reader: MeshFileReader?) {
+        if (reader != null) arriving = reader.progress()
+        _progress.value = arriving + files.mapNotNull { (id, f) -> if (f.left.isEmpty()) null else store.byId(id)?.let { (it.file?.tag ?: it.uid.take(8)) to (f.total - f.left.size to f.total) } }
+    }
+
+    // ---------------- what the radio hears ----------------
+
+    private suspend fun receive(s: MeshSession, m: MeshIncoming, reader: MeshFileReader) {
+        onBusy()
+        when (m) {
+            is MeshIncoming.Channel -> {
+                val chat = chatOfSlot(s, m.index)
+                if (chat == Chats.FAMILY && m.text.startsWith(MeshFiles.TEXT_PREFIX)) { packet(s, chat, null, m.text, reader); return }
+                val packed = McmpV3.fromText(mcmp, m.text, m.time)
+                val from = packed?.sender ?: personWithRadioName(m.sender)?.name ?: m.sender
+                heard(chat, s.channels.find { it.index == m.index }?.name.orEmpty(), from, packed?.text ?: m.text, packed?.time ?: m.time)
+            }
+            is MeshIncoming.Data -> {
+                val chat = chatOfSlot(s, m.index)
+                if (m.type == MeshAppData.READY) { if (chat == Chats.FAMILY) packet(s, chat, m.data, null, reader); return }
+                if (m.type != MeshAppData.MCO) return
+                val e = try { MeshAppData.open(m.data) } catch (_: MeshFormatException) { return }
+                val read = if (e.subtype == MeshAppData.MCMP3) try { McmpV3.read(mcmp, e.body) } catch (_: MeshFormatException) { null } else null
+                heard(chat, s.channels.find { it.index == m.index }?.name.orEmpty(), read?.sender ?: e.sender, read?.text ?: "[Something this version of Ready cannot read]", read?.time ?: (System.currentTimeMillis() / 1000))
+            }
+            is MeshIncoming.Direct -> {
+                val key = s.contacts.value.keys.find { it.startsWith(m.from) } ?: directory().mapNotNull { it.radio }.find { it.startsWith(m.from) }
+                val person = key?.let(::personWithRadio)
+                val chat = if (person != null) Chats.person(person.name) else Chats.radio(key ?: m.from)
+                val name = person?.name ?: key?.let { s.contacts.value[it]?.name } ?: "Radio ${m.from.take(8)}"
+                if (m.text.startsWith(MeshFiles.TEXT_PREFIX)) { if (key != null) packet(s, chat, null, m.text, reader, key, name); return }
+                val packed = McmpV3.fromText(mcmp, m.text, m.time)
+                keep(chat, name, name, packed?.text ?: m.text, packed?.time ?: m.time)
+            }
+        }
+    }
+
+    private fun chatOfSlot(s: MeshSession, index: Int): String {
+        val key = s.channels.find { it.index == index }?.key?.hex()
+        return if (index == slot || key == store["channel"] || key == store["channel_old"]) Chats.FAMILY else Chats.channel(key ?: "$index")
+    }
+
+    private suspend fun heard(chat: String, channel: String, from: String, text: String, time: Long) {
+        if (chat == Chats.FAMILY) MeshPlace.parse(text)?.takeIf { it.position }?.let { p ->
+            if (from.isNotBlank()) setPosition(from, HeardPosition(from, p.lat, p.lon, p.acc, minOf(time * 1000, System.currentTimeMillis())), p.forHub)
+            return
+        }
+        keep(chat, if (chat == Chats.FAMILY) "Family" else channel.ifEmpty { "Channel" }, from.ifBlank { "?" }, text, time)
+    }
+
+    private suspend fun keep(chat: String, title: String, from: String, text: String, time: Long, file: MessageFile? = null) {
+        val mine = MessageIds.personKey(from) == MessageIds.personKey(prefs.get().name)
+        val at = minOf(time, System.currentTimeMillis() / 1000 + 60)
+        val m = ChatMessage(
+            0, chat, MessageIds.uid(from, chat != Chats.FAMILY, time, file?.let { "file:${it.tag}" } ?: text.trim()), mine, from, at, text.trim(), file,
+            hub = if (chat == Chats.FAMILY && hasHub()) Sent.WAITING else Sent.NO, mesh = Sent.CONFIRMED, route = "", viaMesh = true, error = ""
+        )
+        val id = store.add(m, title) ?: return
+        // Other channels can be busy, and are not about the family.
+        if (!mine && !chat.startsWith("c:")) onNew(chat, titleOf(chat), m.copy(id = id))
+        if (m.hub == Sent.WAITING) hubWake.trySend(Unit)
+    }
+
+    private suspend fun packet(s: MeshSession, chat: String, data: ByteArray?, text: String?, reader: MeshFileReader, key: String? = null, name: String = "") {
+        val now = System.currentTimeMillis()
+        val from = key ?: Chats.FAMILY
+        val p = try { MeshFiles.read(data ?: com.example.mesh.Base91.decode(text!!.removePrefix(MeshFiles.TEXT_PREFIX))) } catch (_: MeshFormatException) { return }
+        when (p) {
+            is MeshFiles.Packet.Piece -> {
+                val f = reader.add(from, p, now)
+                showProgress(reader)
+                if (f != null) arrived(chat, name, f)
+            }
+            is MeshFiles.Packet.Missing -> {
+                val out = files.entries.find { (id, _) -> store.byId(id)?.let { (it.file?.tag ?: it.uid.take(8)) == p.id && it.chat == chat } == true }?.value
+                if (out != null) { p.indexes.filter { it < out.total }.forEach { out.left.add(it) }; meshWake.trySend(Unit) } else reader.othersAsked(p.id, now)
+            }
+            is MeshFiles.Packet.Stopped -> if (chat == Chats.FAMILY) setPosition(p.name, null, true)
+            is MeshFiles.Packet.Hello -> if (chat == Chats.FAMILY && p.name.isNotBlank() && p.key != s.self.key) {
+                val known = directory()
+                val old = known.find { MessageIds.personKey(it.name) == MessageIds.personKey(p.name) }
+                if (old?.radio != p.key || old.radioName != p.radioName) {
+                    saveDirectory(known.filter { it !== old }.map { if (it.radio == p.key) it.copy(radio = null, radioName = null) else it } + Person(old?.name ?: p.name, old?.seen ?: 0, p.key, p.radioName))
+                    // They may not know this radio either. At a random moment: others answer too.
+                    helloSoon = maxOf(now, helloAt + 15 * pieceEvery) + (pieceEvery / 4..pieceEvery * 4).random()
+                }
+                runCatchingRadio { s.addPerson(p.key, p.name) }
+            }
+        }
+    }
+
+    private suspend fun arrived(chat: String, name: String, f: MeshFile) {
+        val from = if (chat == Chats.FAMILY) f.sender else name
+        val title = if (chat == Chats.FAMILY) "Family" else name
+        if (f.mime == MeshFiles.LONG_TEXT) { keep(chat, title, from, f.content.toString(Charsets.UTF_8), f.time); return }
+        val mine = MessageIds.personKey(from) == MessageIds.personKey(prefs.get().name)
+        // The Hub's copy may be here already, and is better.
+        if (store.find(chat, MessageIds.uid(from, chat != Chats.FAMILY, f.time, "file:${f.id}"), mine)?.file?.let { it.have > 0 } == true) return
+        if (store.byTag(f.id).any { it.mine }) return
+        store.file(f.id).writeBytes(f.content)
+        val file = MessageFile(f.name.replace(Regex("[\\\\/\\p{Cntrl}]"), " ").ifBlank { "file" }.take(120), f.mime, f.content.size.toLong(), f.id, null, f.content.size.toLong())
+        val old = store.find(chat, MessageIds.uid(from, chat != Chats.FAMILY, f.time, "file:${f.id}"), mine)
+        if (old != null) store.setFile(old.id, old.file!!.name, f.mime, old.file.size, old.file.hubId, f.content.size.toLong()) else keep(chat, title, from, "", f.time, file)
+    }
+
+    // ---------------- positions ----------------
+
+    data class HeardPosition(val name: String, val lat: Double, val lon: Double, val acc: Double?, val at: Long)
+
+    /** Where people said to be over the radio. */
+    val positions: Flow<List<HeardPosition>> = store.changes.map { heardPositions().values.toList() }.flowOn(Dispatchers.IO)
+    private val toRelay = java.util.concurrent.ConcurrentHashMap<String, HeardPosition>()
+
+    private fun heardPositions(): Map<String, HeardPosition> = runCatching {
+        val o = JSONObject(store["positions"] ?: "{}")
+        val oldest = System.currentTimeMillis() - PeoplePositions.FORGET_S * 1000
+        o.keys().asSequence().associateWith { k -> o.getJSONObject(k).let { HeardPosition(it.getString("name"), it.getDouble("lat"), it.getDouble("lon"), it.optDouble("acc").takeIf { a -> a.isFinite() }, it.getLong("at")) } }.filterValues { it.at > oldest }
+    }.getOrDefault(emptyMap())
+
+    private suspend fun setPosition(name: String, p: HeardPosition?, forHub: Boolean) {
+        val key = MessageIds.personKey(name)
+        if (key == MessageIds.personKey(prefs.get().name)) return
+        val all = heardPositions()
+        // A slower copy does not move anyone back.
+        if (p != null && (all[key]?.at ?: 0) >= p.at) return
+        val now = if (p == null) all - key else all + (key to p)
+        store["positions"] = JSONObject().apply { now.forEach { (k, v) -> put(k, JSONObject().put("name", v.name).put("lat", v.lat).put("lon", v.lon).put("at", v.at).apply { v.acc?.let { put("acc", it) } }) } }.toString()
+        if (forHub && hasHub()) { toRelay[key] = p ?: HeardPosition(name, 0.0, 0.0, null, 0); hubWake.trySend(Unit) }
+    }
+
+    @Volatile private var positionDue: String? = null
+    @Volatile private var positionSent: PositionFix? = null
+    private val _positionSentAt = MutableStateFlow(0L)
+    /** When this phone's position last went to the radio; 0 when it has not. */
+    val positionSentAt: StateFlow<Long> = _positionSentAt
+
+    /** Sends where this phone is over the radio, if it is time to. [byHub]: the Hub has it. True when it is on its way. */
+    suspend fun offerPosition(fix: PositionFix, byHub: Boolean, now: Boolean = false): Boolean {
+        val s = prefs.get()
+        if (!radioOn() || s.name.isBlank() || s.positions == Route.HUB && hasHub()) return false
+        if (s.positions == Route.AUTO && byHub && !away(Chats.FAMILY)) return false
+        val t = System.currentTimeMillis()
+        if (!now && !MeshRules.worthSending(positionSent, _positionSentAt.value, fix, t)) return true
+        positionSent = fix; _positionSentAt.value = t
+        positionDue = MeshPlace.position(fix, s.name, forHub = s.positions != Route.MESH || !hasHub())
+        meshWake.trySend(Unit)
+        return true
+    }
+
+    /** Sharing is off: those who heard the position over the radio are told, as soon as the radio is there. */
+    fun stopPosition() {
+        positionDue = null; positionSent = null; _positionSentAt.value = 0
+        if (store["pos_sent"] != null) { store["pos_sent"] = null; store["pos_stop"] = "1"; meshWake.trySend(Unit) }
+    }
+
+    // Last, when everything it uses is there.
+    init {
+        scope.launch {
+            while (true) {
+                // While something waits, try again now and then.
+                if (store.waitingForHub().isEmpty() && toRelay.isEmpty()) hubWake.receive() else withTimeoutOrNull(30_000) { hubWake.receive() }
+                try { hubLock.withLock { sendToHub() } } catch (e: CancellationException) { throw e } catch (e: Exception) { android.util.Log.w("ReadyMessages", "Hub: ${e.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    companion object {
+        const val CHANNEL_NAME = "Family"
+        const val MAX_FILE = 10 * 1024 * 1024
+        private const val EAGER = 3L * 1024 * 1024
+        private const val NO_CHANNEL = "This channel is not in the radio. Free one of its channels with the MeshCore app."
+        private const val UNCONFIRMED = "Their radio did not confirm it. It may be off or out of range."
+
+        /** A picture small enough for the radio: about 5 KB, which is some 35 packets. */
+        fun shrink(picture: Bitmap): ByteArray {
+            var best: ByteArray? = null
+            for ((side, quality) in listOf(400 to 40, 320 to 35, 320 to 20, 256 to 20, 200 to 15, 160 to 10, 96 to 5)) {
+                val scale = side.toFloat() / maxOf(picture.width, picture.height)
+                val b = if (scale < 1) Bitmap.createScaledBitmap(picture, (picture.width * scale).toInt().coerceAtLeast(1), (picture.height * scale).toInt().coerceAtLeast(1), true) else picture
+                @Suppress("DEPRECATION") val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP
+                val bytes = ByteArrayOutputStream().also { b.compress(format, quality, it) }.toByteArray()
+                if (best == null || bytes.size < best.size) best = bytes
+                if (bytes.size <= 5000) return bytes
+            }
+            return best!!.also { if (it.size > MeshFiles.MAX_BYTES) throw IOException("This picture could not be made small enough for MeshCore") }
+        }
+    }
+}

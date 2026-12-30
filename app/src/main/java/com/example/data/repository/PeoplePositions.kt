@@ -14,7 +14,7 @@ data class PositionFix(
     val alt: Double? = null, val speed: Double? = null, val heading: Double? = null
 )
 
-/** Somebody who shares their position through the Hub. */
+/** Somebody who shares their position through the Hub or over MeshCore. */
 data class PersonPosition(val id: String, val name: String, val lat: Double, val lon: Double, val acc: Double?, val alt: Double?, val at: Long) {
     fun isStale(now: Long): Boolean = now - at > PeoplePositions.STALE_S * 1000L
     val initials: String get() = name.trim().split(Regex("\\s+")).take(2).joinToString("") { w -> w.take(w.offsetByCodePoints(0, min(1, w.codePointCount(0, w.length)))) }.uppercase()
@@ -52,6 +52,18 @@ object PeoplePositions {
         if (waited < SEND_MS) return false
         if (waited >= STILL_MS) return true
         return metres(sent.lat, sent.lon, fix.lat, fix.lon) >= 2 || (fix.acc ?: Double.POSITIVE_INFINITY) < (sent.acc ?: Double.POSITIVE_INFINITY) * 0.8
+    }
+
+    /** One list of who is where: for each person the latest of what the Hub knows and what the radio heard. */
+    fun join(hub: List<PersonPosition>, heard: List<Messenger.HeardPosition>): List<PersonPosition> {
+        val out = hub.toMutableList()
+        for (h in heard) {
+            val key = MessageIds.personKey(h.name)
+            val same = out.filter { MessageIds.personKey(it.name) == key }.maxByOrNull { it.at }
+            if (same == null) out += PersonPosition("mesh-${MessageIds.hash(key)}", h.name, h.lat, h.lon, h.acc, null, h.at)
+            else if (h.at > same.at) out[out.indexOf(same)] = same.copy(lat = h.lat, lon = h.lon, acc = h.acc, alt = null, at = h.at)
+        }
+        return out
     }
 
     /** Reads the Hub's answer, received at [receivedAt]. It gives ages and not times: the clocks may not agree. */

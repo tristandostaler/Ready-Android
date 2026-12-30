@@ -167,6 +167,16 @@ data class ReminderSettings(
 /** "Share my position". [deviceId]: how the Hub tells this phone from the others. [forget]: turned off, but the Hub was not told yet. */
 data class PositionSharing(val on: Boolean = false, val name: String = "", val deviceId: String = "", val forget: Boolean = false)
 
+/** Messages and the MeshCore radio. The name and the device are those of "Share my position". [radio]: a `RadioAddress`, empty without one. */
+data class MessagingSettings(
+    val name: String = "", val deviceId: String = "", val radio: String = "", val radioName: String = "",
+    val messages: com.example.data.repository.Route = com.example.data.repository.Route.AUTO,
+    val positions: com.example.data.repository.Route = com.example.data.repository.Route.AUTO
+) {
+    /** Whether this phone's user has said who they are. */
+    val ready get() = name.isNotBlank() && deviceId.isNotBlank()
+}
+
 data class VaultLockSettings(
     val enabled: Boolean = false,
     val lockEntireApp: Boolean = false // false = protects Documents/Cash & Household/Medical; true = protects entire app
@@ -360,6 +370,10 @@ class ThemePreferences(private val context: Context) {
     private val keyShareName = stringPreferencesKey("ready_share_name")
     private val keyShareDevice = stringPreferencesKey("ready_share_device")
     private val keyShareForget = booleanPreferencesKey("ready_share_forget")
+    private val keyRadio = stringPreferencesKey("ready_mesh_radio")
+    private val keyRadioName = stringPreferencesKey("ready_mesh_radio_name")
+    private val keyMessageRoute = stringPreferencesKey("ready_message_route")
+    private val keyPositionRoute = stringPreferencesKey("ready_position_route")
     private val keyReadAlerts = stringSetPreferencesKey("ready_read_alerts")
     private val keyUnsentReads = stringSetPreferencesKey("ready_unsent_read_alerts")
     private val keyRemindIntervalHours = intPreferencesKey("ready_remind_interval_hours")
@@ -368,7 +382,7 @@ class ThemePreferences(private val context: Context) {
 
     // What "Export phone data" carries over: settings the Hub does not have. Logins, passcodes and API keys stay out.
     // Whether the position is shared stays out too: a new phone asks again, and is another device.
-    private val phoneStrings = listOf(keyThemeMode, keyAccent, keyDefaultMap, keyAiMode, keyAiLocalPreset, keyAiLocalUrl, keyAiLocalModel, keyAiHubModel, keyShareName)
+    private val phoneStrings = listOf(keyThemeMode, keyAccent, keyDefaultMap, keyAiMode, keyAiLocalPreset, keyAiLocalUrl, keyAiLocalModel, keyAiHubModel, keyShareName, keyMessageRoute, keyPositionRoute)
     private val phoneFlags = listOf(
         keyDarkMode, keyCompactMode, keyShowAssistant, keyShowDashKpis, keyShowDashAreas, keyShowDashScenarios, keyShowDashAlerts,
         keyLargeReaderText, keyRemindersEnabled, keyRemindExpiring, keyRemindTasks, keyRemindGenerators, keyRemindHubAlerts,
@@ -603,6 +617,30 @@ class ThemePreferences(private val context: Context) {
     suspend fun positionForgotten() {
         context.dataStore.edit { it[keyShareForget] = false }
     }
+
+    val messaging: Flow<MessagingSettings> = context.dataStore.data.map {
+        MessagingSettings(
+            it[keyShareName].orEmpty(), it[keyShareDevice].orEmpty(), it[keyRadio].orEmpty(), it[keyRadioName].orEmpty(),
+            com.example.data.repository.Route.of(it[keyMessageRoute]), com.example.data.repository.Route.of(it[keyPositionRoute])
+        )
+    }
+
+    suspend fun getMessaging(): MessagingSettings = messaging.first()
+
+    suspend fun setMessagingName(name: String) {
+        context.dataStore.edit {
+            it[keyShareName] = name.trim().replace(Regex("\\s+"), " ").take(60)
+            if (it[keyShareDevice].isNullOrEmpty()) it[keyShareDevice] = java.util.UUID.randomUUID().toString()
+        }
+    }
+
+    /** Empty: no radio. */
+    suspend fun setRadio(address: String, name: String) {
+        context.dataStore.edit { it[keyRadio] = address; it[keyRadioName] = name }
+    }
+
+    suspend fun setMessageRoute(route: com.example.data.repository.Route) { context.dataStore.edit { it[keyMessageRoute] = route.name } }
+    suspend fun setPositionRoute(route: com.example.data.repository.Route) { context.dataStore.edit { it[keyPositionRoute] = route.name } }
 
     suspend fun setPositionAlerts(on: Boolean) {
         context.dataStore.edit { it[keyPositionAlerts] = on }

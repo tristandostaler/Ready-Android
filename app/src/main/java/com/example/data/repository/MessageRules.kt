@@ -1,0 +1,85 @@
+package com.example.data.repository
+
+import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.Locale
+
+/** How messages and positions travel. */
+enum class Route(val label: String) {
+    /** The Hub when it can be reached; MeshCore when it cannot, or when someone with a radio has been away from the Hub. */
+    AUTO("Auto"), HUB("Hub"), MESH("MeshCore"), BOTH("Both");
+
+    companion object { fun of(s: String?) = entries.find { it.name == s } ?: AUTO }
+}
+
+/**
+ * How a message is recognised when it arrives twice, by the Hub and by radio. Ported from the Hub's `shared/messages.mjs`: change both, and keep the cases
+ * in both test files the same.
+ */
+object MessageIds {
+    fun personKey(name: String) = Normalizer.normalize(name, Normalizer.Form.NFC).trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+    /** [content]: the text, or `file:` and the tag of the file. */
+    fun uid(from: String, direct: Boolean, time: Long, content: String) = hash("${if (direct) "direct" else "family"}\n${personKey(from)}\n$time\n$content")
+    fun hash(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+}
+
+/** Where a conversation is: the family, a person (by name), someone only the radio knows, or another channel of the radio. */
+object Chats {
+    const val FAMILY = "family"
+    fun person(name: String) = "p:" + MessageIds.personKey(name)
+    fun radio(key: String) = "m:$key"
+    fun channel(key: String) = "c:$key"
+    /** Whether the Hub can carry it. */
+    fun onHub(chat: String) = chat == FAMILY || chat.startsWith("p:")
+}
+
+/** A place in a message, `m:<lat>,<lon>|<label>|<flags>`, as MeshCore Open writes it. Ready marks a shared position with the flag `r1`, or `r0` when it must stay off the Hub. */
+data class MeshPlace(val lat: Double, val lon: Double, val label: String, val position: Boolean, val forHub: Boolean, val acc: Double?) {
+    companion object {
+        private val FORM = Regex("m:(-?\\d{1,2}(?:\\.\\d+)?),(-?\\d{1,3}(?:\\.\\d+)?)(?:\\|([^|]*))?(?:\\|(.*))?")
+        private val FLAG = Regex("r([01])(?:a(\\d{1,6}))?")
+
+        fun parse(text: String): MeshPlace? {
+            val m = FORM.matchEntire(text.trim()) ?: return null
+            val lat = m.groupValues[1].toDouble(); val lon = m.groupValues[2].toDouble()
+            if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
+            val f = FLAG.matchEntire(m.groupValues[4])
+            return MeshPlace(lat, lon, m.groupValues[3].trim(), f != null, f?.groupValues?.get(1) == "1", f?.groupValues?.get(2)?.toDoubleOrNull())
+        }
+
+        fun position(fix: PositionFix, name: String, forHub: Boolean) = String.format(Locale.US, "m:%.6f,%.6f|%s|r%d", fix.lat, fix.lon, name.replace('|', ' '), if (forHub) 1 else 0) +
+            (fix.acc?.takeIf { it.isFinite() }?.let { "a${Math.round(it).coerceIn(0, 999_999)}" } ?: "")
+    }
+}
+
+object MeshRules {
+    const val POSITION_MS = 10 * 60_000L
+    const val MOVED_MS = 3 * 60_000L
+    const val MOVED_M = 500.0
+    /** Someone the Hub has not heard from for this long may be out of its reach. */
+    const val AWAY_S = 30 * 60L
+    private const val GONE_S = 14 * 86400L
+
+    /** Everyone nearby shares the air: every 10 minutes, or 3 after moving more than 500 m. */
+    fun worthSending(sent: PositionFix?, sentAt: Long, fix: PositionFix, now: Long): Boolean {
+        if (sent == null) return true
+        val waited = now - sentAt
+        return waited >= POSITION_MS || waited >= MOVED_MS && PeoplePositions.metres(sent.lat, sent.lon, fix.lat, fix.lon) >= MOVED_M
+    }
+
+    /** [ago]: seconds since the Hub heard from each person, those with a radio only. Someone gone for weeks no longer counts. */
+    fun someoneAway(ago: List<Long>) = ago.any { it in AWAY_S..GONE_S }
+
+    /** Cuts [text] at spaces into parts of at most [max] bytes. */
+    fun split(text: String, max: Int): List<String> {
+        val out = mutableListOf<String>()
+        var rest = text.trim()
+        while (rest.toByteArray().size > max) {
+            val fits = String(com.example.mesh.fitUtf8(rest, max))
+            val at = fits.lastIndexOfAny(charArrayOf(' ', '\n')).takeIf { it > fits.length / 2 } ?: fits.length
+            out += rest.substring(0, at).trim()
+            rest = rest.substring(at).trim()
+        }
+        return (out + rest).filter { it.isNotEmpty() }
+    }
+}

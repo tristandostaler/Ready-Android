@@ -7,6 +7,7 @@ import androidx.room.withTransaction
 import com.example.data.local.FieldsteadDatabase
 import com.example.data.local.LocalMap
 import com.example.data.local.LocalMapStore
+import com.example.data.local.MessageStore
 import com.example.data.local.PhoneDataFile
 import com.example.data.local.ThemePreferences
 import com.example.data.model.AiChatEntity
@@ -45,8 +46,8 @@ data class PhoneTransferResult(val maps: Int, val tiles: Int, val attachments: I
 
 /**
  * Moves what only this phone has to another install of the app: map files, saved map tiles, attachments, assistant
- * chats, change history, settings, and the fields the Hub does not keep. Plan records are left out: they come back
- * from the Hub. So are logins, passcodes and API keys.
+ * chats, messages, change history, settings, and the fields the Hub does not keep. Plan records are left out: they come back
+ * from the Hub. So are logins, passcodes, API keys and the key of the family's radio channel.
  *
  * Importing only adds: it can be run again after a failure, or on a phone that already has data.
  */
@@ -55,7 +56,8 @@ class PhoneTransfer(
     private val db: FieldsteadDatabase,
     private val prefs: ThemePreferences,
     private val localMaps: LocalMapStore,
-    private val library: PhoneLibrary
+    private val library: PhoneLibrary,
+    private val messages: MessageStore
 ) {
     private val files: File = context.filesDir
     private val tilesDir = File(files, "map_tiles")
@@ -72,6 +74,7 @@ class PhoneTransfer(
         // Library files no site and no Hub has; the others are listed, and download again.
         library.forTransfer().filter(library::onlyHere).forEach { add(Source("library/${it.file}", library.fileOf(it))) }
         hubFilesDir.listFiles().orEmpty().forEach { add(Source("hub_files/${it.name}", it)) }
+        messages.filesForTransfer().forEach { add(Source("messages/${it.name}", it)) }
         // Tiles under "osm" come from old builds and are thrown away by the map; "osm-v2" are the good ones.
         tilesDir.listFiles().orEmpty().filter { it.name != "osm" }.forEach { source ->
             source.walkTopDown().filter { it.isFile }.forEach { add(Source("map_tiles/${it.relativeTo(tilesDir).invariantSeparatorsPath}", it)) }
@@ -150,6 +153,7 @@ class PhoneTransfer(
                     .put("createdAtMillis", h.createdAtMillis).put("reverted", h.reverted)
             }))
             put("fields", phoneOnlyFields())
+            put("messages", messages.export())
         }.toString().toByteArray())
 
         var chats = 0
@@ -219,7 +223,11 @@ class PhoneTransfer(
     }
 
     private fun saveFile(e: PhoneDataFile.Entry, onBytes: (Int) -> Unit) {
-        val dest = if (e.name.startsWith("library/")) File(library.dir, e.name.removePrefix("library/")) else File(files, e.name)
+        val dest = when {
+            e.name.startsWith("library/") -> File(library.dir, e.name.removePrefix("library/"))
+            e.name.startsWith("messages/") -> messages.fileForImport(e.name.removePrefix("messages/"))
+            else -> File(files, e.name)
+        }
         // Never replace a newer tile, or a file that is already here.
         val keep = dest.isFile && if (e.name.startsWith("map_tiles/")) dest.lastModified() >= e.modified else dest.length() == e.length
         if (keep) { drain(e.content, onBytes); return }
@@ -271,6 +279,8 @@ class PhoneTransfer(
             // Joined to the plan's records when the Hub sends them.
             db.cachedSnapshotDao().upsert(CachedSnapshotEntity(FIELDS_IMPORTED, (data.optJSONObject("fields") ?: JSONObject()).toString()))
         }
+
+        data.optJSONObject("messages")?.let(messages::import)
 
         data.optJSONObject("roadColors")?.let { c ->
             roadColors.edit().apply { c.keys().forEach { putString(it, c.getString(it)) } }.apply()
@@ -355,7 +365,9 @@ class PhoneTransfer(
             Regex("map_tiles/[A-Za-z0-9-]+/\\d+/\\d+/\\d+\\.tile"), Regex("local_maps/\\d+\\.mbtiles"),
             Regex("doc_vault/[A-Za-z0-9_-]+\\.[A-Za-z0-9]+"), Regex("library/\\d+\\.[a-z0-9]{1,5}"), Regex("hub_files/map_\\d+\\.pdf"),
             // Photos no Hub has yet; the others download again.
-            Regex("hub_files/photo_-\\d+\\.jpg")
+            Regex("hub_files/photo_-\\d+\\.jpg"),
+            // Pictures and files in messages.
+            Regex("messages/[0-9a-f]{8}")
         )
 
         internal fun allowed(name: String) = PLACES.any { it.matches(name) }

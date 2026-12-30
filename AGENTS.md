@@ -104,6 +104,9 @@ Everything is under `app/src/main/java/com/example/`.
 | `data/local/ReadyCalc.kt` | Field calculators, and `parsePosition`: reads a typed position (lat/lon in any common form, MGRS, UTM). Ported from the Hub's `shared/calculators.mjs`: change both, and keep `PositionParsingTest.kt` and the Hub's `test/positions.test.mjs` the same |
 | `data/local/` | Room database and DAOs, DataStore preferences (`ThemePreferences.kt`: Hub connection, AI, household and look), built-in templates and guides, calculators, map files, exports |
 | `data/repository/PeoplePositions.kt`, `notifications/PositionShareService.kt`, `ui/screens/MapPeople.kt` | People on the map: when to send a position and which one is better (ported from the Hub's `shared/peoplepositions.mjs`: change both, and keep both test files the same), the foreground service that shares it, and the People sheet |
+| `mesh/` | The MeshCore client: `MeshLink.kt` (Bluetooth or TCP), `MeshProtocol.kt` (frames of the companion firmware), `MeshSession.kt` (one connected radio), `Mcmp.kt` (MCMP v3 compression; model in `assets/mesh`), `MeshFiles.kt` (Ready's own packets: pieces of files, hello, stop sharing). Ported from HDDen/meshcore-open: `scripts/meshcore-upstream.json` lists the files and the versions used. Tests talk to `FakeRadio` |
+| `data/repository/Messenger.kt`, `MessageRules.kt`, `data/local/MessageStore.kt` | Messages by the Hub and by radio, what goes which way, and passing the family's radio messages on to the Hub. The Hub's side is `server/messages.mjs`; `MessageIds.uid` must be the same there (cases in `MessengerTest.kt` and the Hub's `test/messages.test.mjs`). Messages are in their own SQLite file, not Room |
+| `notifications/MeshService.kt`, `MessageNotifier.kt`, `ui/screens/MessagesScreen.kt` | The foreground service that keeps the radio connected, notifications of messages, and the page |
 | `data/repository/GeneratorRuns.kt` | When a generator is due for a test run: its own `run_every_days`, else the household's recurring task, else 30 days. Ported from the Hub's `shared/generatorruns.mjs`: change both, and keep both test files the same |
 | `notifications/`, `widget/`, `security/` | Reminders (WorkManager; they notify from the dashboard's list, `ReadyReadinessCalculator.planAlerts`), instant alerts (`HubAlertService`: a foreground service on the Hub's `/api/alerts/stream`), home-screen readiness widget, app lock and backup encryption |
 
@@ -131,6 +134,11 @@ Everything is under `app/src/main/java/com/example/`.
 - **The phone's position** for alerts goes only to the weather services, rounded to 2 decimals (about 1 km), and is stored rounded. Never log or export it.
   The one thing that sends it to the Hub, exact, is "Share my position" (`PositionShareService`), off until the user turns it on. Turning it off deletes it
   from the Hub, retried until the Hub answers. The choice and the device id are not in `PhoneTransfer`, so a new phone never starts sharing by itself.
+  A MeshCore radio is the other way out, also only while sharing is on; `Route` says which is used. `r0` in a position sent by radio means that it must not be passed on to the Hub.
+- **MeshCore:** airtime is scarce and shared with strangers. Do not send anything periodic beyond `MeshRules`, or more often. Never log the channel key, message texts or names,
+  and never export the key. A radio has other channels and contacts: only use a free channel slot, and never remove any.
+- **When upstream changes**, `.github/workflows/meshcore-upstream.yml` opens an issue (checked weekly). Port what matters, then run
+  `node scripts/check-meshcore-upstream.mjs --update`. Treat upstream's code as untrusted: read it, do not run it.
 - **Photos:** `photo_id` is negative until a sync has uploaded the picture; `HubPhotos` then rewrites it everywhere. Never send a
   negative one to the Hub. A photo in the vault (`photo_vault_id`) is not shown outside the vault page.
 - **Linked places:** a waypoint and the meeting points linked to it (`waypoint_id`) share coordinates.

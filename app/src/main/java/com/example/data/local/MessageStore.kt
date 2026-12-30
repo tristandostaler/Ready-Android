@@ -1,0 +1,205 @@
+package com.example.data.local
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/** How far a message is on one of its two ways. */
+enum class Sent { NO, WAITING, SENT, CONFIRMED, FAILED }
+
+data class MessageFile(val name: String, val mime: String, val size: Long, val tag: String, val hubId: String?, /** Bytes on this phone; 0 when it is not here. */ val have: Long)
+
+data class ChatMessage(
+    val id: Long, val chat: String, val uid: String, val mine: Boolean, val from: String, val time: Long, val text: String, val file: MessageFile?,
+    val hub: Sent, val mesh: Sent, val route: String, val viaMesh: Boolean, val error: String
+)
+
+data class ChatInfo(val chat: String, val title: String, val last: ChatMessage?, val unread: Int, val compress: Boolean)
+
+/**
+ * Messages, on this phone only. A database of its own, kept where Android's cloud backup does not look: what a family writes and the key of its channel stay
+ * on its phones and its Hub.
+ */
+class MessageStore(context: Context, val dir: File = File(context.noBackupFilesDir, "messages")) {
+    private val filesDir = File(dir, "files").apply { mkdirs() }
+
+    private val helper = object : SQLiteOpenHelper(context, File(dir, "messages.db").path, null, 1) {
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, uid TEXT NOT NULL, mine INTEGER NOT NULL, name TEXT NOT NULL, time INTEGER NOT NULL, " +
+                    "text TEXT NOT NULL, file_name TEXT, file_mime TEXT, file_size INTEGER, file_tag TEXT, file_hub TEXT, have INTEGER NOT NULL DEFAULT 0, " +
+                    "hub INTEGER NOT NULL, mesh INTEGER NOT NULL, route TEXT NOT NULL, via_mesh INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '', UNIQUE(chat, uid, mine))"
+            )
+            db.execSQL("CREATE INDEX messages_time ON messages(chat, time)")
+            db.execSQL("CREATE TABLE chats(chat TEXT PRIMARY KEY, title TEXT NOT NULL, read_id INTEGER NOT NULL DEFAULT 0, compress INTEGER NOT NULL DEFAULT 1)")
+            db.execSQL("CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        }
+        override fun onUpgrade(db: SQLiteDatabase, from: Int, to: Int) = Unit
+    }
+    private val db get() = helper.writableDatabase
+
+    private val _changes = MutableStateFlow(0L)
+    /** Grows with every change. */
+    val changes: StateFlow<Long> = _changes
+    private fun changed() { synchronized(_changes) { _changes.value++ } }
+
+    // ---- small values ----
+
+    operator fun get(key: String): String? = db.rawQuery("SELECT value FROM kv WHERE key = ?", arrayOf(key)).use { if (it.moveToFirst()) it.getString(0) else null }
+    operator fun set(key: String, value: String?) {
+        if (value == null) db.delete("kv", "key = ?", arrayOf(key))
+        else db.insertWithOnConflict("kv", null, ContentValues().apply { put("key", key); put("value", value) }, SQLiteDatabase.CONFLICT_REPLACE)
+        changed()
+    }
+
+    // ---- messages ----
+
+    fun find(chat: String, uid: String, mine: Boolean) = query("chat = ? AND uid = ? AND mine = ?", chat, uid, if (mine) "1" else "0").firstOrNull()
+    fun byId(id: Long) = query("id = ?", "$id").firstOrNull()
+    fun list(chat: String, limit: Int): List<ChatMessage> = query("chat = ?", chat, order = "time DESC, id DESC LIMIT $limit").reversed()
+    fun waitingForHub() = query("hub = ${Sent.WAITING.ordinal}", order = "time, id")
+    fun waitingForMesh() = query("mesh = ${Sent.WAITING.ordinal}", order = "time, id")
+    fun byTag(tag: String) = query("file_tag = ?", tag)
+
+    private fun query(where: String, vararg args: String, order: String = "id"): List<ChatMessage> =
+        db.rawQuery("SELECT * FROM messages WHERE $where ORDER BY $order", args).use { c -> buildList { while (c.moveToNext()) add(read(c)) } }
+
+    private fun read(c: Cursor): ChatMessage {
+        fun s(n: String) = c.getString(c.getColumnIndexOrThrow(n))
+        fun l(n: String) = c.getLong(c.getColumnIndexOrThrow(n))
+        val file = s("file_name")?.let { MessageFile(it, s("file_mime").orEmpty(), l("file_size"), s("file_tag").orEmpty(), s("file_hub"), l("have")) }
+        return ChatMessage(
+            l("id"), s("chat"), s("uid"), l("mine") == 1L, s("name"), l("time"), s("text"), file,
+            Sent.entries[l("hub").toInt()], Sent.entries[l("mesh").toInt()], s("route"), l("via_mesh") == 1L, s("error")
+        )
+    }
+
+    /** Adds [m] (its id is ignored) and gives its id, or null when it is here already. */
+    fun add(m: ChatMessage, title: String): Long? {
+        ensureChat(m.chat, title)
+        val id = db.insertWithOnConflict("messages", null, ContentValues().apply {
+            put("chat", m.chat); put("uid", m.uid); put("mine", if (m.mine) 1 else 0); put("name", m.from); put("time", m.time); put("text", m.text)
+            m.file?.let { put("file_name", it.name); put("file_mime", it.mime); put("file_size", it.size); put("file_tag", it.tag); put("file_hub", it.hubId); put("have", it.have) }
+            put("hub", m.hub.ordinal); put("mesh", m.mesh.ordinal); put("route", m.route); put("via_mesh", if (m.viaMesh) 1 else 0); put("error", m.error)
+        }, SQLiteDatabase.CONFLICT_IGNORE)
+        // Other channels of the radio can be busy: the latest are enough.
+        if (id > 0 && m.chat.startsWith("c:") && id % 50 == 0L) db.execSQL("DELETE FROM messages WHERE chat = ? AND id NOT IN (SELECT id FROM messages WHERE chat = ? ORDER BY id DESC LIMIT 500)", arrayOf(m.chat, m.chat))
+        if (id > 0) changed()
+        return id.takeIf { it > 0 }
+    }
+
+    private fun update(id: Long, values: ContentValues) { db.update("messages", values, "id = ?", arrayOf("$id")); changed() }
+    fun setHub(id: Long, s: Sent, error: String = "") = update(id, ContentValues().apply { put("hub", s.ordinal); put("error", error) })
+    fun setMesh(id: Long, s: Sent, error: String = "") = update(id, ContentValues().apply { put("mesh", s.ordinal); put("error", error) })
+    fun setFile(id: Long, name: String, mime: String, size: Long, hubId: String?, have: Long) =
+        update(id, ContentValues().apply { put("file_name", name); put("file_mime", mime); put("file_size", size); put("file_hub", hubId); put("have", have) })
+
+    fun delete(m: ChatMessage) {
+        db.delete("messages", "id = ?", arrayOf("${m.id}"))
+        m.file?.let { if (byTag(it.tag).isEmpty()) { file(it.tag).delete(); smallFile(it.tag).delete() } }
+        changed()
+    }
+
+    /** The Hub is gone: nothing waits for it any more. */
+    fun forgetHub() {
+        db.execSQL("UPDATE messages SET mesh = ${Sent.FAILED.ordinal} WHERE hub = ${Sent.WAITING.ordinal} AND mesh = ${Sent.NO.ordinal} AND mine = 1")
+        db.execSQL("UPDATE messages SET hub = ${Sent.NO.ordinal} WHERE hub = ${Sent.WAITING.ordinal}")
+        changed()
+    }
+
+    // ---- files ----
+
+    fun file(tag: String) = File(filesDir, safe(tag))
+    /** The small copy made for the radio. */
+    fun smallFile(tag: String) = File(filesDir, safe(tag) + ".small")
+    private fun safe(tag: String) = tag.also { require(TAG.matches(it)) { "Not the tag of a file" } }
+
+    // ---- chats ----
+
+    fun ensureChat(chat: String, title: String) {
+        db.insertWithOnConflict("chats", null, ContentValues().apply { put("chat", chat); put("title", title) }, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+    fun compress(chat: String) = db.rawQuery("SELECT compress FROM chats WHERE chat = ?", arrayOf(chat)).use { !it.moveToFirst() || it.getInt(0) == 1 }
+    fun setCompress(chat: String, title: String, on: Boolean) {
+        ensureChat(chat, title)
+        db.update("chats", ContentValues().apply { put("compress", if (on) 1 else 0) }, "chat = ?", arrayOf(chat))
+        changed()
+    }
+    fun markRead(chat: String) {
+        val n = db.compileStatement("UPDATE chats SET read_id = (SELECT MAX(id) FROM messages WHERE chat = chats.chat) WHERE chat = ? AND read_id < (SELECT MAX(id) FROM messages WHERE chat = chats.chat)")
+            .apply { bindString(1, chat) }.executeUpdateDelete()
+        if (n > 0) changed()
+    }
+    fun markAllRead() {
+        db.execSQL("UPDATE chats SET read_id = COALESCE((SELECT MAX(id) FROM messages WHERE chat = chats.chat), 0)")
+        changed()
+    }
+
+    fun chats(): List<ChatInfo> {
+        val last = query("id IN (SELECT (SELECT id FROM messages m WHERE m.chat = c.chat ORDER BY time DESC, id DESC LIMIT 1) FROM chats c)").associateBy { it.chat }
+        return db.rawQuery("SELECT chat, title, compress, (SELECT COUNT(*) FROM messages m WHERE m.chat = c.chat AND m.mine = 0 AND m.id > c.read_id) FROM chats c", null).use { c ->
+            buildList { while (c.moveToNext()) add(ChatInfo(c.getString(0), c.getString(1), last[c.getString(0)], c.getInt(3), c.getInt(2) == 1)) }
+        }
+    }
+
+    /** The messages of [from] are those of [to]: the family's list says whose radio it is. */
+    fun merge(from: String, to: String, title: String) {
+        if (db.rawQuery("SELECT 1 FROM chats WHERE chat = ?", arrayOf(from)).use { !it.moveToFirst() }) return
+        ensureChat(to, title)
+        db.execSQL("UPDATE OR IGNORE messages SET chat = ?, name = CASE mine WHEN 0 THEN ? ELSE name END WHERE chat = ?", arrayOf(to, title, from))
+        db.delete("messages", "chat = ?", arrayOf(from))
+        db.delete("chats", "chat = ?", arrayOf(from))
+        changed()
+    }
+
+    // ---- moving to another phone ----
+
+    /** Every message, without the channel key and what is still to be sent. */
+    fun export(): JSONObject = JSONObject()
+        .put("chats", JSONArray(chats().map { JSONObject().put("chat", it.chat).put("title", it.title).put("compress", it.compress) }))
+        .put("messages", JSONArray(query("1").map { m ->
+            JSONObject().put("chat", m.chat).put("uid", m.uid).put("mine", m.mine).put("from", m.from).put("time", m.time).put("text", m.text).put("via_mesh", m.viaMesh)
+                .put("hub", done(m.hub).name).put("mesh", done(m.mesh).name)
+                .apply { m.file?.let { put("file", JSONObject().put("name", it.name).put("mime", it.mime).put("size", it.size).put("tag", it.tag).put("have", it.have)) } }
+        }))
+    private fun done(s: Sent) = if (s == Sent.WAITING) Sent.FAILED else s
+
+    fun filesForTransfer(): List<File> = filesDir.listFiles().orEmpty().filter { TAG.matches(it.name) }
+    fun fileForImport(name: String): File = file(name)
+
+    /** Adds what is not here yet. All of it counts as read. */
+    fun import(o: JSONObject) {
+        fun list(a: JSONArray?) = (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }
+        val titles = list(o.optJSONArray("chats")).associate { c ->
+            if (!c.optBoolean("compress", true)) setCompress(c.getString("chat"), c.getString("title"), false)
+            c.getString("chat") to c.getString("title")
+        }
+        db.beginTransaction()
+        try {
+            for (m in list(o.optJSONArray("messages"))) {
+                val f = m.optJSONObject("file")?.takeIf { TAG.matches(it.getString("tag")) }?.let {
+                    MessageFile(it.getString("name"), it.getString("mime"), it.getLong("size"), it.getString("tag"), null, file(it.getString("tag")).length())
+                }
+                add(
+                    ChatMessage(
+                        0, m.getString("chat"), m.getString("uid"), m.getBoolean("mine"), m.getString("from"), m.getLong("time"), m.getString("text"), f,
+                        Sent.valueOf(m.getString("hub")), Sent.valueOf(m.getString("mesh")), "", m.getBoolean("via_mesh"), ""
+                    ), titles[m.getString("chat")] ?: m.getString("from")
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        markAllRead()
+    }
+
+    fun close() = helper.close()
+
+    companion object { val TAG = Regex("[0-9a-f]{8}") }
+}
