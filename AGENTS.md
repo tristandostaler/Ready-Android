@@ -205,7 +205,8 @@ Everything is under `app/src/main/java/com/example/`.
 - **Maps** (`OfflineMapScreen.kt`) draw their own tiles; there is no map library. Sources are the online maps in `OnlineMaps.kt` (`osm`, `opentopo`, `esri-dark`, `esri-satellite`; ported from the Hub's `shared/maptiles.mjs`: change both), `hub<id>`, `local<id>`
   (MBTiles file on the phone), `lib<id>` (a map of the phone's library) and `pdf<id>` (GeoPDF). Tiles of vector maps are painted by `mapTile` in the repository, up to 4 zooms past
   the last ones (`HubMap.tileZoom` is the real last zoom, `maxZoom` the drawn one); `roads:<source>` gives only their roads, for the route planner. The Hub's maps of its library have ids from 1,000,000,000 and are hidden when the same map is on the phone. Every tile viewed is saved for offline use. A tile that is not on the
-  phone is replaced by the closest coarser saved one, enlarged. Every map zooms in to `MapMath.VIEW_MAX_ZOOM` (the Hub's `VIEW_MAX_ZOOM`: change both), far past its own tiles; draw them through `drawEnlarged`, which crops to the view. An empty tile file means the map has no picture
+  phone is replaced by the closest coarser saved one, enlarged. Every map zooms in to `MapMath.VIEW_MAX_ZOOM` (the Hub's `VIEW_MAX_ZOOM`: change both), far past its own tiles; draw them through `drawEnlarged`, which crops to the view. The map can be turned (`MapTurn`): it is worked out upright, so go through
+  `latLonToScreen`/`screenToLatLon` (or `MapTurn.toScreen`/`toMap`) for anything on the screen. An empty tile file means the map has no picture
   there at that zoom. The map services forbid bulk downloads: keep the
   caps on saving an area (`AREA_TILE_LIMIT`, 10,000 tiles, the same as the Hub's) and the identifying User-Agent. A tile of an online map comes from the Hub's
   copy when it has one (no cap there), else from the service; the Hub is only asked for tiles in its list, and not for a minute after it failed.
