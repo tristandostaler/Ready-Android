@@ -10,7 +10,11 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import com.example.data.model.ReadyPlanSettings
 import com.example.data.repository.SharedPlace
 import com.example.ui.screens.MapFocus
@@ -102,5 +106,77 @@ class OfflineMapZoomTest {
         repeat(MapMath.VIEW_MAX_ZOOM.toInt() - 20 + 2) { compose.onNodeWithContentDescription("Zoom in").performClick() }
         compose.waitForIdle()
         compose.waitUntil(20_000) { mapColor() == red }
+    }
+
+    /** Whether a colour is drawn around a point of the view (0..1), where an arrow or a label may cover some of it. */
+    private fun shows(color: Int, x: Float, y: Float): Boolean {
+        val b = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(Canvas(b)) }
+        val cx = (b.width * x).toInt(); val cy = (b.height * y).toInt()
+        return (-12..12).count { b.getPixel(cx + it, cy) == color } > 12
+    }
+
+    /** Two fingers on opposite sides of (cx, cy), turned around it by `degrees`. */
+    private fun twist(degrees: Float, cx: Float, cy: Float, steps: Int = 60) = compose.onRoot().performTouchInput {
+        val r = 100f
+        fun at(i: Int, a: Double) = Offset(cx + (if (i == 0) r else -r) * kotlin.math.cos(a).toFloat(), cy + (if (i == 0) r else -r) * kotlin.math.sin(a).toFloat())
+        down(0, at(0, 0.0)); down(1, at(1, 0.0))
+        for (k in 1..steps) {
+            val a = Math.toRadians(degrees.toDouble() * k / steps)
+            updatePointerTo(0, at(0, a)); updatePointerTo(1, at(1, a)); move()
+        }
+        up(0); up(1)
+    }
+
+    @Test
+    fun turnsWithTwoFingersAndBackToNorth() {
+        val homeX = floor(MapMath.lonToMx(lon) * (1 shl 13)).toInt()
+        fun png(color: Int) = ByteArrayOutputStream().also { out ->
+            Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(color)
+                // An arrow to north in every tile, to look at in the saved pictures.
+                Canvas(this).drawLines(floatArrayOf(128f, 200f, 128f, 60f, 128f, 60f, 100f, 100f, 128f, 60f, 156f, 100f), android.graphics.Paint().apply { strokeWidth = 6f; this.color = 0xFFFFFFFF.toInt() })
+            }.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }.toByteArray()
+        val blue = 0xFF0000FF.toInt()
+        val west = png(red); val east = png(blue)
+        compose.setContent { view = LocalView.current; Screen({ z, x, _ -> if (z != 13) null else if (x <= homeX) west else east }) }
+        // Home is just west of where the colour changes.
+        val upright = { shows(red, 0.25f, 0.25f) && shows(red, 0.25f, 0.8f) && shows(blue, 0.7f, 0.25f) && shows(blue, 0.7f, 0.8f) }
+        compose.waitUntil(20_000) { upright() }
+        compose.onNodeWithTag("map_compass").assertDoesNotExist()
+
+        // A pinch that turns a little is only a pinch.
+        twist(10f, view.width / 2f, view.height / 2f, steps = 20)
+        compose.waitForIdle()
+        compose.onNodeWithTag("map_compass").assertDoesNotExist()
+
+        // Turned clockwise, the west is at the top and the east at the bottom.
+        twist(100f, view.width / 2f, view.height / 2f)
+        compose.onNodeWithTag("map_compass").assertExists()
+        compose.waitForIdle(); saveScreen(compose, "map_turned")
+        compose.waitUntil(20_000) { shows(red, 0.25f, 0.35f) && shows(red, 0.7f, 0.35f) && shows(blue, 0.25f, 0.7f) && shows(blue, 0.7f, 0.7f) }
+
+        compose.onNodeWithTag("map_compass").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("map_compass").assertDoesNotExist()
+        compose.waitUntil(20_000) { upright() }
+        saveScreen(compose, "map_north")
+    }
+
+    /** The place under the fingers stays there while the map turns: a tap afterwards still finds it. */
+    @Test
+    fun tapsFindPlacesOnATurnedMap() {
+        compose.setContent { view = LocalView.current; Screen({ _, _, _ -> null }) }
+        compose.waitForIdle()
+        val top = compose.onNodeWithTag("map_view").fetchSemanticsNode().boundsInRoot
+        // Home is in the middle; turn around a point beside it, then it is found where the turn put it.
+        val c = Offset(top.center.x, top.center.y + 60f)
+        twist(100f, c.x, c.y)
+        compose.waitForIdle()
+        // 25 dp of the turn (about 15 degrees with these fingers) go by before the map starts to turn.
+        val p = c + MapMath.turned(top.center - c, 85f)
+        compose.onRoot().performTouchInput { down(p); up() }
+        compose.waitUntil(5000) { compose.mainClock.advanceTimeBy(500); compose.onAllNodesWithText("Home location").fetchSemanticsNodes().isNotEmpty() }
     }
 }

@@ -16,6 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.ThemePreferences
 import com.example.data.repository.FieldsteadRepository
+import com.example.notifications.AppUpdateWorker
 import com.example.notifications.HubAlertService
 import com.example.notifications.MeshService
 import com.example.notifications.NearbyService
@@ -44,6 +45,7 @@ class MainActivity : FragmentActivity() {
         ReadyReminderScheduler.ensureChannel(applicationContext)
         ReadyReminderScheduler.ensureAlertChannels(applicationContext)
         MessageNotifier.ensureChannel(applicationContext)
+        AppUpdateWorker.ensureChannel(applicationContext)
         extractRoute(intent)
 
         val themePreferences = ThemePreferences(applicationContext)
@@ -74,6 +76,10 @@ class MainActivity : FragmentActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 themePreferences.messaging.map { it.near && it.ready }.distinctUntilChanged().collect { NearbyService.sync(applicationContext) }
             }
+        }
+        lifecycleScope.launch {
+            runCatching { AppUpdateWorker.clearIfDone(applicationContext, repository.appUpdater) }
+            themePreferences.updateChecks.distinctUntilChanged().collect { on -> runCatching { AppUpdateWorker.schedule(applicationContext, on) } }
         }
         val factory = FieldsteadViewModel.Factory(repository, themePreferences)
 

@@ -386,6 +386,7 @@ class ThemePreferences(private val context: Context) {
     private val keyPositionRoute = stringPreferencesKey("ready_position_route")
     private val keyReadAlerts = stringSetPreferencesKey("ready_read_alerts")
     private val keyUnsentReads = stringSetPreferencesKey("ready_unsent_read_alerts")
+    private val keyUpdateChecks = booleanPreferencesKey("ready_update_checks")
     private val keyRemindIntervalHours = intPreferencesKey("ready_remind_interval_hours")
     private val keyVaultLockEnabled = booleanPreferencesKey("ready_vault_lock_enabled")
     private val keyVaultLockFullApp = booleanPreferencesKey("ready_vault_lock_full_app")
@@ -397,7 +398,7 @@ class ThemePreferences(private val context: Context) {
         keyDarkMode, keyCompactMode, keyShowAssistant, keyShowDashKpis, keyShowDashAreas, keyShowDashScenarios, keyShowDashAlerts,
         keyLargeReaderText, keyRemindersEnabled, keyRemindExpiring, keyRemindTasks, keyRemindGenerators, keyRemindHubAlerts,
         keyRemindSensors, keyRemindMedications, keyRemindPowerStations, keyRemindKits, keyRemindWarranties, keyRemindVehicles,
-        keyRemindLowStock, keyInstantAlerts, keyPositionAlerts
+        keyRemindLowStock, keyInstantAlerts, keyPositionAlerts, keyUpdateChecks
     )
     private val phoneLocks = listOf(keyVaultLockEnabled, keyVaultLockFullApp)
     private val phoneInts = listOf(keyKcalPerPerson, keyExpiryWarnDays, keyRemindIntervalHours)
@@ -414,7 +415,7 @@ class ThemePreferences(private val context: Context) {
 
     /** [from] without what is about its user: for the phone of someone else. That phone chooses by itself who it is and what it says about where it is. */
     fun forSomeoneElse(from: JSONObject): JSONObject = JSONObject(from.toString()).apply {
-        (listOf(keyShareName, keyMessageRoute, keyPositionRoute, keyPositionAlerts, keyInstantAlerts, keyRemindersEnabled) + phoneLocks).forEach { remove(it.name) }
+        (listOf(keyShareName, keyMessageRoute, keyPositionRoute, keyPositionAlerts, keyInstantAlerts, keyRemindersEnabled, keyUpdateChecks) + phoneLocks).forEach { remove(it.name) }
     }
 
     /** [canLock]: false on a phone without a screen lock, where turning on the app lock would shut the user out. */
@@ -551,6 +552,10 @@ class ThemePreferences(private val context: Context) {
     suspend fun getAiConfigSnapshot(): AiConfig = aiConfig.first()
     suspend fun getHouseholdSettingsSnapshot(): HouseholdSettings = householdSettings.first()
     suspend fun getCustomizeSettingsSnapshot(): CustomizeSettings = customizeSettings.first()
+    /** Look for a new version of the app every day, and notify of it. */
+    val updateChecks: Flow<Boolean> = context.dataStore.data.map { it[keyUpdateChecks] ?: true }
+    suspend fun setUpdateChecks(on: Boolean) { context.dataStore.edit { it[keyUpdateChecks] = on } }
+
     suspend fun getReminderSettingsSnapshot(): ReminderSettings = reminderSettings.first()
     suspend fun getVaultLockSettingsSnapshot(): VaultLockSettings = vaultLockSettings.first()
 

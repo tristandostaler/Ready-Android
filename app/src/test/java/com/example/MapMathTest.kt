@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.ui.screens.MapMath
+import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -90,5 +91,32 @@ class MapMathTest {
         assertEquals(listOf(7, 1, -5000, 20_000), MapMath.cropAxis(7, 1, -5000.0, 20_000.0, 1080)!!.toList())
         assertEquals(null, MapMath.cropAxis(0, 256, 1080.0, 256.0, 1080))
         assertEquals(null, MapMath.cropAxis(0, 256, -256.0, 256.0, 1080))
+    }
+
+    /** Every point on the screen of a turned map is on a listed tile, and no listed tile is out of sight. */
+    @Test
+    fun turnedViewIsCoveredByItsTiles() {
+        val (w, h) = 1080 to 2200
+        val z = 13
+        val n = 1 shl z
+        val mx = MapMath.lonToMx(-73.5673); val my = MapMath.latToMy(45.5017)
+        for (degrees in listOf(0f, 15f, 45f, 90f, -120f, 180f)) for (scale in listOf(1f, 1.7f)) {
+            val seen = HashSet<Triple<Int, Int, Int>>()
+            for (x in 0..w step 20) for (y in 0..h step 20) {
+                val p = MapMath.turned(Offset(x - w / 2f, y - h / 2f), -degrees)
+                seen += Triple(z, kotlin.math.floor(mx * n + p.x / 256 / scale).toInt(), kotlin.math.floor(my * n + p.y / 256 / scale).toInt())
+            }
+            val listed = MapMath.visibleTiles(mx, my, z, scale, w, h, degrees)
+            assertTrue("$degrees: missing ${seen - listed.toSet()}", listed.containsAll(seen))
+            // Those that only a corner of is in view can be missed by the points looked at.
+            assertTrue("$degrees: ${listed.size} for ${seen.size}", listed.size <= seen.size + 12)
+        }
+    }
+
+    @Test
+    fun turnsClockwise() {
+        val p = MapMath.turned(Offset(0f, -10f), 90f) // north, above the middle, goes to the right
+        assertEquals(10f, p.x, 0.001f); assertEquals(0f, p.y, 0.001f)
+        assertEquals(androidx.compose.ui.unit.IntSize(200, 100), MapMath.turnedSize(100, 200, 90f).let { androidx.compose.ui.unit.IntSize(it.width / 10 * 10, it.height / 10 * 10) })
     }
 }

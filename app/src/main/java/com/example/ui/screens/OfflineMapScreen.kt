@@ -29,7 +29,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.animation.core.animate
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.positionChanged
+import kotlinx.coroutines.CoroutineScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -161,9 +174,40 @@ internal object MapMath {
         return cols * (bottom - top + 1)
     }
 
-    /** Tiles (z, x wrapped into 0..2^z-1, y) covering a width×height view centred on (mx, my), drawn at `scale`. */
-    fun visibleTiles(mx: Double, my: Double, z: Int, scale: Float, width: Int, height: Int): List<Triple<Int, Int, Int>> {
+    /** A point, from the middle of the view, turned clockwise by `degrees` around it. */
+    fun turned(p: Offset, degrees: Float): Offset {
+        if (degrees == 0f) return p
+        val a = degrees * PI / 180
+        val c = kotlin.math.cos(a); val s = kotlin.math.sin(a)
+        return Offset((p.x * c - p.y * s).toFloat(), (p.x * s + p.y * c).toFloat())
+    }
+
+    /** The size of the upright view that holds a width×height one of a map turned by `degrees`. */
+    fun turnedSize(width: Int, height: Int, degrees: Float): IntSize {
+        if (degrees == 0f) return IntSize(width, height)
+        val c = kotlin.math.abs(kotlin.math.cos(degrees * PI / 180)); val s = kotlin.math.abs(kotlin.math.sin(degrees * PI / 180))
+        return IntSize(kotlin.math.ceil(width * c + height * s).toInt(), kotlin.math.ceil(width * s + height * c).toInt())
+    }
+
+    /**
+     * Tiles (z, x wrapped into 0..2^z-1, y) covering a width×height view centred on (mx, my), drawn at `scale`, of a
+     * map turned by `degrees`.
+     */
+    fun visibleTiles(mx: Double, my: Double, z: Int, scale: Float, width: Int, height: Int, degrees: Float = 0f): List<Triple<Int, Int, Int>> {
         if (width <= 0 || height <= 0) return emptyList()
+        if (degrees != 0f) {
+            // Those of the upright view around it, without the ones in its corners that are out of sight.
+            val box = turnedSize(width, height, degrees)
+            val n = 1 shl z
+            val reach = turnedSize(256, 256, degrees).width / 2f
+            return visibleTiles(mx, my, z, scale, box.width, box.height).filter { (_, x, y) ->
+                var dx = x + 0.5 - mx * n
+                if (dx > n / 2.0) dx -= n
+                if (dx < -n / 2.0) dx += n
+                val p = turned(Offset((dx * 256).toFloat(), ((y + 0.5 - my * n) * 256).toFloat()), degrees)
+                kotlin.math.abs(p.x) <= width / 2f / scale + reach && kotlin.math.abs(p.y) <= height / 2f / scale + reach
+            }
+        }
         val n = 1 shl z
         val cx = mx * n * 256
         val cy = my * n * 256
@@ -271,6 +315,86 @@ private class MapSheets {
     var pdf by mutableStateOf<Pair<String, File>?>(null)
 }
 
+/**
+ * How the map is turned, clockwise in degrees (0 is north up), around the middle of the view. The map is worked out
+ * upright: [toScreen] and [toMap] go between that and what is on the screen.
+ */
+private class MapTurn(angle: Float = 0f) {
+    var angle by mutableFloatStateOf(angle)
+        private set
+    private var back: Job? = null
+
+    fun set(degrees: Float) { back?.cancel(); angle = ((degrees + 180f) % 360f + 360f) % 360f - 180f }
+    fun north(scope: CoroutineScope) {
+        back?.cancel()
+        back = scope.launch { animate(angle, 0f) { v, _ -> angle = v } }
+    }
+    fun toScreen(p: Offset, view: IntSize): Offset = view.middle().let { it + MapMath.turned(p - it, angle) }
+    fun toMap(p: Offset, view: IntSize): Offset = view.middle().let { it + MapMath.turned(p - it, -angle) }
+    /** The upright view around what is on the screen. */
+    fun cover(view: IntSize): IntSize = MapMath.turnedSize(view.width, view.height, angle)
+
+    companion object {
+        val saver = androidx.compose.runtime.saveable.Saver<MapTurn, Float>({ it.angle }, { MapTurn(it) })
+    }
+}
+
+private fun IntSize.middle() = Offset(width / 2f, height / 2f)
+
+/** Let go this close to north, the map turns back to it, as on the Hub. */
+private const val NORTH_SNAP = 7f
+
+/**
+ * Moving, zooming and turning the map with the fingers. It turns only once the fingers clearly do (25 dp around
+ * their circle, as on the Hub), so that zooming does not tilt it.
+ */
+private suspend fun PointerInputScope.detectMapGestures(turn: MapTurn, scope: CoroutineScope, onMove: (centroid: Offset, pan: Offset, zoom: Float, rotation: Float) -> Unit) = awaitEachGesture {
+    var zoom = 1f
+    var pan = Offset.Zero
+    var rotation = 0f
+    var moving = false
+    var turning = false
+    awaitFirstDown(requireUnconsumed = false)
+    do {
+        val event = awaitPointerEvent()
+        val taken = event.changes.any { it.isConsumed }
+        if (!taken) {
+            val dz = event.calculateZoom()
+            val dp = event.calculatePan()
+            val dr = event.calculateRotation()
+            val radius = event.calculateCentroidSize(useCurrent = false)
+            // Fingers put down again start over.
+            if (event.changes.count { it.pressed } < 2) { rotation = 0f; turning = false }
+            rotation += dr
+            val arc = kotlin.math.abs(rotation) * PI / 180 * radius
+            val starts = !turning && arc > 25.dp.toPx()
+            if (!moving) {
+                zoom *= dz
+                pan += dp
+                // Also a small turn, or a slow one would become a long press.
+                moving = arc > viewConfiguration.touchSlop || kotlin.math.abs(1 - zoom) * radius > viewConfiguration.touchSlop || pan.getDistance() > viewConfiguration.touchSlop
+            }
+            if (moving) {
+                val by = if (turning) dr else 0f
+                if (dz != 1f || dp != Offset.Zero || by != 0f) onMove(event.calculateCentroid(useCurrent = false), dp, dz, by)
+                event.changes.forEach { if (it.positionChanged()) it.consume() }
+            }
+            if (starts) turning = true
+        }
+    } while (!taken && event.changes.any { it.pressed })
+    if (turn.angle != 0f && kotlin.math.abs(turn.angle) < NORTH_SNAP) turn.north(scope)
+}
+
+/** Shown while the map is turned: points to north, and a tap puts north up again. */
+@Composable
+private fun MapCompass(turn: MapTurn, modifier: Modifier = Modifier) {
+    if (turn.angle == 0f) return
+    val scope = rememberCoroutineScope()
+    SmallFloatingActionButton(onClick = { turn.north(scope) }, modifier = modifier.testTag("map_compass")) {
+        Icon(Icons.Filled.Navigation, "Turn north up", Modifier.graphicsLayer { rotationZ = turn.angle }, tint = Color(0xFFDC2626))
+    }
+}
+
 /** The page of a GeoPDF shown in the map, and how it is panned and zoomed. */
 private class PdfPage {
     var bitmap by mutableStateOf<ImageBitmap?>(null)
@@ -279,7 +403,7 @@ private class PdfPage {
     var error by mutableStateOf<String?>(null)
     /** Screen pixels for one pixel of the bitmap. */
     var scale by mutableFloatStateOf(1f)
-    /** Where the bitmap's top left is on the screen. */
+    /** Where the bitmap's top left is on the screen, before the map is turned. */
     var offset by mutableStateOf(Offset.Zero)
     var fitted by mutableStateOf(false)
 }
@@ -341,6 +465,7 @@ fun OfflineMapScreen(
     val scope = rememberCoroutineScope()
     val sheets = remember { MapSheets() }
     val page = remember { PdfPage() }
+    val turn = rememberSaveable(saver = MapTurn.saver) { MapTurn() }
     LaunchedEffect(Unit) { onRefreshHubMaps() }
 
     val pdfMaps = hubMaps.filter { it.isPdf }
@@ -398,6 +523,7 @@ fun OfflineMapScreen(
     fun fit(m: FieldsteadRepository.HubMap) {
         val b = m.bounds
         if (m.centerLat == null || m.centerLon == null) return
+        turn.set(0f)
         mx = lonToMx(m.centerLon); my = latToMy(m.centerLat)
         zoom = m.centerZoom?.toFloat() ?: if (b == null || size == IntSize.Zero) (m.minZoom + 2).toFloat() else {
             my = (latToMy(b[1]) + latToMy(b[3])) / 2
@@ -519,7 +645,7 @@ fun OfflineMapScreen(
     val scale = 2.0.pow((zoom - tileZ).toDouble()).toFloat()
     val worldTiles = 1 shl tileZ
 
-    fun visibleTiles(z: Int, sc: Float) = MapMath.visibleTiles(mx, my, z, sc, size.width, size.height)
+    fun visibleTiles(z: Int, sc: Float) = MapMath.visibleTiles(mx, my, z, sc, size.width, size.height, turn.angle)
 
     val visible = if (pdfMode) emptyList() else visibleTiles(tileZ, scale)
     val visibleKeys = visible.map { (z, x, y) -> "$source/$z/$x/$y" }
@@ -620,14 +746,14 @@ fun OfflineMapScreen(
         return Offset(((x - mb[0]) / bw * b.width).toFloat(), ((mb[3] - y) / bh * b.height).toFloat())
     }
 
-    fun pdfToScreen(lat: Double, lon: Double): Offset? = pdfBitmapPoint(lat, lon)?.let { page.offset + it * page.scale }
+    fun pdfToScreen(lat: Double, lon: Double): Offset? = pdfBitmapPoint(lat, lon)?.let { turn.toScreen(page.offset + it * page.scale, size) }
 
     fun pdfScreenToLatLon(p: Offset): Pair<Double, Double>? {
         val g = activePdf?.georef ?: return null
         val b = page.bitmap ?: return null
         val (pw, ph) = page.pageSize
         val mb = g.mediaBox ?: doubleArrayOf(0.0, 0.0, pw.toDouble(), ph.toDouble())
-        val bp = (p - page.offset) / page.scale
+        val bp = (turn.toMap(p, size) - page.offset) / page.scale
         val x = mb[0] + bp.x / b.width * (mb[2] - mb[0])
         val y = mb[3] - bp.y / b.height * (mb[3] - mb[1])
         return g.fromPdf(x, y)
@@ -638,6 +764,7 @@ fun OfflineMapScreen(
         page.offset = Offset(size.width / 2f, size.height / 2f) - bp * page.scale
     }
 
+    /** `about` is where it would be with the map upright. */
     fun pdfZoomBy(f: Float, about: Offset = Offset(size.width / 2f, size.height / 2f)) {
         val b = page.bitmap ?: return
         val min = size.width.toFloat() / b.width * 0.5f
@@ -648,8 +775,9 @@ fun OfflineMapScreen(
 
     fun screenToLatLon(p: Offset): Pair<Double, Double> {
         val w = 256.0 * 2.0.pow(zoom.toDouble())
-        val wx = mx + (p.x - size.width / 2f) / w
-        val wy = my + (p.y - size.height / 2f) / w
+        val up = turn.toMap(p, size)
+        val wx = mx + (up.x - size.width / 2f) / w
+        val wy = my + (up.y - size.height / 2f) / w
         return myToLat(wy.coerceIn(0.0, 1.0)) to mxToLon(((wx % 1.0) + 1.0) % 1.0)
     }
 
@@ -658,7 +786,7 @@ fun OfflineMapScreen(
         var dx = lonToMx(lon) - mx
         if (dx > 0.5) dx -= 1.0
         if (dx < -0.5) dx += 1.0
-        return Offset((size.width / 2f + dx * w).toFloat(), (size.height / 2f + (latToMy(lat) - my) * w).toFloat())
+        return turn.toScreen(Offset((size.width / 2f + dx * w).toFloat(), (size.height / 2f + (latToMy(lat) - my) * w).toFloat()), size)
     }
 
     /** Centres the map on a position (on a GeoPDF only when it is inside it). */
@@ -782,6 +910,7 @@ fun OfflineMapScreen(
             if (activePdf?.georef?.inside(lat, lon) == true) pdfCenterOn(lat, lon) else onToast("That route is outside this map")
             return
         }
+        turn.set(0f)
         val dx = lonToMx(lons.max()) - lonToMx(lons.min()); val dy = latToMy(lats.min()) - latToMy(lats.max())
         zoom = log2(minOf(size.width * 0.8 / 256 / dx.coerceAtLeast(1e-9), size.height * 0.45 / 256 / dy.coerceAtLeast(1e-9))).toFloat().coerceIn(2f, 16f)
         // Above the middle: the planner's buttons cover the bottom of the map.
@@ -803,18 +932,21 @@ fun OfflineMapScreen(
         MapTopBar(sourceLabel(source), onBack, onPickMap = { sheets.maps = true })
 
         // Keep the map filling the view top to bottom: no empty band past the poles.
-        LaunchedEffect(my, zoom, size) {
-            val c = MapMath.clampMy(my, zoom, size.height)
+        LaunchedEffect(my, zoom, size, turn.angle) {
+            val c = MapMath.clampMy(my, zoom, turn.cover(size).height)
             if (c != my) my = c
         }
-        Box(modifier = Modifier.fillMaxSize().clipToBounds().background(Color(0xFFE5E7EB)).onSizeChanged { size = it }) {
+        Box(modifier = Modifier.fillMaxSize().clipToBounds().background(Color(0xFFE5E7EB)).onSizeChanged { size = it }.testTag("map_view")) {
             if (pdfMode) Canvas(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(activePdf?.id) {
-                        detectTransformGestures { centroid, pan, zoomChange, _ ->
-                            pdfZoomBy(zoomChange, centroid)
-                            page.offset += pan
+                        detectMapGestures(turn, scope) { centroid, pan, zoomChange, rotation ->
+                            // The point under the fingers stays under them.
+                            val from = turn.toMap(centroid, size)
+                            pdfZoomBy(zoomChange, from)
+                            if (rotation != 0f) turn.set(turn.angle + rotation)
+                            page.offset += turn.toMap(centroid + pan, size) - from
                         }
                     }
                     .pointerInput(activePdf?.id, page.bitmap, pictures, taught) {
@@ -829,13 +961,15 @@ fun OfflineMapScreen(
                                 pressed = null
                             },
                             onLongPress = { p -> if (!planner.open) pdfScreenToLatLon(p)?.let { pressed = it; selected = null } },
-                            onDoubleTap = { p -> pdfZoomBy(2f, p) }
+                            onDoubleTap = { p -> pdfZoomBy(2f, turn.toMap(p, size)) }
                         )
                     }
                     .routeGestures(planner, { pdfToScreen(it.lat, it.lon) }, { p -> pdfScreenToLatLon(p)?.let { GeoPos(it.first, it.second) } })
             ) {
                 val b = page.bitmap ?: return@Canvas
-                drawEnlarged(b, 0, 0, b.width, b.height, page.offset.x.toDouble(), page.offset.y.toDouble(), b.width.toDouble() * page.scale, b.height.toDouble() * page.scale)
+                rotate(turn.angle) {
+                    drawEnlarged(b, 0, 0, b.width, b.height, page.offset.x.toDouble(), page.offset.y.toDouble(), b.width.toDouble() * page.scale, b.height.toDouble() * page.scale, turn.angle)
+                }
                 val g = activePdf?.georef ?: return@Canvas
                 drawPlaces(markers.filter { g.inside(it.lat, it.lon) }, selected, true) { lat, lon -> pdfToScreen(lat, lon) }
                 drawRoute(planner) { pdfToScreen(it.lat, it.lon) }
@@ -845,18 +979,17 @@ fun OfflineMapScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
-                        detectTransformGestures { centroid, pan, zoomChange, _ ->
+                        detectMapGestures(turn, scope) { centroid, pan, zoomChange, rotation ->
                             val oldZoom = zoom
                             val newZoom = (oldZoom + log2(zoomChange)).coerceIn(1f, MapMath.VIEW_MAX_ZOOM)
                             val wOld = 256.0 * 2.0.pow(oldZoom.toDouble())
                             val wNew = 256.0 * 2.0.pow(newZoom.toDouble())
-                            // Keep the point under the fingers fixed while zooming, then pan.
-                            val cxOff = centroid.x - size.width / 2f
-                            val cyOff = centroid.y - size.height / 2f
-                            val ax = mx + cxOff / wOld
-                            val ay = my + cyOff / wOld
-                            mx = ax - cxOff / wNew - pan.x / wNew
-                            my = MapMath.clampMy(ay - cyOff / wNew - pan.y / wNew, newZoom, size.height)
+                            // The point that was under the fingers stays under them, wherever they moved to.
+                            val from = turn.toMap(centroid, size) - size.middle()
+                            if (rotation != 0f) turn.set(turn.angle + rotation)
+                            val to = turn.toMap(centroid + pan, size) - size.middle()
+                            mx = mx + from.x / wOld - to.x / wNew
+                            my = MapMath.clampMy(my + from.y / wOld - to.y / wNew, newZoom, turn.cover(size).height)
                             mx = ((mx % 1.0) + 1.0) % 1.0
                             zoom = newZoom
                         }
@@ -883,25 +1016,27 @@ fun OfflineMapScreen(
                 val cx = mx * n * 256
                 val cy = my * n * 256
                 val ts = 256.0 * scale
-                for ((z, wx, ty) in visible) {
-                    // x is wrapped into the world; draw it at the copy nearest the view centre.
-                    var tx = wx.toDouble()
-                    val centreTile = cx / 256
-                    while (tx - centreTile > n / 2.0) tx -= n
-                    while (centreTile - tx > n / 2.0) tx += n
-                    val left = (tx * 256 - cx) * scale + this.size.width / 2
-                    val top = (ty * 256 - cy) * scale + this.size.height / 2
-                    val img = tiles["$source/$z/$wx/$ty"]
-                    if (img != null) {
-                        drawEnlarged(img, 0, 0, img.width, img.height, left, top, ts, ts)
-                    } else {
-                        // Show the closest coarser tile, magnified, while this one loads or when it is not on the phone.
-                        for (d in 1..(z - minZ)) {
-                            val (px, py) = MapMath.ancestor(wx, ty, d)
-                            val parent = tiles["$source/${z - d}/$px/$py"] ?: continue
-                            val (sx, sy, sw, sh) = MapMath.ancestorPart(wx, ty, d, parent.width, parent.height)
-                            drawEnlarged(parent, sx, sy, sw, sh, left, top, ts, ts)
-                            break
+                rotate(turn.angle) {
+                    for ((z, wx, ty) in visible) {
+                        // x is wrapped into the world; draw it at the copy nearest the view centre.
+                        var tx = wx.toDouble()
+                        val centreTile = cx / 256
+                        while (tx - centreTile > n / 2.0) tx -= n
+                        while (centreTile - tx > n / 2.0) tx += n
+                        val left = (tx * 256 - cx) * scale + this.size.width / 2
+                        val top = (ty * 256 - cy) * scale + this.size.height / 2
+                        val img = tiles["$source/$z/$wx/$ty"]
+                        if (img != null) {
+                            drawEnlarged(img, 0, 0, img.width, img.height, left, top, ts, ts, turn.angle)
+                        } else {
+                            // Show the closest coarser tile, magnified, while this one loads or when it is not on the phone.
+                            for (d in 1..(z - minZ)) {
+                                val (px, py) = MapMath.ancestor(wx, ty, d)
+                                val parent = tiles["$source/${z - d}/$px/$py"] ?: continue
+                                val (sx, sy, sw, sh) = MapMath.ancestorPart(wx, ty, d, parent.width, parent.height)
+                                drawEnlarged(parent, sx, sy, sw, sh, left, top, ts, ts, turn.angle)
+                                break
+                            }
                         }
                     }
                 }
@@ -933,6 +1068,8 @@ fun OfflineMapScreen(
                     modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(4.dp).widthIn(max = if (full) Dp.Unspecified else 300.dp)
                         .background(Color.White.copy(alpha = 0.8f)).clickable { full = !full }.padding(horizontal = 4.dp))
             }
+            // Below the notices, which take the width of a small screen.
+            MapCompass(turn, Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 44.dp))
             // Short notices float over the map, so they take room only while they matter.
             Column(
                 modifier = Modifier.align(Alignment.TopCenter).padding(8.dp),
@@ -986,7 +1123,8 @@ fun OfflineMapScreen(
                 if (!planner.open && !pdfMode && activeHub?.local != true) SmallFloatingActionButton(onClick = {
                     if (!isOnline) { onToast("Connect to the internet or your Hub to save map tiles"); return@SmallFloatingActionButton }
                     val last = activeHub?.tileZoom ?: maxZ // past it, a vector map is drawn from the same tiles
-                    sheets.saveArea = SaveArea(mx, my, zoom, size.width, size.height, minOf(tileZ, last), minZ, last)
+                    val box = turn.cover(size)
+                    sheets.saveArea = SaveArea(mx, my, zoom, box.width, box.height, minOf(tileZ, last), minZ, last)
                 }) { Icon(Icons.Filled.Download, "Save this area offline") }
             }
 
@@ -1410,11 +1548,21 @@ private fun ConfirmDialog(title: String, text: String, button: String, onDismiss
 /** How far a map PDF can be zoomed in: screen pixels for one pixel of its picture. */
 private const val PDF_MAX_SCALE = 64f
 
-/** Draws a part of a picture over a rectangle of the screen, however far past the view that reaches. */
-private fun DrawScope.drawEnlarged(img: ImageBitmap, sx: Int, sy: Int, sw: Int, sh: Int, left: Double, top: Double, width: Double, height: Double) {
-    val x = MapMath.cropAxis(sx, sw, left, width, size.width.toInt() + 1) ?: return
-    val y = MapMath.cropAxis(sy, sh, top, height, size.height.toInt() + 1) ?: return
-    drawImage(img, srcOffset = IntOffset(x[0], y[0]), srcSize = IntSize(x[1], y[1]), dstOffset = IntOffset(x[2], y[2]), dstSize = IntSize(x[3], y[3]))
+/**
+ * Draws a part of a picture over a rectangle of the screen, however far past the view that reaches. While the map is
+ * turned by `degrees` (the caller turns the drawing), more of it is in view than what is upright.
+ */
+private fun DrawScope.drawEnlarged(img: ImageBitmap, sx: Int, sy: Int, sw: Int, sh: Int, left: Double, top: Double, width: Double, height: Double, degrees: Float) {
+    val w = size.width.toInt() + 1
+    val h = size.height.toInt() + 1
+    val box = MapMath.turnedSize(w, h, degrees)
+    val mx = ((box.width - w) / 2).coerceAtLeast(0) + if (degrees == 0f) 0 else 1
+    val my = ((box.height - h) / 2).coerceAtLeast(0) + if (degrees == 0f) 0 else 1
+    val x = MapMath.cropAxis(sx, sw, left + mx, width, w + 2 * mx) ?: return
+    val y = MapMath.cropAxis(sy, sh, top + my, height, h + 2 * my) ?: return
+    // Turned edges are smoothed: a pixel more, under the next tile, leaves no line between two tiles.
+    val more = if (degrees == 0f) 0 else 1
+    drawImage(img, srcOffset = IntOffset(x[0], y[0]), srcSize = IntSize(x[1], y[1]), dstOffset = IntOffset(x[2] - mx, y[2] - my), dstSize = IntSize(x[3] + more, y[3] + more))
 }
 
 private fun DrawScope.drawPlaces(markers: List<MapMarker>, selected: MapMarker?, labels: Boolean, toScreen: (Double, Double) -> Offset?) {

@@ -111,6 +111,8 @@ fun DashboardScreen(
     onReadAlert: (String) -> Unit = {},
     /** Conversations with something unread, the latest first. */
     unreadChats: List<com.example.data.local.ChatInfo> = emptyList(),
+    /** Tells of a new version of the app. Null when there is none. */
+    updateCard: (@Composable () -> Unit)? = null,
     onOpenChat: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -270,6 +272,8 @@ fun DashboardScreen(
             }
 
             if (unreadChats.isNotEmpty()) item(key = "unread_messages") { UnreadMessagesCard(unreadChats, onOpenChat) }
+
+            if (updateCard != null) item(key = "app_update") { updateCard() }
 
             // 2. Offline / Queued Mutations Strip (only shown when queued changes or sync error)
             if (syncStatus.pendingCount > 0 || syncStatus.state == SyncStatusState.ERROR) {

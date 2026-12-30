@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -51,7 +52,9 @@ data class ReadyMenuCounts(
     /** Official and sensor alerts going on now. */
     val alerts: Int = 0,
     /** Messages not read yet. */
-    val messages: Int = 0
+    val messages: Int = 0,
+    /** 1 while a new version of the app can be installed. */
+    val updates: Int = 0
 )
 
 data class ReadyMenuItem(
@@ -112,6 +115,7 @@ fun readyMenuGroups(
             add(ReadyMenuItem(ROUTE_ACTIVITY_HISTORY, "Activity & undo", "${counts.history} recent changes", Icons.Filled.History, ReadyTone.NEUTRAL))
             if (customize.showAssistant) add(ReadyMenuItem(ROUTE_ASSISTANT, "Assistant", "Hub DeepSeek or Local AI", Icons.Filled.AutoAwesome, ReadyTone.ACCENT))
             add(ReadyMenuItem(ROUTE_SERVER_SETTINGS, "Settings & AI", "Theme, modules, backup, server sync & AI", Icons.Filled.Settings, ReadyTone.NEUTRAL))
+            add(ReadyMenuItem(ROUTE_APP_UPDATE, "App update", if (counts.updates > 0) "A new version is available" else "Look for a new version of Ready", Icons.Filled.SystemUpdate, ReadyTone.NEUTRAL, counts.updates))
         }
     ).filter { it.second.isNotEmpty() }
 }
