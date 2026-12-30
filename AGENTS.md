@@ -23,8 +23,9 @@ The project started in Google AI Studio, which is why the package is `com.exampl
 3. `.github/workflows/release-apk.yml` then builds the APK and publishes it on a new GitHub release `v<versionName>`; do
    not create tags or releases by hand. It signs with the repository secrets `KEYSTORE_BASE64`, `STORE_PASSWORD` and
    `KEY_PASSWORD` (key alias `upload`), or with a throwaway key, noted on the release, when they are not set.
-4. The owner pulls `main` into Google AI Studio and publishes from there. AI Studio signs the app. Leave the
-   `signingConfigs`, the build types' `signingConfig` lines and the secrets plugin in `app/build.gradle.kts` alone.
+4. The app is no longer published through Google AI Studio; the APK comes from that workflow. Leave the `signingConfigs`, the build
+   types' `signingConfig` lines and the secrets plugin in `app/build.gradle.kts` alone: the release build needs them, and an
+   APK signed with another key cannot update installed apps.
 
 ### Always delete branches once everything is on `main`
 
