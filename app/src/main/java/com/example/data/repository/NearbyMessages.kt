@@ -16,6 +16,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -36,7 +38,9 @@ internal class NearbyMessages(
     private val family: () -> String,
     private val keep: suspend (chat: String, title: String, from: String, text: String, time: Long, file: MessageFile?, parcel: String) -> Unit,
     /** Someone is there, or with null no longer says where, since [at] in milliseconds. */
-    private val place: suspend (name: String, p: Messenger.HeardPosition?, forHub: Boolean, at: Long) -> Unit
+    private val place: suspend (name: String, p: Messenger.HeardPosition?, forHub: Boolean, at: Long) -> Unit,
+    /** The same, from their own phone, for those whom only a radio reaches. */
+    private val onAir: suspend (name: String, p: Messenger.HeardPosition?, forHub: Boolean) -> Unit
 ) {
     private class Phone(val dev: String, val name: String, val pub: ByteArray, val at: Long, val parcel: String)
 
@@ -73,6 +77,7 @@ internal class NearbyMessages(
     fun keyChanged() { store.forgetParcels(); store["near_hello"] = null; lastFix = null; nearby.keyChanged(); kick() }
 
     fun start() {
+        scope.launch { prefs.settings.map { it.relays }.distinctUntilChanged().collect { nearby.setRelay(it) } }
         scope.launch {
             while (true) {
                 try { pack() } catch (e: CancellationException) { throw e } catch (e: Exception) { android.util.Log.w("ReadyMessages", "Nearby: ${e.javaClass.simpleName}") }
@@ -167,10 +172,10 @@ internal class NearbyMessages(
     val positionAt: StateFlow<Long> = _positionAt
 
     /** The next word on where this phone is. Later than the last one, whatever the clock says. */
-    private fun say(name: String, forHub: Boolean, spot: NearBody.Spot?) =
-        tell(dev, name, maxOf(now(), (placed()[dev]?.at ?: 0) + 1, (lastWord(MessageIds.personKey(name))?.at ?: 0) + 1), forHub, spot, false)
-    private fun tell(who: String, name: String, at: Long, forHub: Boolean, spot: NearBody.Spot?, fromHub: Boolean) {
-        val bytes = Parcel.pack(family().unhex(), at, NearBody.Position(who, name, forHub, spot, fromHub))
+    private fun say(name: String, forHub: Boolean, spot: NearBody.Spot?, radio: Boolean = false) =
+        tell(dev, name, maxOf(now(), (placed()[dev]?.at ?: 0) + 1, (lastWord(MessageIds.personKey(name))?.at ?: 0) + 1), forHub, spot, false, radio)
+    private fun tell(who: String, name: String, at: Long, forHub: Boolean, spot: NearBody.Spot?, fromHub: Boolean, radio: Boolean = false) {
+        val bytes = Parcel.pack(family().unhex(), at, NearBody.Position(who, name, forHub, spot, fromHub, radio))
         if (replace(who, Placed(name, at, Parcel.id(bytes), spot, fromHub))) nearby.add(bytes)
     }
 
@@ -205,11 +210,11 @@ internal class NearbyMessages(
         for (o in ended) place(o.name, null, false, (o.at + 1) * 1000)
     }
 
-    @Synchronized fun offerPosition(fix: PositionFix, name: String, forHub: Boolean, now: Boolean) {
+    @Synchronized fun offerPosition(fix: PositionFix, name: String, forHub: Boolean, radio: Boolean, now: Boolean) {
         val t = System.currentTimeMillis()
         if (!now && !NearRules.worthSending(lastFix, _positionAt.value, fix, t)) return
         store["near_pos_stop"]?.let { store["near_pos_stop"] = null }
-        say(name, forHub, NearBody.Spot(fix.lat, fix.lon, fix.acc, fix.at / 1000))
+        say(name, forHub, NearBody.Spot(fix.lat, fix.lon, fix.acc, fix.at / 1000), radio)
         lastFix = fix; _positionAt.value = t
     }
 
@@ -243,7 +248,9 @@ internal class NearbyMessages(
         if (b.dev == dev || old?.parcel == id) return true
         // Under another name now: not on the map twice.
         if (old != null && old.live && MessageIds.personKey(old.name) != MessageIds.personKey(name)) place(old.name, null, true, created * 1000)
-        place(name, s?.let { Messenger.HeardPosition(name, it.lat, it.lon, it.acc, minOf(it.time * 1000, System.currentTimeMillis())) }, b.forHub, created * 1000)
+        val p = s?.let { Messenger.HeardPosition(name, it.lat, it.lon, it.acc, minOf(it.time * 1000, System.currentTimeMillis())) }
+        place(name, p, b.forHub, created * 1000)
+        if (p == null || b.radio) onAir(name, p, b.forHub)
         return true
     }
 
@@ -284,7 +291,8 @@ internal class NearbyMessages(
     private companion object {
         /** What the family said this long ago is still brought to phones that lack it. */
         const val PASS_ON_S = 2 * 86400L
-        const val HELLO_S = 3 * 86400L
+        /** Phones of other families carry it for two days only. */
+        const val HELLO_S = 86400L
         const val FORGET_S = 60 * 86400L
     }
 }

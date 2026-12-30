@@ -99,3 +99,67 @@ object MeshRules {
         return (out + rest).filter { it.isNotEmpty() }
     }
 }
+
+/**
+ * Takes what nearby phones brought to the radio. Several phones with a radio may have it: each waits a different moment, and stays silent when another was first. The air is
+ * shared, so this is for texts and positions only, not for old ones, and not for many.
+ */
+internal class AirRelay(private val store: com.example.data.local.MessageStore, private val wait: LongRange) {
+    /** [uid]: of a message; null for a position. */
+    class Out(val uid: String?, val from: String, val text: String, val time: Long, val due: Long, val fix: PositionFix?)
+    private val out = LinkedHashMap<String, Out>()
+    private val places = HashMap<String, Pair<PositionFix, Long>>()
+    private val times = ArrayDeque<Long>()
+
+    @Synchronized fun message(uid: String, from: String, text: String, time: Long) {
+        val now = System.currentTimeMillis()
+        if (text.isNotBlank() && now / 1000 - time < FRESH_S) out[uid] = Out(uid, from, text, time, now + wait.random(), null)
+    }
+    @Synchronized fun position(p: Messenger.HeardPosition, forHub: Boolean) {
+        val now = System.currentTimeMillis()
+        val key = "p:" + MessageIds.personKey(p.name)
+        val fix = PositionFix(p.lat, p.lon, p.acc, p.at)
+        val last = places[key]
+        // As if they had a radio themselves.
+        if (now - p.at > MeshRules.POSITION_MS || last != null && !MeshRules.worthSending(last.first, last.second, fix, now)) return
+        out[key] = Out(null, p.name, MeshPlace.position(fix, p.name, forHub), p.at / 1000, out[key]?.due ?: (now + wait.random()), fix)
+    }
+    @Synchronized fun heard(uid: String) { out.remove(uid) }
+    @Synchronized fun heard(p: Messenger.HeardPosition) {
+        val key = "p:" + MessageIds.personKey(p.name)
+        places[key] = PositionFix(p.lat, p.lon, p.acc, p.at) to System.currentTimeMillis()
+        out.remove(key)
+    }
+
+    /** They stopped sharing: whoever heard the position from this phone's radio is told. */
+    @Synchronized fun stop(name: String) {
+        val key = MessageIds.personKey(name)
+        out.remove("p:$key"); places.remove("p:$key")
+        if (key in names("air_said")) { save("air_said", names("air_said") - key); save("air_stop", names("air_stop") + key) }
+    }
+    @Synchronized fun stopped(): String? = names("air_stop").firstOrNull()?.also { save("air_stop", names("air_stop") - it) }
+
+    /** What is due now. It is not offered again. */
+    @Synchronized fun next(): Out? {
+        val now = System.currentTimeMillis()
+        while (times.isNotEmpty() && now - times.first() > 3600_000L) times.removeFirst()
+        val e = out.entries.firstOrNull { it.value.due <= now } ?: return null
+        out.remove(e.key)
+        return e.value.takeIf { times.size < PER_HOUR }
+    }
+    @Synchronized fun sent(o: Out) {
+        val now = System.currentTimeMillis()
+        times.addLast(now)
+        if (o.fix != null) {
+            val key = MessageIds.personKey(o.from)
+            places["p:$key"] = o.fix to now
+            // Kept, as the end may come after a restart.
+            save("air_said", names("air_said") + key); save("air_stop", names("air_stop") - key)
+        }
+    }
+
+    private fun names(k: String) = store[k]?.split("\n")?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+    private fun save(k: String, v: Set<String>) { if (v != names(k)) store[k] = v.joinToString("\n").ifEmpty { null } }
+
+    private companion object { const val FRESH_S = 6 * 3600L; const val PER_HOUR = 30 }
+}

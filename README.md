@@ -81,7 +81,8 @@ Messages, pictures and files can go straight from phone to phone, with no intern
 - **Bluetooth**: about 10 to 50 metres, and uses little battery;
 - **Wi-Fi Direct**: farther and much faster, but uses more battery. The phones make their own network; nobody has to accept anything.
 
-With a Hub, every phone gets the family's key by itself. Without one, tap **Show the key** on one phone and type it on the others, once. It is the same key as for radios.
+**Without a Hub, do this first, or the phones ignore each other**: tap **Show the key** on one phone and type it on the others, once. It is the same key as for radios. With a Hub, every phone gets it by itself.
+On Android 10 to 12, location must also be turned on for phones to find each other.
 
 Phones carry messages for each other: one reaches someone out of range through the phones in between, or later, when somebody who has it comes near. A phone that
 reaches the Hub also brings the family's messages from and to those that do not. Messages wait for up to a week. Everything is encrypted with the family's key, and a
@@ -92,6 +93,13 @@ and are told when you stop sharing. Under **People** on the map you can choose t
 Phones also pass on where others are, as they got it from the Hub or by radio (version 1.64 or later), so people without either still see everyone. This includes those who
 chose to share only through the Hub or only by MeshCore: it stays within the family's key, and a position kept off the Hub stays off it.
 
+A phone that also has a MeshCore radio passes on by radio what it gets from nearby phones, and the other way around, so two groups far apart stay in touch. By radio go the family's
+texts of the last 6 hours and positions (as often as with one's own radio), when the Hub does not reach everyone. Files and messages to one person are not passed on by radio.
+
+**Relay with other families** (version 1.65 or later, off until you turn it on, under **Nearby phones**) makes a larger mesh, as in Bitchat: over Bluetooth, any phone with Ready that has it on
+carries your family's messages and positions farther, and yours carries theirs. They stay sealed with the family's key, so nobody can read what they carry or see whose it is. It is kept for two days at most, in up to
+50 MB, and nothing larger than 256 KB is passed on this way.
+
 It does not connect to Bitchat or other apps.
 
 ## What leaves your phone
@@ -101,7 +109,8 @@ Your plan is stored on the phone. The app contacts:
 - **your Hub**, if you connect one. It receives your exact position only while **Share my position** is on (off by default), and the messages you send through it;
 - **your MeshCore radio**, if you connect one. It sends your messages and, while **Share my position** is on, your exact position, encrypted for the family's
   channel or for one person. Whoever has the channel's key can read them;
-- **nearby phones**, if you turn them on. They exchange encrypted messages and, while **Share my position** is on, your exact position with phones that have your family's key, and pass on the positions of others. Others nearby can notice over Bluetooth that a phone uses Ready, and see the name of its Wi-Fi Direct network, but not whose it is or what it says;
+- **nearby phones**, if you turn them on. They exchange encrypted messages and, while **Share my position** is on, your exact position with phones that have your family's key, and pass on the positions of others. Others nearby can notice over Bluetooth that a phone uses Ready, and see the name of its Wi-Fi Direct network, but not whose it is or what it says.
+  With **Relay with other families** on, strangers' phones also carry these messages and positions, still encrypted. They can see when each was made and how large it is, and may recognise your phone by what it carries;
 - **OpenStreetMap**, for map tiles and address searches;
 - **OpenTopoMap** and **Esri**, for map tiles, only while you view their maps;
 - **the Kiwix catalogue**, and the site of each file you choose to preview or download, if you use the library;

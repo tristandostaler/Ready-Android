@@ -18,6 +18,7 @@ import com.example.data.repository.Messenger
 import com.example.data.repository.NearRules
 import com.example.data.repository.PersonPosition
 import com.example.data.repository.PositionFix
+import com.example.data.repository.RadioState
 import com.example.data.repository.Route
 import com.example.mesh.FakeAir
 import com.example.mesh.FakeHub
@@ -62,8 +63,8 @@ class NearbyTest {
     private var hub: FakeHub? = null
     @After fun end() { scope.cancel(); hub?.server?.stop(0) }
 
-    private inner class Phone(val name: String, val hubUrl: String? = null, key: String = KEY, near: Boolean = true, val radio: FakeRadio? = null) {
-        val choices = MutableStateFlow(MessagingSettings(name, "device-$name", if (radio != null) "tcp:r:1" else "", nearBluetooth = near))
+    private inner class Phone(val name: String, val hubUrl: String? = null, key: String = KEY, near: Boolean = true, val radio: FakeRadio? = null, relay: Boolean = false) {
+        val choices = MutableStateFlow(MessagingSettings(name, "device-$name", if (radio != null) "tcp:r:1" else "", nearBluetooth = near, nearRelay = relay))
         @Volatile var reachable = true
         val news = java.util.Collections.synchronizedList(mutableListOf<ChatMessage>())
         val store = MessageStore(context, folder.newFolder()).apply { this["channel"] = key }
@@ -80,19 +81,19 @@ class NearbyTest {
                 override suspend fun hasHub() = hubUrl != null
                 override suspend fun setRadio(address: String, name: String) = Unit
             },
-            link = { radio!!.link() }, onNew = { _, _, m -> news += m }, pieceEvery = 5, store = store
+            link = { radio!!.link() }, onNew = { _, _, m -> news += m }, pieceEvery = 5, relayAfter = 300L..900L, store = store
         )
         fun chat(c: String = Chats.FAMILY) = store.list(c, 100)
         fun texts(c: String = Chats.FAMILY) = chat(c).map { it.text }
     }
 
     /** A connection; [slow]: milliseconds for each write. Closing it is going out of reach. */
-    private fun meet(a: Phone, b: Phone, way: Way = Way.BLUETOOTH, slow: Long = 0): () -> Unit {
+    private fun meet(a: Phone, b: Phone, way: Way = Way.BLUETOOTH, slow: Long = 0, open: Boolean = false): () -> Unit {
         val server = ServerSocket(0)
         val one = Socket("127.0.0.1", server.localPort); val two = server.accept(); server.close()
         fun out(s: Socket): OutputStream = if (slow == 0L) s.getOutputStream() else object : FilterOutputStream(s.getOutputStream()) { override fun write(b: ByteArray) { Thread.sleep(slow); out.write(b) } }
-        scope.launch { a.m.nearby.run(NearStream(way, true, one.getInputStream(), out(one)) { one.close() }) }
-        scope.launch { b.m.nearby.run(NearStream(way, false, two.getInputStream(), out(two)) { two.close() }) }
+        scope.launch { a.m.nearby.run(NearStream(way, true, one.getInputStream(), out(one)) { one.close() }, open) }
+        scope.launch { b.m.nearby.run(NearStream(way, false, two.getInputStream(), out(two)) { two.close() }, open) }
         return { one.close(); two.close() }
     }
 
@@ -161,6 +162,109 @@ class NearbyTest {
         assertEquals("map.pdf", f.name)
         assertArrayEquals(big.readBytes(), b.store.file(f.tag).readBytes())
         until("taken") { a.chat().all { it.near == Sent.SENT } }
+    }
+
+    @Test
+    fun nearbyPhonesAndRadiosAreOneMesh() = runBlocking {
+        val air = FakeAir()
+        // No Hub at all. Alex and Kim have no radio; Zoé and Mum do, near Alex; Sam's radio is far away, with Kim next to it.
+        val a = Phone("Alex"); val k = Phone("Kim")
+        val b = Phone("Zoé", radio = FakeRadio(air, "Zoé", 1)); val m = Phone("Mum", radio = FakeRadio(air, "Mum", 2)); val c = Phone("Sam", radio = FakeRadio(air, "Sam", 3))
+        for (p in listOf(b, m, c)) { scope.launch { p.m.runRadio(200) }; until("radio") { p.m.radio.value.status == RadioState.Status.ON } }
+        delay(500)
+        meet(a, b); meet(b, m); meet(c, k)
+        a.m.sendText(Chats.FAMILY, "Meet at the bridge", Route.AUTO)
+        until("over the hill and to the last phone", 30) { k.texts() == listOf("Meet at the bridge") }
+        assertEquals(listOf("Alex", a.chat().single().uid), k.chat().single().let { listOf(it.from, it.uid) })
+        assertTrue(c.chat().single().viaMesh && k.chat().single().viaNear)
+        k.m.sendText(Chats.FAMILY, "Coming", Route.AUTO)
+        until("and back", 30) { "Coming" in a.texts() }
+        delay(1200)
+        assertEquals("once each", List(5) { 2 }, listOf(a, b, m, c, k).map { it.chat().size })
+
+        val fix = PositionFix(45.5, -73.5, 8.0, System.currentTimeMillis())
+        a.m.offerNearby(fix, byHub = false)
+        until("position", 30) { k.where("Alex")?.lat == 45.5 }
+        a.m.stopPosition()
+        until("stopped", 30) { listOf(b, m, c, k).all { it.where("Alex") == null } }
+        // Only by nearby phones means not by radio either.
+        a.choices.value = a.choices.value.copy(positions = Route.NEARBY)
+        a.m.offerNearby(fix.copy(at = System.currentTimeMillis() + 2000), byHub = false, now = true)
+        until("near") { m.where("Alex") != null }
+        delay(1500)
+        assertNull(c.where("Alex"))
+    }
+
+    @Test
+    fun otherFamiliesCarryWhatTheyCannotRead() = runBlocking {
+        val theirs = "cd".repeat(16)
+        val a = Phone("Alex", relay = true); val b = Phone("Zoé", relay = true)
+        val x = Phone("Mallory", key = theirs, relay = true); val y = Phone("Trent", key = theirs, relay = true); val z = Phone("Other", key = "ef".repeat(16), relay = true)
+        val shy = Phone("Shy", key = theirs)
+        until("on") { listOf(a, b, x, y, z).all { it.m.nearby.relay } }
+        for (p in listOf(a, b, x, y, z, shy)) p.m.nearby.newTag()
+        a.m.sendText(Chats.FAMILY, "Meet at the bridge", Route.AUTO)
+        a.m.offerNearby(PositionFix(45.5, -73.5, 8.0, System.currentTimeMillis()), byHub = false)
+        val big = File(folder.root, "big.bin").apply { writeBytes(ByteArray(300_000).also { java.util.Random(3).nextBytes(it) }) }
+        a.m.sendFile(Chats.FAMILY, Uri.fromFile(big), Route.NEARBY).getOrThrow()
+        until("packed") { a.chat().all { it.nearId != null } }
+        // Alex to a stranger, who walks to another, who meets Zoé.
+        val ax = meet(a, x, open = true)
+        until("with a stranger") { x.m.nearby.others.list().size == a.m.nearby.parcels.list().size - 1 }
+        assertEquals("a stranger is no one of the family", listOf(0, 1), listOf(a.m.nearby.peers.value.size, a.m.nearby.strangers.value))
+        assertTrue("sealed", x.m.nearby.others.list().all { Parcel.open(listOf(theirs.unhex()), x.m.nearby.others.file(it.id).readBytes()) == null })
+        assertTrue(x.texts().isEmpty() && x.m.positions.first().isEmpty() && "Alex" !in x.m.people.first().map { it.name })
+        assertTrue("nobody it is for has it yet", a.chat().all { it.near == Sent.WAITING })
+        ax()
+        until("apart") { x.m.nearby.strangers.value == 0 }
+        // Within that family it goes on as well, and by a third one.
+        meet(x, y); val yz = meet(y, z, open = true)
+        until("two farther") { x.m.nearby.others.list().all { z.m.nearby.others[it.id] != null || z.m.nearby.parcels[it.id] != null } }
+        yz()
+        val zb = meet(z, b, open = true)
+        until("arrived") { b.texts() == listOf("Meet at the bridge") && b.where("Alex")?.lat == 45.5 }
+        assertEquals("Alex", b.chat().single().from)
+        // And back, to Alex alone.
+        until("Zoé knows Alex's phone") { "Alex" in b.m.people.first().map { it.name } }
+        b.m.sendText(Chats.person("Alex"), "On my way", Route.NEARBY)
+        meet(z, a, open = true)
+        until("answered") { a.texts(Chats.person("Zoé")) == listOf("On my way") }
+        until("confirmed") { b.chat(Chats.person("Alex")).single().near == Sent.CONFIRMED }
+        zb()
+
+        // Who does not take part is not connected, and turning it off leaves nothing.
+        meet(shy, a, open = true)
+        delay(500)
+        assertTrue(shy.m.nearby.strangers.value == 0 && shy.m.nearby.others.list().isEmpty())
+        x.choices.value = x.choices.value.copy(nearRelay = false)
+        until("off") { x.m.nearby.others.list().isEmpty() && x.m.nearby.strangers.value == 0 }
+    }
+
+    @Test
+    fun aStrangerWhoGivesNothingDoesNotKeepTheFamilyFromIt() = runBlocking {
+        val a = Phone("Alex", relay = true); val b = Phone("Zoé", relay = true)
+        until("on") { a.m.nearby.relay && b.m.nearby.relay }
+        for (p in listOf(a, b)) p.m.nearby.newTag()
+        a.m.sendText(Chats.FAMILY, "hello", Route.AUTO)
+        until("packed") { a.chat().single().nearId != null }
+        val o = a.m.nearby.parcels[a.chat().single().nearId!!]!!
+        val server = ServerSocket(0)
+        val s = Socket("127.0.0.1", server.localPort); val e = server.accept(); server.close()
+        scope.launch { b.m.nearby.run(NearStream(Way.BLUETOOTH, false, s.getInputStream(), s.getOutputStream()) { s.close() }, open = true) }
+        val evil = SecureStream.open(NearStream(Way.BLUETOOTH, true, e.getInputStream(), e.getOutputStream()) { e.close() }, "Ready, phones of any family".toByteArray())
+        fun frame(kind: Int, fill: java.io.DataOutputStream.() -> Unit) = java.io.ByteArrayOutputStream().also { java.io.DataOutputStream(it).run { writeByte(kind); fill() } }.toByteArray()
+        evil.send(frame(1) { writeUTF("00".repeat(6)); writeUTF(""); writeUTF("00".repeat(6)) })
+        // It offers what the family has, junk of the wrong size and a path, and sends none of it.
+        evil.send(frame(9) { writeShort(3); for ((id, size) in listOf(o.id to o.size, "ab".repeat(16) to 9_000_000, "../../messages.db" to 100)) { writeUTF(id); writeInt(size); writeInt(o.created.toInt()) } })
+        val asked = mutableListOf<String>()
+        while (asked.isEmpty()) java.io.DataInputStream(evil.receive().inputStream()).run { if (readByte().toInt() == 3) asked += readUTF() }
+        assertEquals(listOf(o.id), asked)
+        meet(a, b)
+        until("from the family all the same") { b.texts() == listOf("hello") }
+        e.close()
+        // Room for others is limited, and apart from the family's.
+        assertTrue(b.m.nearby.others.fits(Offer(o.id, 256 * 1024, o.created)) && !b.m.nearby.others.fits(Offer(o.id, 256 * 1024 + 1, o.created)))
+        assertFalse(b.m.nearby.others.fits(Offer(o.id, 100, o.created - 3 * 86400)) || b.m.nearby.others.fits(Offer(o.id, 100, o.created + 7200)))
     }
 
     @Test
@@ -341,7 +445,7 @@ class NearbyTest {
         assertNull(a.where("Mum"))
 
         // By radio, kept off the Hub or not, and the end of it.
-        for (p in listOf(r, far)) { scope.launch { p.m.runRadio(200) }; until("radio") { p.m.radio.value.status == com.example.data.repository.RadioState.Status.ON } }
+        for (p in listOf(r, far)) { scope.launch { p.m.runRadio(200) }; until("radio") { p.m.radio.value.status == RadioState.Status.ON } }
         delay(500)
         meet(a, r)
         assertTrue(far.m.offerPosition(PositionFix(46.0, -73.5, 8.0, now), byHub = false, now = true))

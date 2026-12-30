@@ -2367,6 +2367,7 @@ class FieldsteadViewModel(
         setName = { themePreferences.setMessagingName(it); repository.messenger.kick(); repository.messenger.refresh() },
         setRadio = { address, name -> themePreferences.setRadio(address, name); repository.messenger.kick() },
         setRoute = { themePreferences.setMessageRoute(it) },
+        setNearRelay = { themePreferences.setNearRelay(it) },
         setNearby = { bluetooth, wifi -> themePreferences.setNearby(bluetooth, wifi); repository.messenger.nearbyChanged() },
         onToast = ::postToast
     )

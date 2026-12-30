@@ -173,9 +173,13 @@ data class MessagingSettings(
     val messages: com.example.data.repository.Route = com.example.data.repository.Route.AUTO,
     val positions: com.example.data.repository.Route = com.example.data.repository.Route.AUTO,
     /** Messages from phone to phone, over Bluetooth and Wi-Fi Direct. */
-    val nearBluetooth: Boolean = false, val nearWifi: Boolean = false
+    val nearBluetooth: Boolean = false, val nearWifi: Boolean = false,
+    /** Whether phones of other families are used to pass on sealed messages, theirs and one's own. */
+    val nearRelay: Boolean = false
 ) {
     val near get() = nearBluetooth || nearWifi
+    /** Strangers' phones only meet over Bluetooth: the Wi-Fi network is the family's. */
+    val relays get() = nearRelay && nearBluetooth
     /** Whether this phone's user has said who they are. */
     val ready get() = name.isNotBlank() && deviceId.isNotBlank()
 }
@@ -377,6 +381,7 @@ class ThemePreferences(private val context: Context) {
     private val keyRadioName = stringPreferencesKey("ready_mesh_radio_name")
     private val keyNearBluetooth = booleanPreferencesKey("ready_near_bluetooth")
     private val keyNearWifi = booleanPreferencesKey("ready_near_wifi")
+    private val keyNearRelay = booleanPreferencesKey("ready_near_relay")
     private val keyMessageRoute = stringPreferencesKey("ready_message_route")
     private val keyPositionRoute = stringPreferencesKey("ready_position_route")
     private val keyReadAlerts = stringSetPreferencesKey("ready_read_alerts")
@@ -627,7 +632,7 @@ class ThemePreferences(private val context: Context) {
         MessagingSettings(
             it[keyShareName].orEmpty(), it[keyShareDevice].orEmpty(), it[keyRadio].orEmpty(), it[keyRadioName].orEmpty(),
             com.example.data.repository.Route.of(it[keyMessageRoute]), com.example.data.repository.Route.of(it[keyPositionRoute]),
-            it[keyNearBluetooth] == true, it[keyNearWifi] == true
+            it[keyNearBluetooth] == true, it[keyNearWifi] == true, it[keyNearRelay] == true
         )
     }
 
@@ -645,6 +650,7 @@ class ThemePreferences(private val context: Context) {
         context.dataStore.edit { it[keyRadio] = address; it[keyRadioName] = name }
     }
 
+    suspend fun setNearRelay(on: Boolean) { context.dataStore.edit { it[keyNearRelay] = on } }
     suspend fun setNearby(bluetooth: Boolean, wifi: Boolean) { context.dataStore.edit { it[keyNearBluetooth] = bluetooth; it[keyNearWifi] = wifi } }
 
     suspend fun setMessageRoute(route: com.example.data.repository.Route) { context.dataStore.edit { it[keyMessageRoute] = route.name } }

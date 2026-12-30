@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -97,6 +98,7 @@ class MessagesScreenTest {
                         setName = { mine.value = mine.value.copy(name = it, deviceId = "device-alex") },
                         setRadio = { address, name -> mine.value = mine.value.copy(radio = address, radioName = name) },
                         setNearby = { b, w -> mine.value = mine.value.copy(nearBluetooth = b, nearWifi = w) },
+                        setNearRelay = { mine.value = mine.value.copy(nearRelay = it) },
                         setRoute = { route = it; mine.value = mine.value.copy(messages = it) }
                     )
                 )
@@ -117,7 +119,13 @@ class MessagesScreenTest {
         saveScreen(compose, "messages_nearby_off")
         compose.onNodeWithTag("nearby_BLUETOOTH").performClick()
         compose.waitUntil(5000) { mine.value.nearBluetooth }
+        assertFalse(mine.value.nearRelay)
+        compose.waitForIdle()
+        compose.onNodeWithTag("nearby_relay").performClick()
+        compose.waitUntil(5000) { mine.value.relays }
         a.nearby.problem(com.example.nearby.Way.BLUETOOTH, "Bluetooth is turned off.")
+        a.nearby.sawOtherKey()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("it has another family key", substring = true).fetchSemanticsNodes().size == 2 }
         compose.waitForIdle()
         saveScreen(compose, "messages_nearby")
         a.nearby.problem(com.example.nearby.Way.BLUETOOTH, "")

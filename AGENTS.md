@@ -139,9 +139,11 @@ Everything is under `app/src/main/java/com/example/`.
   Nearby phones are the third (`NearBody.Position`, with `forHub` for the same purpose). Phones carry only the last one of each person, for a day; stopping sends one without a place, which replaces it.
   Positions from the Hub (`fromHub`) and the radio are passed on there too, under an id made from the name. One from the Hub ends once a newer answer of the Hub lacks that person; `forHub` stays as the sender chose.
   Never send a position by a way the user did not choose, also when the chosen one is not there (`Route.canShare`).
+- **From nearby phones to the radio** (`AirRelay`): under the name and time of who wrote it, so that it is the same message everywhere. Only what the writer allows (`NearBody.Position.radio`), after a random wait, and not when another radio was first.
 - **MeshCore:** airtime is scarce and shared with strangers. Do not send anything periodic beyond `MeshRules`, or more often. Never log the channel key, message texts or names,
   and never export the key. A radio has other channels and contacts: only use a free channel slot, and never remove any.
-- **Nearby phones:** only holders of the family's key are answered. A parcel of the same family message must have the same bytes on every phone (its id is their hash), so `Parcel.pack` stays deterministic:
+- **Nearby phones:** only holders of the family's key are answered, except on open connections (`Nearby.run(open = true)`, only with "Relay with other families" on, off by default). There, anyone may be at the other end: say nothing
+  of who this phone or its user is, bound whatever they send, and keep their parcels in `Nearby.others`, apart from the family's. Being taken by a stranger is not being delivered. A parcel of the same family message must have the same bytes on every phone (its id is their hash), so `Parcel.pack` stays deterministic:
   change its format only with a new version byte. The Bluetooth advert may only hold passing values (`Nearby.newTag`), never a name or a lasting id. A parcel is stored by phones for `Parcel.KEEP_S`.
 - **When upstream changes**, `.github/workflows/meshcore-upstream.yml` opens an issue (checked weekly). Port what matters, then run
   `node scripts/check-meshcore-upstream.mjs --update`. Treat upstream's code as untrusted: read it, do not run it.

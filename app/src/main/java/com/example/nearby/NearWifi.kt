@@ -50,6 +50,7 @@ class NearWifi(private val context: Context, private val nearby: Nearby) {
                 val why = when {
                     !NearSupport.allowed(context, Way.WIFI) -> NearSupport.NOT_ALLOWED
                     wifi?.isWifiEnabled == false -> "Wi-Fi is turned off."
+                    NearSupport.needsLocation(context, Way.WIFI) -> NearSupport.LOCATION_OFF
                     // Such as casting to a television.
                     group != null && group.networkName != name -> "Something else uses Wi-Fi Direct now."
                     else -> ""

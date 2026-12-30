@@ -55,7 +55,7 @@ sealed class NearBody {
     class Hello(val dev: String, val name: String, val pub: ByteArray) : NearBody()
     /** Where the phone [dev], [name]'s, is; without a [spot], it no longer shares that. [forHub]: whether whoever reaches the Hub may pass it on.
      * [fromHub]: another phone read it there, so it ends when the Hub no longer has it; then, or when it was heard by radio, [dev] stands for the person and not for a phone. */
-    class Position(val dev: String, val name: String, val forHub: Boolean, val spot: Spot?, val fromHub: Boolean = false) : NearBody()
+    class Position(val dev: String, val name: String, val forHub: Boolean, val spot: Spot?, val fromHub: Boolean = false, /** Whether a radio may carry it on. */ val radio: Boolean = false) : NearBody()
     /** [acc] in metres, when known. [time]: seconds. */
     class Spot(val lat: Double, val lon: Double, val acc: Double?, val time: Long)
 }
@@ -125,8 +125,8 @@ object Parcel {
                 is NearBody.Position -> {
                     writeByte(5); writeUTF(b.dev); writeUTF(b.name); writeBoolean(b.forHub); writeBoolean(b.spot != null)
                     b.spot?.let { writeDouble(it.lat); writeDouble(it.lon); writeDouble(it.acc ?: Double.NaN); writeLong(it.time) }
-                    // Version 1.63 does not write it, and does not look at it.
-                    writeBoolean(b.fromHub)
+                    // Older versions do not write these, and do not look at them.
+                    writeBoolean(b.fromHub); writeBoolean(b.radio)
                 }
             }
         }
@@ -142,7 +142,7 @@ object Parcel {
                 2 -> NearBody.Box(readUTF(), readUTF(), bytes(), (0 until readUnsignedByte()).associate { readUTF() to bytes() }, rest())
                 3 -> NearBody.Got(readUTF(), readUTF())
                 4 -> NearBody.Hello(readUTF(), readUTF(), bytes())
-                5 -> NearBody.Position(readUTF(), readUTF(), readBoolean(), if (readBoolean()) NearBody.Spot(readDouble(), readDouble(), readDouble().takeIf { it.isFinite() && it >= 0 }, readLong()) else null, raw.available() > 0 && readBoolean())
+                5 -> NearBody.Position(readUTF(), readUTF(), readBoolean(), if (readBoolean()) NearBody.Spot(readDouble(), readDouble(), readDouble().takeIf { it.isFinite() && it >= 0 }, readLong()) else null, raw.available() > 0 && readBoolean(), raw.available() > 0 && readBoolean())
                 else -> throw IOException("From a newer version of Ready")
             }
         }
@@ -150,7 +150,7 @@ object Parcel {
 }
 
 /** The parcels this phone carries, one file each, and pieces of those still arriving. */
-class ParcelStore(private val dir: File, private val maxBytes: Long = 200L * 1024 * 1024) {
+class ParcelStore(private val dir: File, private val maxBytes: Long = 200L * 1024 * 1024, private val keepS: Long = Parcel.KEEP_S, private val most: Int = Parcel.MAX, private val aheadS: Long = 2 * 86400L) {
     private val all = HashMap<String, Offer>()
     /** Older ones were dropped for lack of room: not taken again. */
     private var floor = 0L
@@ -159,7 +159,7 @@ class ParcelStore(private val dir: File, private val maxBytes: Long = 200L * 102
         dir.mkdirs()
         for (f in dir.listFiles().orEmpty()) {
             if (NAME.matches(f.name)) runCatching { all[f.name] = Offer(f.name, f.length().toInt(), Parcel.created(f.inputStream().use { i -> ByteArray(5).also { DataInputStream(i).readFully(it) } })) }.onFailure { f.delete() }
-            else if (System.currentTimeMillis() - f.lastModified() > Parcel.KEEP_S * 1000) f.delete()
+            else if (System.currentTimeMillis() - f.lastModified() > keepS * 1000) f.delete()
         }
         prune()
     }
@@ -169,10 +169,8 @@ class ParcelStore(private val dir: File, private val maxBytes: Long = 200L * 102
     fun file(id: String) = File(dir, id)
     private fun part(id: String) = File(dir, "$id.part")
 
-    @Synchronized fun wants(o: Offer): Boolean {
-        val now = System.currentTimeMillis() / 1000
-        return NAME.matches(o.id) && o.id !in all && o.size in 33..Parcel.MAX && o.created > maxOf(floor, now - Parcel.KEEP_S) && o.created < now + 2 * 86400
-    }
+    @Synchronized fun wants(o: Offer): Boolean = NAME.matches(o.id) && o.id !in all && o.created > floor && fits(o)
+    fun fits(o: Offer): Boolean { val now = System.currentTimeMillis() / 1000; return o.size in 33..most && o.created > now - keepS && o.created < now + aheadS }
 
     /** Its id. */
     @Synchronized fun add(bytes: ByteArray): String {
@@ -182,6 +180,8 @@ class ParcelStore(private val dir: File, private val maxBytes: Long = 200L * 102
     }
 
     @Synchronized fun remove(id: String) { all.remove(id); file(id).delete(); part(id).delete() }
+
+    @Synchronized fun clear() { all.clear(); floor = 0; dir.listFiles().orEmpty().forEach { it.delete() } }
 
     fun arrived(id: String) = part(id).length().toInt()
 
@@ -196,7 +196,7 @@ class ParcelStore(private val dir: File, private val maxBytes: Long = 200L * 102
     }
 
     @Synchronized fun prune() {
-        val oldest = System.currentTimeMillis() / 1000 - Parcel.KEEP_S
+        val oldest = System.currentTimeMillis() / 1000 - keepS
         all.values.filter { it.created <= oldest }.forEach { remove(it.id) }
         var total = all.values.sumOf { it.size.toLong() }
         for (o in all.values.sortedBy { it.created }) { if (total <= maxBytes) break; total -= o.size; floor = o.created; remove(o.id) }

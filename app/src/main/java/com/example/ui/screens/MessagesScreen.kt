@@ -127,8 +127,11 @@ class MessagesActions(
     val setRoute: suspend (Route) -> Unit = {},
     /** Bluetooth, Wi-Fi Direct. */
     val setNearby: suspend (Boolean, Boolean) -> Unit = { _, _ -> },
+    val setNearRelay: suspend (Boolean) -> Unit = {},
     val onToast: (String) -> Unit = {}
 )
+
+private const val OTHER_KEY = "A phone with Ready is near, but it has another family key. If it is your family's, open Nearby phones on both: show the key on one and type it on the other."
 
 private fun clock(time: Long): String {
     val day = DateFormat.getDateInstance(DateFormat.MEDIUM)
@@ -170,6 +173,7 @@ fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<Str
     var nearSheet by rememberSaveable { mutableStateOf(false) }
     val peers by messenger.nearby.peers.collectAsState()
     val nearProblems by messenger.nearby.problems.collectAsState()
+    val otherKey by messenger.nearby.otherKey.collectAsState()
 
     // While the page is on screen, what is new on the Hub shows within seconds.
     LifecycleResumeEffect(chat) {
@@ -189,7 +193,7 @@ fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<Str
         Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
             val c = chat
             if (c != null && s.ready) ChatPane(messenger, c, s, hubConfigured, chats.find { it.chat == c }, actions, onRadio = { radioSheet = true }, onNearby = { nearSheet = true })
-            else ChatList(s, chats, people, radio, hub, hubConfigured, names, peers, nearProblems, actions, onOpen = { chat = it }, onRadio = { radioSheet = true }, onNearby = { nearSheet = true })
+            else ChatList(s, chats, people, radio, hub, hubConfigured, names, peers, nearProblems, otherKey > 0, actions, onOpen = { chat = it }, onRadio = { radioSheet = true }, onNearby = { nearSheet = true })
         }
     }
     if (radioSheet) RadioSheet(messenger, s, radio, hubConfigured, actions) { radioSheet = false }
@@ -204,7 +208,7 @@ private fun chatTitle(chat: String, chats: List<ChatInfo>, people: List<Person>,
 @Composable
 private fun ChatList(
     s: MessagingSettings, chats: List<ChatInfo>, people: List<Person>, radio: RadioState, hub: HubMessaging, hubConfigured: Boolean, names: List<String>,
-    peers: List<NearPeer>, nearProblems: Map<Way, String>, actions: MessagesActions, onOpen: (String) -> Unit, onRadio: () -> Unit, onNearby: () -> Unit
+    peers: List<NearPeer>, nearProblems: Map<Way, String>, otherKey: Boolean, actions: MessagesActions, onOpen: (String) -> Unit, onRadio: () -> Unit, onNearby: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -248,6 +252,7 @@ private fun ChatList(
                         }
                         if (!s.near) ReadyBadge("OFF") else if (peers.isEmpty()) ReadyBadge("SEARCHING", ReadyTone.BLUE) else ReadyBadge("${peers.distinctBy { it.dev }.size} IN REACH", ReadyTone.GREEN)
                     }
+                    if (s.near && peers.isEmpty() && otherKey) Text(OTHER_KEY, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     if (s.near) nearProblems.values.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                     OutlinedButton(onNearby, Modifier.testTag("messages_nearby")) { Text(if (s.near) "Nearby phones" else "Use nearby phones") }
                 }
@@ -665,17 +670,33 @@ private fun NearbySheet(messenger: Messenger, s: MessagingSettings, peers: List<
                 }
             }
             if (refused) item { Text(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && asked == Way.BLUETOOTH || Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) "Allow \"Nearby devices\" for Ready in Android's settings to find phones." else "This version of Android needs precise location allowed to find phones. Ready does not use it for anything else here.", color = MaterialTheme.colorScheme.error) }
+            if (s.nearBluetooth) item {
+                val strangers by messenger.nearby.strangers.collectAsState()
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Relay with other families", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Any phone near you that has this on carries your family's sealed messages and positions farther, and yours carries theirs. Nobody can read what they carry or see whose it is. Uses more battery and up to 50 MB. Large files stay within the family.",
+                            style = MaterialTheme.typography.bodySmall, color = muted
+                        )
+                        if (s.relays && strangers > 0) Text(if (strangers == 1) "Connected to 1 phone of others" else "Connected to $strangers phones of others", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(s.nearRelay, { on -> scope.launch { actions.setNearRelay(on) } }, Modifier.testTag("nearby_relay"))
+                }
+            }
             if (s.near) item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("In reach now", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
                     if (peers.isEmpty()) Text("Nobody yet. It can take a minute after phones come near.", style = MaterialTheme.typography.bodyMedium, color = muted)
+                    val otherKey by messenger.nearby.otherKey.collectAsState()
+                    if (peers.isEmpty() && otherKey > 0) Text(OTHER_KEY, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                     for ((_, same) in peers.groupBy { it.dev }) Text("${same.first().name.ifBlank { "A phone" }} · ${same.joinToString { it.way.label }}")
                 }
             }
             item { FamilyKey(messenger, s, hubConfigured, actions) }
             item {
                 Text(
-                    "Only phones with your family's key can take part, and a message to one person can be read only by that person's phone, even when others carry it. Undelivered messages are kept for a week. This does not connect to other apps such as Bitchat.",
+                    "Only phones with your family's key can read anything, and a message to one person can be read only by that person's phone, even when others carry it. Undelivered messages are kept for a week. This does not connect to other apps such as Bitchat.",
                     style = MaterialTheme.typography.bodySmall, color = muted
                 )
             }

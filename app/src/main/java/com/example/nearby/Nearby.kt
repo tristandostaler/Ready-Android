@@ -85,6 +85,9 @@ data class NearPeer(val dev: String, val name: String, val way: Way)
 /**
  * Hands parcels from phone to phone. When two meet, each says what it carries and asks for what it lacks; what is new goes on to the others at once. So a message
  * crosses the family by any chain of phones, also one that someone carried from here to there.
+ *
+ * With [relay], phones of other families are links of that chain too. Such a connection is open to any phone with Ready ("open"): nothing on it says who anyone
+ * is, and the parcels stay sealed with their family's key. What this phone cannot open it carries in [others], apart from the family's own.
  */
 class Nearby(
     dir: File,
@@ -97,12 +100,28 @@ class Nearby(
     private val onTaken: (List<String>) -> Unit
 ) {
     val parcels = ParcelStore(dir)
-    private class Peer(val stream: NearStream, val secure: SecureStream, val dev: String, val initiator: String) {
+    /** What this phone carries for other families. Bounded, whatever strangers send. */
+    val others = ParcelStore(File(dir.parentFile, dir.name + "_others"), 50L * 1024 * 1024, OTHERS_S, OTHERS_MAX, 3600)
+    @Volatile var relay = false; private set
+    fun setRelay(on: Boolean) {
+        relay = on
+        if (on) return
+        synchronized(lock) { connected.filter { it.open } }.forEach { it.stream.close() }
+        others.clear()
+    }
+
+    /** [open]: a phone of any family. */
+    private class Peer(val stream: NearStream, val secure: SecureStream, val dev: String, val initiator: String, val open: Boolean) {
         @Volatile var name = ""
         @Volatile var tag = ""
         val since = System.nanoTime()
         @Volatile var heard = since
         val offers = HashMap<String, Offer>()
+        /** Those of its offers that it cannot read itself, as far as it says. */
+        val foreign = HashSet<String>()
+        /** When it last sent what it was asked for. */
+        @Volatile var gave = since
+        fun isForeign(id: String) = open || id in foreign
         val control = ArrayDeque<ByteArray>()
         /** What it asked for, and from where on. */
         val wants = HashMap<String, Int>()
@@ -115,7 +134,11 @@ class Nearby(
     private val refused = HashSet<String>()
 
     private val _peers = MutableStateFlow<List<NearPeer>>(emptyList())
+    /** The family's phones that are connected. */
     val peers: StateFlow<List<NearPeer>> = _peers
+    private val _strangers = MutableStateFlow(0)
+    /** How many phones of others are connected. */
+    val strangers: StateFlow<Int> = _strangers
     /** What keeps a way from working. */
     val problems = MutableStateFlow<Map<Way, String>>(emptyMap())
     fun problem(way: Way, text: String) = problems.update { if (text.isEmpty()) it - way else it + (way to text) }
@@ -127,17 +150,32 @@ class Nearby(
     @Volatile var tag = ""; private set
     suspend fun newTag(): String {
         tag = NearCrypto.random(6).hex()
-        val f = meFrame()
-        synchronized(lock) { connected.forEach { say(it, f) } }
+        val f = meFrame(false); val o = meFrame(true)
+        synchronized(lock) { connected.forEach { say(it, if (it.open) o else f) } }
         return tag
     }
     fun mark(tag: String) = NearCrypto.mac(NearCrypto.derive(family(), "mark"), tag.toByteArray()).copyOf(4).hex()
     fun isConnected(tag: String) = synchronized(lock) { connected.any { it.tag == tag && it.stream.way == Way.BLUETOOTH } }
     fun count(way: Way) = synchronized(lock) { connected.count { it.stream.way == way } }
+    /** When a phone was last seen that has another family's key; 0 when not lately. It may be the family's own, without the key typed in. */
+    val otherKey = MutableStateFlow(0L)
+    fun sawOtherKey() { otherKey.value = System.currentTimeMillis() }
+    fun forgetOtherKey() { if (otherKey.value != 0L && System.currentTimeMillis() - otherKey.value !in 0..120_000) otherKey.value = 0 }
+
+    /** Ends the connection to another family's phone that has been there longest and quiet for [quietMs]. False when there is none. */
+    fun makeRoom(quietMs: Long): Boolean {
+        val now = System.nanoTime()
+        val p = synchronized(lock) { connected.filter { it.open && now - maxOf(it.since, it.gave) >= quietMs * 1_000_000 }.minByOrNull { it.since } } ?: return false
+        p.stream.close()
+        return true
+    }
     fun family() = families().first()
 
     fun keyChanged() {
         synchronized(lock) { refused.clear(); connected.toList() }.forEach { it.stream.close() }
+        otherKey.value = 0
+        // Some of it may be readable now: it is asked for again.
+        others.clear()
         keyChanges.update { it + 1 }
     }
 
@@ -151,17 +189,23 @@ class Nearby(
     }
 
     private fun offer(id: String, from: Peer?) {
-        val o = parcels[id] ?: return
-        val f = have(listOf(o))
-        synchronized(lock) { connected.forEach { if (it !== from && id !in it.offers) say(it, f) } }
+        val own = parcels[id]
+        val o = own ?: others[id] ?: return
+        val f = have(listOf(o), own == null); val open = have(listOf(o), true)
+        val fits = others.fits(o)
+        synchronized(lock) { connected.forEach { if (it !== from && id !in it.offers && (!it.open || fits)) say(it, if (it.open) open else f) } }
     }
+    /** Where [id] is, when [p] may have it. */
+    private fun shelf(p: Peer, id: String): Pair<ParcelStore, Offer>? =
+        parcels[id]?.takeIf { !p.open || others.fits(it) }?.let { parcels to it } ?: others[id]?.let { others to it }
 
     private fun say(p: Peer, frame: ByteArray) { synchronized(lock) { p.control.addLast(frame) }; p.wake.trySend(Unit) }
 
     // ---------------- one connection ----------------
 
-    /** Talks to the phone at the other end until it is gone. */
-    suspend fun run(stream: NearStream) {
+    /** Talks to the phone at the other end until it is gone. [open]: it may be anyone's. */
+    suspend fun run(stream: NearStream, open: Boolean = false) {
+        if (open && !relay) { stream.close(); return }
         var peer: Peer? = null
         try {
             coroutineScope {
@@ -169,24 +213,27 @@ class Nearby(
                 val closer = launch { try { awaitCancellation() } finally { stream.close() } }
                 val hurry = launch { delay(15_000); stream.close() }
                 val p = withContext(Dispatchers.IO) {
-                    val secure = SecureStream.open(stream, family())
-                    secure.send(meFrame())
+                    val secure = SecureStream.open(stream, if (open) OPEN else family())
+                    val hello = meFrame(open)
+                    secure.send(hello)
                     // Another family's phone fails here.
                     val f = DataInputStream(ByteArrayInputStream(secure.receive()))
                     if (f.readByte().toInt() != ME) throw IOException("Not a greeting")
                     val dev = f.readUTF()
-                    val mine = me().first
+                    val mine = if (open) tag else me().first
                     if (dev == mine) throw IOException("This phone itself")
-                    Peer(stream, secure, dev, if (stream.outgoing) mine else dev).apply { name = f.readUTF(); tag = f.readUTF() }
+                    Peer(stream, secure, dev, if (stream.outgoing) mine else dev, open).apply { name = f.readUTF(); tag = f.readUTF() }
                 }
                 hurry.cancel()
                 if (join(p)) {
                     peer = p
                     onBusy()
                     parcels.prune()
-                    parcels.list().chunked(1000).forEach { say(p, have(it)) }
+                    others.prune()
+                    if (!open) parcels.list().chunked(1000).forEach { say(p, have(it, false)) }
+                    (if (open) parcels.list().filter(others::fits) + others.list() else others.list()).chunked(1000).forEach { say(p, have(it, true)) }
                     val writer = launch(Dispatchers.IO) { try { write(p) } catch (e: IOException) { stream.close() } }
-                    val watch = launch { while (true) { delay(15_000); if (System.nanoTime() - p.heard > 90_000_000_000L) stream.close() } }
+                    val watch = launch { while (true) { delay(15_000); if (System.nanoTime() - p.heard > 90_000_000_000L || p.open && stalls(p)) stream.close() } }
                     try { withContext(Dispatchers.IO) { while (isActive) heard(p, p.secure.receive()) } } finally { stream.close(); writer.cancel(); watch.cancel(); closer.cancel() }
                 }
                 closer.cancel()
@@ -197,9 +244,13 @@ class Nearby(
         }
     }
 
+    /** It offered something and does not give it, which keeps others from being asked. */
+    private fun stalls(p: Peer) = synchronized(lock) { asked.values.any { it === p } } && System.nanoTime() - p.gave > 60_000_000_000L
+
     private fun join(p: Peer): Boolean {
         val old = synchronized(lock) {
-            val same = connected.find { it.dev == p.dev && it.stream.way == p.stream.way }
+            if (p.open && (!relay || connected.count { it.open && it.dev != p.dev } >= MOST_OPEN)) return false
+            val same = connected.find { it.dev == p.dev && it.open == p.open && it.stream.way == p.stream.way }
             // Both called each other at the same moment: both sides must keep the same one of the two. Otherwise the old one is dead.
             if (same != null && p.since - same.since < 10_000_000_000L && same.initiator < p.initiator) return false
             connected += p
@@ -216,7 +267,10 @@ class Nearby(
         askMissing()
     }
 
-    private fun show() { _peers.value = synchronized(lock) { connected.map { NearPeer(it.dev, it.name, it.stream.way) } }.distinct().sortedBy { it.name } }
+    private fun show() {
+        _strangers.value = synchronized(lock) { connected.count { it.open } }
+        _peers.value = synchronized(lock) { connected.filter { !it.open }.map { NearPeer(it.dev, it.name, it.stream.way) } }.distinct().sortedBy { it.name }
+    }
 
     private suspend fun write(p: Peer) {
         while (true) {
@@ -228,14 +282,15 @@ class Nearby(
 
     /** The next piece of the smallest thing it waits for: a text does not wait for a picture. */
     private fun chunk(p: Peer): ByteArray? {
-        val (id, from, o) = synchronized(lock) {
-            val (id, from) = p.wants.entries.minByOrNull { parcels[it.key]?.size ?: 0 }?.toPair() ?: return null
-            val o = parcels[id]
-            if (o == null || from !in 0 until o.size) { p.wants.remove(id); return frame(GONE) { writeUTF(id) } }
-            Triple(id, from, o)
+        val (id, from, found) = synchronized(lock) {
+            val (id, from) = p.wants.entries.minByOrNull { shelf(p, it.key)?.second?.size ?: 0 }?.toPair() ?: return null
+            val found = shelf(p, id)
+            if (found == null || from !in 0 until found.second.size) { p.wants.remove(id); return frame(GONE) { writeUTF(id) } }
+            Triple(id, from, found)
         }
+        val (store, o) = found
         val data = ByteArray(minOf(CHUNK, o.size - from))
-        try { RandomAccessFile(parcels.file(id), "r").use { it.seek(from.toLong()); it.readFully(data) } } catch (_: IOException) { synchronized(lock) { p.wants.remove(id) }; return frame(GONE) { writeUTF(id) } }
+        try { RandomAccessFile(store.file(id), "r").use { it.seek(from.toLong()); it.readFully(data) } } catch (_: IOException) { synchronized(lock) { p.wants.remove(id) }; return frame(GONE) { writeUTF(id) } }
         // Unless it was asked for anew in between.
         synchronized(lock) { if (p.wants[id] == from) { if (from + data.size >= o.size) p.wants.remove(id) else p.wants[id] = from + data.size } }
         onBusy()
@@ -250,50 +305,82 @@ class Nearby(
         if (kind != PING && kind != PONG) onBusy()
         when (kind) {
             ME -> { f.readUTF(); p.name = f.readUTF(); p.tag = f.readUTF(); show() }
-            HAVE -> {
+            HAVE, HAVE_FOREIGN -> {
                 val offers = List(f.readUnsignedShort()) { Offer(f.readUTF(), f.readInt(), f.readInt().toLong() and 0xFFFFFFFFL) }
-                synchronized(lock) { offers.forEach { p.offers[it.id] = it } }
-                offers.map { it.id }.filter { parcels[it] != null }.takeIf { it.isNotEmpty() }?.let(onTaken)
+                val foreign = p.open || kind == HAVE_FOREIGN
+                synchronized(lock) {
+                    offers.forEach { p.offers[it.id] = it; if (foreign) p.foreign += it.id else p.foreign -= it.id }
+                    if (p.open && p.offers.size > MOST_OFFERS) throw IOException("Too much")
+                }
+                // A phone of another family has it: that is not yet anyone it is for.
+                if (!foreign) offers.map { it.id }.filter { parcels[it] != null }.takeIf { it.isNotEmpty() }?.let(onTaken)
                 askMissing()
             }
-            WANT -> { val id = f.readUTF(); val from = f.readInt(); synchronized(lock) { p.wants[id] = from }; p.wake.trySend(Unit) }
+            WANT -> { val id = f.readUTF(); val from = f.readInt(); synchronized(lock) { p.wants[id] = from; if (p.open && p.wants.size > MOST_OFFERS) throw IOException("Too much") }; p.wake.trySend(Unit) }
             DATA -> {
                 val id = f.readUTF(); val from = f.readInt()
                 val o = synchronized(lock) { p.offers[id]?.takeIf { asked[id] === p } } ?: return
-                if (from != parcels.arrived(id)) return
-                val whole = parcels.piece(o, ByteArray(raw.available()).also(f::readFully)) ?: return
+                val store = if (p.isForeign(id)) others else parcels
+                if (from != store.arrived(id)) return
+                p.gave = System.nanoTime()
+                val whole = store.piece(o, ByteArray(raw.available()).also(f::readFully)) ?: return
                 took(p, o, whole)
             }
-            GOT -> onTaken(listOf(f.readUTF()))
+            GOT -> if (!p.open) onTaken(listOf(f.readUTF()))
             GONE -> { val id = f.readUTF(); synchronized(lock) { p.offers.remove(id); if (asked[id] === p) asked.remove(id) }; askMissing() }
-            PING -> say(p, byteArrayOf(PONG.toByte()))
+            PING -> if (synchronized(lock) { p.control.size } < 1000) say(p, byteArrayOf(PONG.toByte()))
         }
     }
 
     private suspend fun took(p: Peer, o: Offer, bytes: ByteArray) {
         val body = Parcel.open(families(), bytes)
+        if (p.isForeign(o.id)) {
+            // Also the pieces of one that turns out to be the family's.
+            others.remove(o.id)
+            if (body == null) {
+                val fits = relay && others.fits(Offer(o.id, bytes.size, Parcel.created(bytes)))
+                if (fits) others.add(bytes)
+                synchronized(lock) { if (!fits) refused += o.id; asked.remove(o.id) }
+                if (fits) offer(o.id, p)
+                return
+            }
+        }
         // Carried first, so that what comes of it finds it here.
         parcels.add(bytes)
         val useful = body != null && onParcel(o.id, body, Parcel.created(bytes))
         if (!useful) { synchronized(lock) { refused += o.id }; parcels.remove(o.id) }
         synchronized(lock) { asked.remove(o.id) }
-        if (useful) { say(p, frame(GOT) { writeUTF(o.id) }); offer(o.id, p) }
+        if (useful) { if (!p.open) say(p, frame(GOT) { writeUTF(o.id) }); offer(o.id, p) }
     }
 
     /** Asks for everything that someone here has and this phone does not, once each. Wi-Fi is faster. */
     private fun askMissing() {
         synchronized(lock) {
-            for (p in connected.sortedByDescending { it.stream.way == Way.WIFI }) for (o in p.offers.values)
-                if (o.id !in asked && o.id !in refused && parcels.wants(o)) { asked[o.id] = p; say(p, frame(WANT) { writeUTF(o.id); writeInt(parcels.arrived(o.id)) }) }
+            for (p in connected.sortedByDescending { (if (it.open) 0 else 2) + (if (it.stream.way == Way.WIFI) 1 else 0) }) for (o in p.offers.values) {
+                val foreign = p.isForeign(o.id)
+                // A stranger must not keep the family from giving it.
+                if (asked[o.id]?.let { !it.open || p.open } == true || o.id in refused || parcels[o.id] != null) continue
+                if (if (foreign) !relay || !others.wants(o) else !parcels.wants(o)) continue
+                if (asked.values.none { it === p }) p.gave = System.nanoTime()
+                asked[o.id] = p
+                say(p, frame(WANT) { writeUTF(o.id); writeInt((if (foreign) others else parcels).arrived(o.id)) })
+            }
         }
     }
 
-    private suspend fun meFrame(): ByteArray = me().let { (dev, name) -> frame(ME) { writeUTF(dev); writeUTF(name); writeUTF(tag) } }
-    private fun have(all: List<Offer>) = frame(HAVE) { writeShort(all.size); all.forEach { writeUTF(it.id); writeInt(it.size); writeInt(it.created.toInt()) } }
+    /** To strangers: only what this phone calls itself over Bluetooth for now. */
+    private suspend fun meFrame(open: Boolean): ByteArray = (if (open) tag to "" else me()).let { (dev, name) -> frame(ME) { writeUTF(dev); writeUTF(name); writeUTF(tag) } }
+    private fun have(all: List<Offer>, foreign: Boolean) = frame(if (foreign) HAVE_FOREIGN else HAVE) { writeShort(all.size); all.forEach { writeUTF(it.id); writeInt(it.size); writeInt(it.created.toInt()) } }
     private inline fun frame(kind: Int, fill: DataOutputStream.() -> Unit): ByteArray = ByteArrayOutputStream().also { DataOutputStream(it).run { writeByte(kind); fill() } }.toByteArray()
 
-    private companion object {
-        const val ME = 1; const val HAVE = 2; const val WANT = 3; const val DATA = 4; const val GOT = 5; const val PING = 6; const val PONG = 7; const val GONE = 8
-        const val CHUNK = 8192
+    companion object {
+        const val MOST_OPEN = 3
+        private const val ME = 1; private const val HAVE = 2; private const val WANT = 3; private const val DATA = 4; private const val GOT = 5; private const val PING = 6; private const val PONG = 7; private const val GONE = 8; private const val HAVE_FOREIGN = 9
+        private const val CHUNK = 8192
+        /** The key of open connections. Everyone knows it: it only makes them look like the others. */
+        private val OPEN = "Ready, phones of any family".toByteArray()
+        private const val OTHERS_S = 2 * 86400L
+        private const val OTHERS_MAX = 256 * 1024
+        private const val MOST_OFFERS = 50_000
     }
 }
