@@ -89,6 +89,8 @@ message to one person can be read only by that person's phones, also while other
 
 While **Share my position** is on, your position goes this way too: every 5 minutes, or every minute while you move. Phones carry only your last one, for up to a day,
 and are told when you stop sharing. Under **People** on the map you can choose to use only nearby phones, or not to use them. Every phone needs version 1.63 or later for this.
+Phones also pass on where others are, as they got it from the Hub or by radio (version 1.64 or later), so people without either still see everyone. This includes those who
+chose to share only through the Hub or only by MeshCore: it stays within the family's key, and a position kept off the Hub stays off it.
 
 It does not connect to Bitchat or other apps.
 
@@ -99,7 +101,7 @@ Your plan is stored on the phone. The app contacts:
 - **your Hub**, if you connect one. It receives your exact position only while **Share my position** is on (off by default), and the messages you send through it;
 - **your MeshCore radio**, if you connect one. It sends your messages and, while **Share my position** is on, your exact position, encrypted for the family's
   channel or for one person. Whoever has the channel's key can read them;
-- **nearby phones**, if you turn them on. They exchange encrypted messages and, while **Share my position** is on, your exact position with phones that have your family's key. Others nearby can notice over Bluetooth that a phone uses Ready, and see the name of its Wi-Fi Direct network, but not whose it is or what it says;
+- **nearby phones**, if you turn them on. They exchange encrypted messages and, while **Share my position** is on, your exact position with phones that have your family's key, and pass on the positions of others. Others nearby can notice over Bluetooth that a phone uses Ready, and see the name of its Wi-Fi Direct network, but not whose it is or what it says;
 - **OpenStreetMap**, for map tiles and address searches;
 - **OpenTopoMap** and **Esri**, for map tiles, only while you view their maps;
 - **the Kiwix catalogue**, and the site of each file you choose to preview or download, if you use the library;

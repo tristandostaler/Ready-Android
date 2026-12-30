@@ -724,7 +724,7 @@ class Messenger(
 
     private suspend fun heard(chat: String, channel: String, from: String, text: String, time: Long) {
         if (chat == Chats.FAMILY) MeshPlace.parse(text)?.takeIf { it.position }?.let { p ->
-            if (from.isNotBlank()) setPosition(from, HeardPosition(from, p.lat, p.lon, p.acc, minOf(time * 1000, System.currentTimeMillis())), p.forHub)
+            if (from.isNotBlank()) setPosition(from, HeardPosition(from, p.lat, p.lon, p.acc, minOf(time * 1000, System.currentTimeMillis())).also { h -> if (passesOn(from)) near.passOn(h, p.forHub, fromHub = false) }, p.forHub)
             return
         }
         keep(chat, if (chat == Chats.FAMILY) "Family" else channel.ifEmpty { "Channel" }, from.ifBlank { "?" }, text, time)
@@ -759,7 +759,10 @@ class Messenger(
                 val out = files.entries.find { (id, _) -> store.byId(id)?.let { (it.file?.tag ?: it.uid.take(8)) == p.id && it.chat == chat } == true }?.value
                 if (out != null) { p.indexes.filter { it < out.total }.forEach { out.left.add(it) }; meshWake.trySend(Unit) } else reader.othersAsked(p.id, now)
             }
-            is MeshFiles.Packet.Stopped -> if (chat == Chats.FAMILY) setPosition(p.name, null, true)
+            is MeshFiles.Packet.Stopped -> if (chat == Chats.FAMILY) {
+                setPosition(p.name, null, true)
+                if (p.name.isNotBlank() && passesOn(p.name)) near.passOnStop(p.name)
+            }
             is MeshFiles.Packet.Hello -> if (chat == Chats.FAMILY && p.name.isNotBlank() && p.key != s.self.key) {
                 val known = directory()
                 val old = known.find { MessageIds.personKey(it.name) == MessageIds.personKey(p.name) }
@@ -857,6 +860,13 @@ class Messenger(
     private val near = NearbyMessages(store, scope, prefs, ::channelKey, { chat, title, from, text, time, file, parcel -> keep(chat, title, from, text, time, file, parcel) }, ::setPosition)
     /** The phones of the family within reach, and what they carry for each other. `NearbyService` connects them. */
     val nearby get() = near.nearby
+    private suspend fun passesOn(name: String) = prefs.get().let { it.near && it.ready && MessageIds.personKey(it.name) != MessageIds.personKey(name) }
+    /** The Hub, asked at [asked], says that [people] are there: nearby phones learn it too, and who is gone. */
+    suspend fun hubPeople(people: List<PersonPosition>, asked: Long) {
+        for (p in people.sortedByDescending { it.at }.distinctBy { MessageIds.personKey(it.name) })
+            if (p.name.isNotBlank() && passesOn(p.name)) near.passOn(HeardPosition(p.name, p.lat, p.lon, p.acc, minOf(p.at, System.currentTimeMillis())), forHub = false, fromHub = true)
+        near.endOthers(people.map { MessageIds.personKey(it.name) }.toSet(), asked)
+    }
     /** After a change of its settings. */
     suspend fun nearbyChanged() = withContext(Dispatchers.IO) { if (!prefs.get().near) store.forgetNear(); near.kick() }
 

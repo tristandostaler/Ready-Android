@@ -16,6 +16,7 @@ import com.example.data.repository.HubVault
 import com.example.data.repository.MessageIds
 import com.example.data.repository.Messenger
 import com.example.data.repository.NearRules
+import com.example.data.repository.PersonPosition
 import com.example.data.repository.PositionFix
 import com.example.data.repository.Route
 import com.example.mesh.FakeAir
@@ -302,6 +303,72 @@ class NearbyTest {
         assertFalse(a.m.offerNearby(fix, byHub = false, now = true))
         a.m.stopPosition()
         until("gone from the Hub") { id !in h.people }
+    }
+
+    @Test
+    fun positionsFromTheHubAndTheRadioArePassedOn() = runBlocking {
+        fun person(name: String, lat: Double, at: Long) = PersonPosition("device-$name", name, lat, -73.5, 5.0, null, at)
+        val air = FakeAir()
+        // Zoé and Kim reach the Hub, Sam has a radio, and Alex only nearby phones.
+        val a = Phone("Alex"); val b = Phone("Zoé", "http://127.0.0.1:1"); val k = Phone("Kim", "http://127.0.0.1:1")
+        val r = Phone("Sam", radio = FakeRadio(air, "Sam", 1)); val far = Phone("Dad", radio = FakeRadio(air, "Dad", 2), near = false)
+        listOf(b, k).forEach { it.reachable = false }
+        val now = System.currentTimeMillis() / 1000 * 1000
+        fun words(p: Phone) = p.m.nearby.parcels.list().count { o -> Parcel.open(listOf(KEY.unhex()), p.m.nearby.parcels.file(o.id).readBytes()) is NearBody.Position }
+        b.m.hubPeople(listOf(person("Mum", 45.1, now - 90_000), person("Zoé", 45.0, now), person("Alex", 45.0, now)), now)
+        assertEquals("Mum and Alex, not Zoé's own", 2, words(b))
+        meet(a, b); meet(b, k)
+        until("from the Hub") { a.where("Mum")?.lat == 45.1 && k.where("Mum") != null }
+        assertTrue("not one's own", a.m.positions.first().none { it.name == "Alex" })
+        // Both pass on the same: one parcel, and none for a step.
+        k.m.hubPeople(listOf(person("Mum", 45.1, now - 89_000)), now - 1)
+        delay(200)
+        assertEquals(1, k.m.positions.first().count { it.name == "Mum" })
+        assertEquals(2, words(k))
+        k.m.hubPeople(listOf(person("Mum", 45.2, now - 1000)), now - 1)
+        until("moved") { a.where("Mum")?.lat == 45.2 }
+        assertEquals(2, words(a))
+
+        // An answer from before it came says nothing; a later one without them ends it everywhere.
+        b.m.hubPeople(emptyList(), now - 60_000)
+        delay(200)
+        assertEquals(45.2, a.where("Mum")!!.lat, 0.0)
+        b.m.hubPeople(emptyList(), System.currentTimeMillis() + 1)
+        until("gone") { listOf(a, b, k).all { it.where("Mum") == null } }
+        // A slower phone does not bring them back.
+        k.m.hubPeople(listOf(person("Mum", 45.2, now - 1000)), now)
+        delay(300)
+        assertNull(a.where("Mum"))
+
+        // By radio, kept off the Hub or not, and the end of it.
+        for (p in listOf(r, far)) { scope.launch { p.m.runRadio(200) }; until("radio") { p.m.radio.value.status == com.example.data.repository.RadioState.Status.ON } }
+        delay(500)
+        meet(a, r)
+        assertTrue(far.m.offerPosition(PositionFix(46.0, -73.5, 8.0, now), byHub = false, now = true))
+        until("from the radio") { a.where("Dad")?.lat == 46.0 && b.where("Dad")?.lat == 46.0 }
+        // Ended by the radio, not by the Hub, which never had it.
+        b.m.hubPeople(emptyList(), System.currentTimeMillis() + 1)
+        delay(200)
+        assertEquals(46.0, a.where("Dad")!!.lat, 0.0)
+        far.m.stopPosition()
+        until("stopped") { listOf(a, b, k, r).all { it.where("Dad") == null } }
+    }
+
+    @Test
+    fun whoStopsIsForgottenAlsoWhereOthersPassedItOn() = runBlocking {
+        val a = Phone("Alex"); val b = Phone("Zoé"); val c = Phone("Sam")
+        val now = System.currentTimeMillis()
+        a.choices.value = a.choices.value.copy(positions = Route.HUB)
+        b.m.hubPeople(listOf(PersonPosition("device-Alex", "Alex", 45.0, -73.5, null, null, now - 5000)), now)
+        meet(b, c)
+        until("passed on") { c.where("Alex") != null }
+        a.m.stopPosition()
+        meet(a, b)
+        until("stopped") { c.where("Alex") == null }
+        // The Hub has not heard of it yet.
+        b.m.hubPeople(listOf(PersonPosition("device-Alex", "Alex", 45.0, -73.5, null, null, now - 5000)), System.currentTimeMillis())
+        delay(300)
+        assertNull(c.where("Alex"))
     }
 
     @Test

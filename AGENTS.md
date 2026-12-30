@@ -136,7 +136,8 @@ Everything is under `app/src/main/java/com/example/`.
   The one thing that sends it to the Hub, exact, is "Share my position" (`PositionShareService`), off until the user turns it on. Turning it off deletes it
   from the Hub, retried until the Hub answers. The choice and the device id are not in `PhoneTransfer`, so a new phone never starts sharing by itself.
   A MeshCore radio is the other way out, also only while sharing is on; `Route` says which is used. `r0` in a position sent by radio means that it must not be passed on to the Hub.
-  Nearby phones are the third (`NearBody.Position`, with `forHub` for the same purpose). Phones carry only the last one of each phone, for a day; stopping sends one without a place, which replaces it.
+  Nearby phones are the third (`NearBody.Position`, with `forHub` for the same purpose). Phones carry only the last one of each person, for a day; stopping sends one without a place, which replaces it.
+  Positions from the Hub (`fromHub`) and the radio are passed on there too, under an id made from the name. One from the Hub ends once a newer answer of the Hub lacks that person; `forHub` stays as the sender chose.
   Never send a position by a way the user did not choose, also when the chosen one is not there (`Route.canShare`).
 - **MeshCore:** airtime is scarce and shared with strangers. Do not send anything periodic beyond `MeshRules`, or more often. Never log the channel key, message texts or names,
   and never export the key. A radio has other channels and contacts: only use a free channel slot, and never remove any.

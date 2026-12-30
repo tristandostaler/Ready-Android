@@ -34,8 +34,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Finds the family's phones over Bluetooth and Wi-Fi Direct and keeps them connected, also while the app is closed. Off until the user turns it on. */
 class NearbyService : Service() {
@@ -57,7 +59,8 @@ class NearbyService : Service() {
             return START_NOT_STICKY
         }
         if (running?.isActive != true) running = scope.launch {
-            val messenger = FieldsteadRepository.get(applicationContext).messenger
+            val repository = FieldsteadRepository.get(applicationContext)
+            val messenger = repository.messenger
             val nearby = messenger.nearby
             // The phone may be asleep: keep it awake while something is on its way.
             nearby.onBusy = { wakeLock.acquire(10_000L) }
@@ -68,6 +71,16 @@ class NearbyService : Service() {
             }
             // What the Hub has is for those around as well, and what they say for the Hub.
             launch { while (true) { messenger.refresh(); delay(120_000L) } }
+            // Where people are, too: every minute for those in reach, else now and then for whoever comes next.
+            launch {
+                while (true) {
+                    if (ThemePreferences(applicationContext).getServerConfigSnapshot().isConfigured) repository.refreshPeople()
+                    val before = nearby.peers.value.size
+                    withTimeoutOrNull(if (before > 0) 60_000L else 300_000L) { nearby.peers.first { it.size > before } }
+                    // Phones that come and go do not make it ask all the time.
+                    delay(10_000L)
+                }
+            }
             combine(messenger.settings.map { it.nearBluetooth to it.nearWifi }.distinctUntilChanged(), nearby.keyChanges) { on, _ -> on }.collectLatest { (bluetooth, wifi) ->
                 coroutineScope {
                     if (bluetooth && NearSupport.bluetooth(applicationContext)) launch { NearBluetooth(applicationContext, nearby).run() }

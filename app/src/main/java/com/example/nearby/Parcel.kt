@@ -53,8 +53,9 @@ sealed class NearBody {
     class Got(val uid: String, val by: String) : NearBody()
     /** The phone [dev] is [name]'s, and has the public key [pub]. */
     class Hello(val dev: String, val name: String, val pub: ByteArray) : NearBody()
-    /** Where the phone [dev], [name]'s, is; without a [spot], it no longer shares that. [forHub]: whether whoever reaches the Hub may pass it on. */
-    class Position(val dev: String, val name: String, val forHub: Boolean, val spot: Spot?) : NearBody()
+    /** Where the phone [dev], [name]'s, is; without a [spot], it no longer shares that. [forHub]: whether whoever reaches the Hub may pass it on.
+     * [fromHub]: another phone read it there, so it ends when the Hub no longer has it; then, or when it was heard by radio, [dev] stands for the person and not for a phone. */
+    class Position(val dev: String, val name: String, val forHub: Boolean, val spot: Spot?, val fromHub: Boolean = false) : NearBody()
     /** [acc] in metres, when known. [time]: seconds. */
     class Spot(val lat: Double, val lon: Double, val acc: Double?, val time: Long)
 }
@@ -124,6 +125,8 @@ object Parcel {
                 is NearBody.Position -> {
                     writeByte(5); writeUTF(b.dev); writeUTF(b.name); writeBoolean(b.forHub); writeBoolean(b.spot != null)
                     b.spot?.let { writeDouble(it.lat); writeDouble(it.lon); writeDouble(it.acc ?: Double.NaN); writeLong(it.time) }
+                    // Version 1.63 does not write it, and does not look at it.
+                    writeBoolean(b.fromHub)
                 }
             }
         }
@@ -139,7 +142,7 @@ object Parcel {
                 2 -> NearBody.Box(readUTF(), readUTF(), bytes(), (0 until readUnsignedByte()).associate { readUTF() to bytes() }, rest())
                 3 -> NearBody.Got(readUTF(), readUTF())
                 4 -> NearBody.Hello(readUTF(), readUTF(), bytes())
-                5 -> NearBody.Position(readUTF(), readUTF(), readBoolean(), if (readBoolean()) NearBody.Spot(readDouble(), readDouble(), readDouble().takeIf { it.isFinite() && it >= 0 }, readLong()) else null)
+                5 -> NearBody.Position(readUTF(), readUTF(), readBoolean(), if (readBoolean()) NearBody.Spot(readDouble(), readDouble(), readDouble().takeIf { it.isFinite() && it >= 0 }, readLong()) else null, raw.available() > 0 && readBoolean())
                 else -> throw IOException("From a newer version of Ready")
             }
         }

@@ -2817,10 +2817,14 @@ class FieldsteadRepository(
         try {
             val cfg = themePreferences.getServerConfigSnapshot()
             if (!cfg.isConfigured || !_isNetworkOnline.value) throw ReadyApiException("Offline", isNetworkError = true)
+            val asked = System.currentTimeMillis()
             val answer = withHubSession(cfg) { c ->
                 apiClient.request(c, saveCookie, "/api/people$path", method, body = body?.toString()?.toRequestBody("application/json".toMediaType())) { it.body?.string().orEmpty() }
             }
-            snapshotDao.upsert(CachedSnapshotEntity(PEOPLE, answer, System.currentTimeMillis()))
+            val now = System.currentTimeMillis()
+            snapshotDao.upsert(CachedSnapshotEntity(PEOPLE, answer, now))
+            // Not from an answer that is no list: it would mean that nobody shares any more.
+            if (runCatching { JSONObject(answer).optJSONArray("people") }.getOrNull() != null) messenger.hubPeople(PeoplePositions.parse(answer, now), asked)
             _peopleError.value = ""
             Result.success(Unit)
         } catch (e: kotlinx.coroutines.CancellationException) {

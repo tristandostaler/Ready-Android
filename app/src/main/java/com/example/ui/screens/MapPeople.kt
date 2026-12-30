@@ -147,7 +147,7 @@ internal fun PeopleSheet(
                         items(sharing.names) { n -> FilterChip(name == n, { name = n }, { Text(n) }) }
                     }
                     Text(
-                        (if (sharing.hub) "Everyone who can open your Hub, in a browser or this app, will see exactly where this phone is until you turn this off, also while Ready is closed. It uses GPS all the time, which drains the battery faster. "
+                        (if (sharing.hub) "Everyone who can open your Hub, in a browser or this app, and your family's phones near them, will see exactly where this phone is until you turn this off, also while Ready is closed. It uses GPS all the time, which drains the battery faster. "
                         else "Everyone ${if (!sharing.near) "in the family's MeshCore channel" else if (sharing.radio) "with your family's key, by MeshCore or on phones nearby," else "whose phone has your family's key"} will see exactly where this phone is until you turn this off, also while Ready is closed. ") +
                             "Your last position stays visible for up to 24 hours when the phone goes quiet.",
                         style = MaterialTheme.typography.bodySmall, color = muted
@@ -197,6 +197,7 @@ internal fun PeopleSheet(
                                 else -> used.map { when (it) { Route.HUB -> "through the Hub"; Route.MESH -> "by MeshCore"; else -> "by nearby phones" } }
                                     .let { it.dropLast(1).joinToString(", ") + " and " + it.last() }.replaceFirstChar { it.uppercase() } + "."
                             },
+                            "Phones of the family that get it pass it on to those near them.".takeIf { Route.NEARBY !in used },
                             "MeshCore sends it every 10 minutes, or after 3 when you moved more than 500 m.".takeIf { Route.MESH in used },
                             "Nearby phones get it every 5 minutes, or every minute while you move, and carry it to the rest of the family.".takeIf { Route.NEARBY in used }
                         ).joinToString(" "),
