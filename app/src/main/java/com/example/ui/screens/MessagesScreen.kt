@@ -15,11 +15,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,12 +31,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -45,6 +50,10 @@ import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.outlined.AddReaction
+import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
@@ -82,9 +91,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -98,10 +109,13 @@ import com.example.data.local.MessagingSettings
 import com.example.data.local.Sent
 import com.example.data.repository.Chats
 import com.example.data.repository.HubMessaging
-import com.example.data.repository.MeshPlace
+import com.example.data.repository.Conversation
 import com.example.data.repository.Messenger
 import com.example.data.repository.Person
 import com.example.data.repository.RadioState
+import com.example.data.repository.Reaction
+import com.example.data.repository.RichMessages
+import com.example.data.repository.SharedPlace
 import com.example.data.repository.Route
 import com.example.mesh.BleLink
 import com.example.mesh.RadioAddress
@@ -152,6 +166,8 @@ private fun clock(time: Long): String {
     return (if (day.format(d) == day.format(Date())) "" else day.format(d) + " ") + DateFormat.getTimeInstance(DateFormat.SHORT).format(d)
 }
 
+private fun failed(m: ChatMessage) = m.mine && listOf(m.hub, m.mesh, m.near).let { all -> Sent.FAILED in all && Sent.CONFIRMED !in all }
+
 /** Android's page of the app's notifications; it also works after the question was refused, when Android no longer asks. */
 private fun notificationSettings(context: Context) =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -176,7 +192,12 @@ internal fun sentText(m: ChatMessage): String {
 
 /** Messages with the family, one person or a radio contact, by the Hub, by MeshCore and from phone to phone. */
 @Composable
-fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<String>, actions: MessagesActions, onBack: () -> Unit, startChat: String? = null, modifier: Modifier = Modifier) {
+fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<String>, actions: MessagesActions, onBack: () -> Unit, startChat: String? = null, modifier: Modifier = Modifier,
+    /** What the household has on the map. */
+    places: List<PlaceToSend> = emptyList(),
+    /** A place chosen on the map, for the next message. [onTaken]: it is in it. */
+    toSend: SharedPlace? = null, onTaken: () -> Unit = {}, onChooseOnMap: () -> Unit = {}, onSaveWaypoint: (SharedPlace) -> Unit = {}
+) {
     val context = LocalContext.current
     val settings by messenger.settings.collectAsState(null)
     val chats by messenger.chats.collectAsState(emptyList())
@@ -187,6 +208,9 @@ fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<Str
     // A notification of another conversation, tapped while this page is open.
     var started by rememberSaveable { mutableStateOf(startChat) }
     if (started != startChat) { started = startChat; chat = startChat }
+    var place by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<SharedPlace?>(null) }
+    fun setPlace(p: SharedPlace?) { place = p }
+    LaunchedEffect(toSend) { if (toSend != null) { setPlace(toSend); onTaken() } }
     var radioSheet by rememberSaveable { mutableStateOf(false) }
     var nearSheet by rememberSaveable { mutableStateOf(false) }
     val peers by messenger.nearby.peers.collectAsState()
@@ -210,8 +234,8 @@ fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<Str
     ) { inner ->
         Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
             val c = chat
-            if (c != null && s.ready) ChatPane(messenger, c, s, hubConfigured, chats.find { it.chat == c }, actions, onRadio = { radioSheet = true }, onNearby = { nearSheet = true })
-            else ChatList(s, chats, people, radio, hub, hubConfigured, names, peers, nearProblems, otherKey > 0, actions, onOpen = { chat = it }, onRadio = { radioSheet = true }, onNearby = { nearSheet = true })
+            if (c != null && s.ready) ChatPane(messenger, c, s, hubConfigured, chats.find { it.chat == c }, actions, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }, PlaceActions(place, ::setPlace, places, onChooseOnMap, onSaveWaypoint))
+            else ChatList(place, { setPlace(null) }, s, chats, people, radio, hub, hubConfigured, names, peers, nearProblems, otherKey > 0, actions, onOpen = { chat = it }, onRadio = { radioSheet = true }, onNearby = { nearSheet = true })
         }
     }
     if (radioSheet) RadioSheet(messenger, s, radio, hubConfigured, actions) { radioSheet = false }
@@ -225,7 +249,7 @@ private fun chatTitle(chat: String, chats: List<ChatInfo>, people: List<Person>,
 
 @Composable
 private fun ChatList(
-    s: MessagingSettings, chats: List<ChatInfo>, people: List<Person>, radio: RadioState, hub: HubMessaging, hubConfigured: Boolean, names: List<String>,
+    place: SharedPlace?, onDropPlace: () -> Unit, s: MessagingSettings, chats: List<ChatInfo>, people: List<Person>, radio: RadioState, hub: HubMessaging, hubConfigured: Boolean, names: List<String>,
     peers: List<NearPeer>, nearProblems: Map<Way, String>, otherKey: Boolean, actions: MessagesActions, onOpen: (String) -> Unit, onRadio: () -> Unit, onNearby: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -254,6 +278,15 @@ private fun ChatList(
             }
             return@LazyColumn
         }
+        place?.let { place -> item(key = "place") {
+            ReadyCard(Modifier.fillMaxWidth().testTag("messages_place")) {
+                Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Choose who to send ${place.label.ifEmpty { coords(place) }} to.", Modifier.weight(1f).padding(vertical = 12.dp))
+                    TextButton(onDropPlace) { Text("Cancel") }
+                }
+            }
+        } }
+
         if (!notified) item(key = "notifications_off") {
             ReadyCard(Modifier.fillMaxWidth().testTag("messages_notifications_off")) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -374,15 +407,20 @@ private fun ChatRow(c: ChatInfo, title: String, about: String, icon: androidx.co
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, hubConfigured: Boolean, info: ChatInfo?, actions: MessagesActions, onRadio: () -> Unit, onNearby: () -> Unit) {
+private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, hubConfigured: Boolean, info: ChatInfo?, actions: MessagesActions, onRadio: () -> Unit, onNearby: () -> Unit, places: PlaceActions) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val messages by remember(chat) { messenger.messages(chat) }.collectAsState(null)
+    val conversation by remember(chat) { messenger.conversation(chat) }.collectAsState(null as Conversation?)
+    val messages = conversation?.messages
+    val reactions = conversation?.reactions.orEmpty()
     val progress by messenger.progress.collectAsState()
-    var text by rememberSaveable(chat) { mutableStateOf("") }
+    var text by rememberSaveable(chat, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
     var busy by remember { mutableStateOf(false) }
     var attach by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf<ChatMessage?>(null) }
+    var reacting by remember { mutableStateOf<ChatMessage?>(null) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var emojis by rememberSaveable { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<ChatMessage?>(null) }
     var saving by remember { mutableStateOf<ChatMessage?>(null) }
     val onHub = Chats.onHub(chat)
@@ -395,6 +433,17 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
     val list = rememberLazyListState()
     val shown = messages.orEmpty().asReversed()
     LaunchedEffect(shown.firstOrNull()?.id) { if (shown.isNotEmpty()) { messenger.markRead(chat); if (shown.first().mine || list.firstVisibleItemIndex < 3) list.animateScrollToItem(0) } }
+
+    val canSend = route != Route.MESH || hasRadio
+    /** Between two people, one reacts to what the other wrote. In the radio's other channels, one's own may be known by another name. */
+    fun canReact(m: ChatMessage) = canSend && (chat == Chats.FAMILY || !m.mine)
+    fun react(m: ChatMessage, emoji: String) {
+        reacting = null; chosen = null
+        val own = reactions[m.id]?.find { it.mine }
+        scope.launch {
+            if (own?.emoji == emoji && failed(own.message)) messenger.retry(own.message) else messenger.react(m, emoji.takeIf { it != own?.emoji }, route)
+        }
+    }
 
     fun sendFile(uri: Uri?) {
         PhotoTrip.end()
@@ -415,7 +464,7 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
 
     Column(Modifier.fillMaxSize().widthIn(max = 840.dp).imePadding().navigationBarsPadding()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("chat_messages"), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(shown, key = { it.id }) { m -> Bubble(messenger, m, group = chat == Chats.FAMILY || chat.startsWith("c:"), progress[m.file?.tag ?: m.uid.take(8)], onPicture = { viewing = m }, onLong = { chosen = m }) }
+            items(shown, key = { it.id }) { m -> Bubble(messenger, m, group = chat == Chats.FAMILY || chat.startsWith("c:"), progress[m.file?.tag ?: m.uid.take(8)], reactions[m.id].orEmpty(), places, onReact = if (canReact(m)) ({ e -> if (e == null) reacting = m else react(m, e) }) else null, onPicture = { viewing = m }, onLong = { chosen = m }) }
             if (messages?.isEmpty() == true) item { Text("No messages yet.", Modifier.fillMaxWidth().padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         // Files still coming in over the radio.
@@ -434,11 +483,20 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
                 FilterChip(route == r, { scope.launch { actions.setRoute(r) } }, { Text(r.label) }, Modifier.testTag("route_${r.name}"))
             }
         }
+        places.place?.let { p ->
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp).testTag("message_place"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Filled.Place, null, tint = MaterialTheme.colorScheme.primary)
+                OutlinedTextField(p.label, { places.set(p.copy(label = it.take(80))) }, Modifier.weight(1f).testTag("message_place_name"), singleLine = true, label = { Text("Name of the place") }, placeholder = { Text(coords(p)) })
+                IconButton({ places.set(null) }) { Icon(Icons.Filled.Close, "Do not send this place") }
+            }
+        }
+        if (emojis) EmojiGrid(Modifier.padding(horizontal = 12.dp)) { e -> if (text.text.length < 3800) text = TextFieldValue(text.text.replaceRange(text.selection.min, text.selection.max, e), TextRange(text.selection.min + e.length)) }
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
             Box {
-                IconButton({ attach = true }, enabled = !busy) { Icon(Icons.Filled.AttachFile, "Attach") }
+                IconButton({ attach = true }, Modifier.testTag("message_attach"), enabled = !busy) { Icon(Icons.Filled.AttachFile, "Attach") }
                 DropdownMenu(attach, { attach = false }) {
                     DropdownMenuItem({ Text("Picture") }, { attach = false; PhotoTrip.start(); picture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                    DropdownMenuItem({ Text("Place") }, { attach = false; choosing = true }, Modifier.testTag("attach_place"))
                     DropdownMenuItem({ Text("File") }, { attach = false; PhotoTrip.start(); file.launch(arrayOf("*/*")) })
                     if (hasRadio) DropdownMenuItem(
                         { Text(if (info?.compress != false) "Compression over MeshCore: on" else "Compression over MeshCore: off") },
@@ -451,15 +509,26 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
                 }
             }
             OutlinedTextField(
-                text, { text = it.take(4000) }, Modifier.weight(1f).testTag("message_text"), placeholder = { Text("Message") }, maxLines = 5,
+                text, { if (it.text.length <= 3800 || it.text.length < text.text.length) text = it }, Modifier.weight(1f).testTag("message_text"), placeholder = { Text("Message") }, maxLines = 5,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
             )
-            IconButton({ val t = text; text = ""; scope.launch { messenger.sendText(chat, t, route) } }, enabled = text.isNotBlank() && (route != Route.MESH || hasRadio), modifier = Modifier.testTag("message_send")) {
+            IconButton({ emojis = !emojis }, Modifier.testTag("message_emojis")) { Icon(Icons.Outlined.EmojiEmotions, "Emojis", tint = if (emojis) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
+            IconButton({ val t = text.text; val p = places.place; text = TextFieldValue(""); places.set(null); emojis = false; scope.launch { messenger.sendText(chat, t, route, p) } }, enabled = (text.text.isNotBlank() || places.place != null) && canSend, modifier = Modifier.testTag("message_send")) {
                 Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = MaterialTheme.colorScheme.primary)
             }
         }
     }
 
+    if (choosing) PlaceSheet(s.name, places, actions, onDismiss = { choosing = false })
+    reacting?.let { m ->
+        ModalBottomSheet({ reacting = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("React", style = MaterialTheme.typography.titleMedium)
+                QuickEmojis(reactions[m.id]?.find { it.mine }?.emoji) { react(m, it) }
+                EmojiGrid(Modifier) { react(m, it) }
+            }
+        }
+    }
     chosen?.let { m ->
         AlertDialog(
             { chosen = null }, title = { Text(if (m.mine) "Your message" else m.from) },
@@ -468,7 +537,11 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
                     Text(clock(m.time) + if (m.mine) "" else if (m.viaMesh) " · heard over MeshCore" else if (m.viaNear) " · from a nearby phone" else " · from the Hub")
                     if (m.mine) Text(sentText(m))
                     if (m.error.isNotEmpty()) Text(m.error, color = MaterialTheme.colorScheme.error)
-                    if (m.text.isNotEmpty()) Text(m.text, Modifier.copyOnLongPress(m.text))
+                    val (said, at) = RichMessages.splitPlace(m.text)
+                    if (said.isNotEmpty()) Text(said, Modifier.copyOnLongPress(said))
+                    at?.let { p -> coords(p).let { Text("${p.label.ifEmpty { "A place" }}: $it", Modifier.copyOnLongPress(it)) } }
+                    reactions[m.id]?.groupBy { it.emoji }?.forEach { (e, who) -> Text("$e ${who.joinToString { it.from }}") }
+                    if (canReact(m)) QuickEmojis(reactions[m.id]?.find { it.mine }?.emoji) { react(m, it) }
                     m.file?.let { Text("${it.name} · ${fileSize(it.size)}") }
                 }
             },
@@ -506,13 +579,13 @@ private fun rememberPicture(file: File, size: Long, max: Int): Bitmap? {
     return picture
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun Bubble(messenger: Messenger, m: ChatMessage, group: Boolean, progress: Pair<Int, Int>?, onPicture: () -> Unit, onLong: () -> Unit) {
+private fun Bubble(messenger: Messenger, m: ChatMessage, group: Boolean, progress: Pair<Int, Int>?, reactions: List<Reaction>, places: PlaceActions, /** Null when it cannot be reacted to; null as the emoji to choose one. */ onReact: ((String?) -> Unit)?, onPicture: () -> Unit, onLong: () -> Unit) {
     val scope = rememberCoroutineScope()
     val openMap = LocalOpenInAppMap.current
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val place = remember(m.text) { MeshPlace.parse(m.text) }
+    val (said, place) = remember(m.text) { RichMessages.splitPlace(m.text) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.mine) Arrangement.End else Arrangement.Start) {
         Column(
             Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(if (m.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
@@ -526,19 +599,50 @@ private fun Bubble(messenger: Messenger, m: ChatMessage, group: Boolean, progres
                 else Text("${f.name} · ${fileSize(f.size)}")
                 if (f.have == 0L && f.hubId != null) TextButton({ scope.launch { messenger.fetch(m.id) } }) { Text("Download") }
             }
+            if (said.isNotEmpty()) RichText(said) { (lat, lon) -> openMap(MapFocus(label = "From ${m.from}", lat = lat, lon = lon)) }
             if (place != null) {
-                Text(place.label.ifEmpty { "Place" })
-                TextButton({ openMap(MapFocus(label = place.label.ifEmpty { "From ${m.from}" }, lat = place.lat, lon = place.lon)) }) { Text("Show on the map") }
-            } else if (m.text.isNotEmpty()) Text(m.text)
+                val known = places.known(place)
+                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.Place, null, tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text(place.label.ifEmpty { "A place" }, style = MaterialTheme.typography.titleSmall)
+                        Text(coords(place), Modifier.copyOnLongPress(coords(place)), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                val name = place.label.ifEmpty { "From ${m.from}" }
+                FlowRow {
+                    TextButton({ openMap(MapFocus(key = known?.key, label = name, lat = place.lat, lon = place.lon, named = true)) }) { Text("Show on the map") }
+                    if (known == null) TextButton({ places.save(place.copy(label = name)) }) { Text("Save waypoint") }
+                }
+            }
             if (progress != null) {
                 Text("${progress.first} of ${progress.second} parts over MeshCore", style = MaterialTheme.typography.labelSmall, color = muted)
                 LinearProgressIndicator({ progress.first.toFloat() / progress.second }, Modifier.fillMaxWidth())
             }
-            val failed = m.mine && listOf(m.hub, m.mesh, m.near).let { all -> Sent.FAILED in all && Sent.CONFIRMED !in all }
+            val failed = failed(m)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 listOf(clock(m.time), if (m.mine) sentText(m) else if (m.viaMesh) "MeshCore" else if (m.viaNear) "Nearby" else "").filter { it.isNotEmpty() }.joinToString(" · "),
-                style = MaterialTheme.typography.labelSmall, color = if (failed) MaterialTheme.colorScheme.error else muted
+                Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelSmall, color = if (failed) MaterialTheme.colorScheme.error else muted
             )
+            if (onReact != null) Icon(Icons.Outlined.AddReaction, "React", Modifier.clip(CircleShape).clickable { onReact(null) }.padding(4.dp).size(18.dp), tint = muted)
+            }
+            if (reactions.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for ((e, who) in reactions.groupBy { it.emoji }) {
+                    val own = who.find { it.mine }
+                    val lost = own != null && failed(own.message)
+                    Row(
+                        Modifier.clip(CircleShape).background(if (own != null) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
+                            .border(1.dp, if (lost) MaterialTheme.colorScheme.error else if (own != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                            .clickable { if (onReact != null) onReact(e) else onLong() }.padding(horizontal = 8.dp, vertical = 3.dp).testTag("reaction_$e"),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(e)
+                        if (who.size > 1) Text("${who.size}", style = MaterialTheme.typography.labelMedium)
+                        if (lost) Text("not sent", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
         }
     }
 }

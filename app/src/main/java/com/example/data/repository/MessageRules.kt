@@ -34,6 +34,8 @@ object Chats {
     fun channel(key: String) = "c:$key"
     /** Whether the Hub can carry it. */
     fun onHub(chat: String) = chat == FAMILY || chat.startsWith("p:")
+    /** Between two people only. */
+    fun direct(chat: String) = chat != FAMILY && !chat.startsWith("c:")
 }
 
 /** A place in a message, `m:<lat>,<lon>|<label>|<flags>`, as MeshCore Open writes it. Ready marks a shared position with the flag `r1`, or `r0` when it must stay off the Hub. */

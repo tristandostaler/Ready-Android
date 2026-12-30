@@ -56,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -193,6 +194,9 @@ fun FieldsteadApp(
     val householdSettings by viewModel.householdSettings.collectAsStateWithLifecycle()
     // A place another screen asked the offline map to show ("Open map" on a waypoint or meeting point).
     var mapFocus by remember { mutableStateOf<com.example.ui.screens.MapFocus?>(null) }
+    // A place on its way from the map to a new message, and whether the map was opened from a message to choose one.
+    var placeToSend by remember { mutableStateOf<com.example.data.repository.SharedPlace?>(null) }
+    var choosingPlace by rememberSaveable { mutableStateOf(false) }
     val reminderSettings by viewModel.reminderSettings.collectAsStateWithLifecycle()
     val vaultLockSettings by viewModel.vaultLockSettings.collectAsStateWithLifecycle()
     val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
@@ -1146,6 +1150,11 @@ fun FieldsteadApp(
                                 names = memberNames.filter { it.kind !in listOf("dog", "cat", "other_pet") }.map { it.name },
                                 actions = viewModel.messagesActions,
                                 startChat = entry.arguments?.getString("chat"),
+                                places = remember(waypoints, meetingPoints, planSettings) { com.example.ui.screens.placesToSend(waypoints, meetingPoints, planSettings) },
+                                toSend = placeToSend,
+                                onTaken = { placeToSend = null },
+                                onChooseOnMap = { choosingPlace = true; navController.navigate(ROUTE_MAPS) { launchSingleTop = true } },
+                                onSaveWaypoint = { p -> viewModel.saveWaypoint(existingId = null, name = p.label, kind = "other", address = "", lat = p.lat, lng = p.lon, distanceKm = null, route = "", notes = ""); viewModel.postToast("Waypoint added") },
                                 onBack = { navController.popBackStack() }
                             )
                         }
@@ -1153,6 +1162,7 @@ fun FieldsteadApp(
                         composable(ROUTE_MAPS) {
                             val hubMaps by viewModel.hubMaps.collectAsStateWithLifecycle()
                             val localMaps by viewModel.localMaps.collectAsStateWithLifecycle()
+                            val hubTiles by viewModel.hubTiles.collectAsStateWithLifecycle()
                             val online by viewModel.isOnline.collectAsStateWithLifecycle()
                             val defaultMap by viewModel.defaultMap.collectAsStateWithLifecycle()
                             val routes by viewModel.routes.collectAsStateWithLifecycle()
@@ -1165,7 +1175,13 @@ fun FieldsteadApp(
                             val memberNames by viewModel.members.collectAsStateWithLifecycle()
                             val mapLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
                             LaunchedEffect(mapLifecycle) { mapLifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.followPeople() } }
+                            DisposableEffect(Unit) { onDispose { if (navController.currentDestination?.route != ROUTE_MAPS) choosingPlace = false } }
                             com.example.ui.screens.OfflineMapScreen(
+                                choosing = choosingPlace,
+                                onSend = { p ->
+                                    placeToSend = p
+                                    if (choosingPlace) navController.popBackStack() else navController.navigate(ROUTE_MESSAGES) { launchSingleTop = true }
+                                },
                                 people = people,
                                 sharing = com.example.ui.screens.SharingState(
                                     hub = serverConfig.isConfigured, saved = sharing, error = peopleError,
@@ -1202,6 +1218,9 @@ fun FieldsteadApp(
                                 loadSavedTile = { src, z, x, y -> viewModel.mapTile(src, z, x, y, fetch = false) },
                                 loadTile = { src, z, x, y -> viewModel.mapTile(src, z, x, y) },
                                 onDownloadArea = viewModel::downloadMapArea,
+                                hubTiles = hubTiles,
+                                hubHasTile = viewModel::hubHasTile,
+                                onCopyHubTiles = viewModel::copyHubTiles,
                                 onOpenPdfMap = { viewModel.openHubMapPdf(it) },
                                 onAddWaypoint = { name, kind, address, lat, lon ->
                                     viewModel.saveWaypoint(existingId = null, name = name, kind = kind, address = address, lat = lat, lng = lon, distanceKm = null, route = "", notes = "")

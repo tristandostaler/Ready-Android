@@ -117,6 +117,22 @@ class Messenger(
     val people: Flow<List<Person>> = store.changes.map { everyone() }.flowOn(Dispatchers.IO)
     fun messages(chat: String, limit: Int = 500): Flow<List<ChatMessage>> = store.changes.map { store.list(chat, limit) }.flowOn(Dispatchers.IO)
 
+    /** A conversation as it is shown: its messages, and the reactions to each. */
+    fun conversation(chat: String, limit: Int = 500): Flow<Conversation> = store.changes.map { sort(chat, store.list(chat, limit)) }.flowOn(Dispatchers.IO)
+    private fun sort(chat: String, all: List<ChatMessage>): Conversation {
+        // Another MeshCore app knows a person by the name of their radio.
+        val radios = directory().mapNotNull { p -> p.radioName?.let { MessageIds.personKey(p.name) to it } }.toMap()
+        val own = store["self_name"]
+        val mine = all.filter { it.mine }.mapTo(HashSet()) { it.from }
+        return RichMessages.withReactions(all, Chats.direct(chat)) { name -> listOfNotNull(radios[MessageIds.personKey(name)], own.takeIf { name in mine }).filter { it != name } }
+    }
+    /** The message that [reaction] is about, when it is here. */
+    fun reactedTo(reaction: ChatMessage): ChatMessage? {
+        val c = sort(reaction.chat, store.list(reaction.chat, 500))
+        val id = c.reactions.entries.find { (_, all) -> all.any { it.message.uid == reaction.uid } }?.key
+        return c.messages.find { it.id == id }
+    }
+
     private val _radio = MutableStateFlow(RadioState())
     val radio: StateFlow<RadioState> = _radio
     private val _hubState = MutableStateFlow(HubMessaging())
@@ -210,11 +226,18 @@ class Messenger(
     /** Someone without a radio that this phone knows of, but with a phone that can be written to: another radio near them brings it. */
     private fun viaOthers(chat: String) = chat != Chats.FAMILY && keyOf(chat) == null && near.names().any { Chats.person(it) == chat }
 
-    suspend fun sendText(chat: String, text: String, route: Route) = withContext(Dispatchers.IO) {
+    suspend fun sendText(chat: String, text: String, route: Route, place: SharedPlace? = null) = withContext(Dispatchers.IO) {
+        val at = place?.let(RichMessages::placeText)
+        if (at != null && Chats.onHub(chat)) { put(chat, listOf(text.trim().take(3800), at).filter { it.isNotEmpty() }.joinToString("\n"), null, route); return@withContext }
         // Other MeshCore apps cannot put a long text back together: it goes as several messages.
         val parts = if (Chats.onHub(chat)) listOf(text.trim().take(4000)) else MeshRules.split(text, 120)
         for (p in parts) if (p.isNotEmpty()) put(chat, p, null, route)
+        // Those apps only know a place that is alone in its message.
+        if (at != null) put(chat, at, null, route)
     }
+
+    /** Between two people, only what the other one wrote. [emoji]: null to take the reaction back. */
+    suspend fun react(m: ChatMessage, emoji: String?, route: Route) = withContext(Dispatchers.IO) { put(m.chat, RichMessages.reactionText(m, emoji, Chats.direct(m.chat)), null, route) }
 
     suspend fun sendFile(chat: String, uri: Uri, route: Route): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -847,7 +870,8 @@ class Messenger(
     private suspend fun sendMessage(s: MeshSession, m: ChatMessage) {
         // The Hub delivered it while the radio was away.
         if (m.route == Route.AUTO.name && (m.hub == Sent.CONFIRMED && !away(m.chat) || m.near == Sent.CONFIRMED)) { store.setMesh(m.id, Sent.NO); return }
-        val pack = store.compress(m.chat)
+        // Other MeshCore apps only see a reaction that is not compressed.
+        val pack = store.compress(m.chat) && (Chats.onHub(m.chat) || !RichMessages.isReaction(m))
         val plain = m.text.toByteArray().size
         try {
             if (toChannel(m.chat)) {

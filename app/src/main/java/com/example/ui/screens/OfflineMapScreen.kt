@@ -103,6 +103,7 @@ import com.example.data.model.ReadyRoute
 import com.example.data.model.ReadyWaypoint
 import com.example.data.repository.FieldsteadRepository
 import com.example.data.repository.PersonPosition
+import com.example.data.repository.SharedPlace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -239,7 +240,9 @@ data class MapFocus(
     val lon: Double? = null,
     val address: String = "",
     /** The map to show it on, by its source key, such as one opened from the Library. Without a place, the whole map is shown. */
-    val source: String? = null
+    val source: String? = null,
+    /** [label] is the name of the place, such as one somebody sent, and not its address. */
+    val named: Boolean = false
 )
 
 /** Opens the in-app offline map on a place; provided by the app's navigation host. */
@@ -288,7 +291,15 @@ fun OfflineMapScreen(
     onDeleteRoute: (id: Long) -> Unit = {},
     /** Everyone who shares their position, this phone included. */
     people: List<PersonPosition> = emptyList(),
-    sharing: SharingState = SharingState()
+    sharing: SharingState = SharingState(),
+    /** What the Hub has of the online maps, by their key. */
+    hubTiles: Map<String, com.example.data.repository.HubTiles.Status> = emptyMap(),
+    hubHasTile: (source: String, z: Int, x: Int, y: Int) -> Boolean = { _, _, _, _ -> false },
+    onCopyHubTiles: (source: String, onProgress: (Int, Int) -> Unit) -> Unit = { _, _ -> },
+    /** Puts a place in a new message. */
+    onSend: ((SharedPlace) -> Unit)? = null,
+    /** The map was opened to choose a place for a message. */
+    choosing: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -447,6 +458,8 @@ fun OfflineMapScreen(
     var pressed by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     // What a dropped pin is, when it came from a search ("1 Main St, Town") rather than a long-press.
     var pressedLabel by remember { mutableStateOf<String?>(null) }
+    // The label that is a name: a waypoint saved there gets it.
+    var pressedName by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf<String?>(null) } // "waypoint" | "meeting"
     // The view (centre, zoom, size) captured when "Save this area offline" was tapped.
     var saveArea by remember { mutableStateOf<SaveArea?>(null) }
@@ -455,6 +468,7 @@ fun OfflineMapScreen(
     var cacheBytes by remember { mutableStateOf<Long?>(null) }
     var cacheVersion by remember { mutableIntStateOf(0) }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmCopy by remember { mutableStateOf<String?>(null) } // an online map to copy from the Hub
     LaunchedEffect(tiles.size / 10, progress, cacheVersion) {
         delay(1500)
         cacheBytes = runCatching { tileCacheSize() }.getOrNull()
@@ -652,7 +666,7 @@ fun OfflineMapScreen(
             mx = lonToMx(f.lon); my = latToMy(f.lat); if (zoom < 15f) zoom = 15f
             val marker = markers.firstOrNull { it.key == f.key }
             if (marker != null) { selected = marker; pressed = null; pressedLabel = null }
-            else { selected = null; pressed = f.lat to f.lon; pressedLabel = f.label }
+            else { selected = null; pressed = f.lat to f.lon; pressedLabel = f.label; pressedName = f.label.takeIf { f.named } }
             return
         }
         val query = f.address.ifBlank { f.label }.trim()
@@ -949,6 +963,9 @@ fun OfflineMapScreen(
                 gps = gps?.let { GeoPos(it.latitude, it.longitude) }, home = home?.let { GeoPos(it.first, it.second) },
                 onSave = onSaveRoute, onToast = onToast, modifier = Modifier.align(Alignment.BottomCenter)
             )
+            if (choosing && !planner.open && selected == null && pressed == null) Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp).testTag("map_choosing"), shape = RoundedCornerShape(14.dp), tonalElevation = 4.dp, shadowElevation = 6.dp) {
+                Text("Tap a place, or hold your finger on any spot of the map. Then tap Send in Messages.", Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
+            }
             val info = if (planner.open) null else selected?.let { Triple(it.label, it.sub, it.lat to it.lon) }
                 ?: pressed?.let { Triple("Dropped pin", pressedLabel ?: "Long-press anywhere to drop a pin", it) }
             info?.let { (title, sub, ll) ->
@@ -988,6 +1005,10 @@ fun OfflineMapScreen(
                             }
                         }
                         val place = selected?.let { m -> places.firstOrNull { it.key == m.key } }
+                        // Where somebody is, is theirs to send.
+                        if (onSend != null && selected?.person == null) Button(
+                            { onSend(SharedPlace(ll.first, ll.second, selected?.label ?: pressedLabel?.takeIf { it != GPS_POSITION && it != ENTERED_POSITION }.orEmpty())) }, Modifier.testTag("map_send")
+                        ) { Text("Send in Messages") }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (place != null) {
                                 OutlinedButton(onClick = { editing = place }) { Text(if (place.isHome) "Move" else "Edit") }
@@ -1019,7 +1040,17 @@ fun OfflineMapScreen(
     if (showMaps) {
         val choices = buildList {
             OnlineMaps.ALL.forEach { m ->
-                add(MapChoice(m.key, m.name, "${m.by} · ${m.about}", onSelect = { source = m.key; sourcePicked = true; showMaps = false }))
+                val hub = hubTiles[m.key]?.takeIf { it.count > 0 }
+                val onHub = when {
+                    hub == null -> ""
+                    hub.missing == 0 -> "\nAll the Hub has of it is on this phone (${sizeLabel(hub.bytes)})"
+                    else -> "\nOn the Hub: ${sizeLabel(hub.missingBytes)} that is not on this phone"
+                }
+                add(MapChoice(
+                    m.key, m.name, "${m.by} · ${m.about}$onHub",
+                    onSelect = { source = m.key; sourcePicked = true; showMaps = false },
+                    onCopy = if (hub != null && hub.missing > 0 && progress?.let { (d, t) -> d < t } != true) ({ showMaps = false; confirmCopy = m.key }) else null
+                ))
             }
             tileMaps.forEach { m ->
                 val zooms = "zoom ${m.minZoom}–${m.tileZoom}"
@@ -1077,8 +1108,9 @@ fun OfflineMapScreen(
     adding?.let { what ->
         val at = pressed
         if (at != null) {
-            var name by remember(what) { mutableStateOf("") }
-            var address by remember(what) { mutableStateOf(pressedLabel?.takeIf { it != GPS_POSITION && it != ENTERED_POSITION } ?: "") }
+            val given = pressedLabel?.takeIf { it == pressedName }
+            var name by remember(what) { mutableStateOf(given.orEmpty()) }
+            var address by remember(what) { mutableStateOf(pressedLabel?.takeIf { given == null && it != GPS_POSITION && it != ENTERED_POSITION } ?: "") }
             val kinds = if (what == "waypoint") MAP_WAYPOINT_KINDS.map { it.first } else com.example.data.model.ReadyChoices.current.values("meeting_point_kind")
             var kind by remember(what) { mutableStateOf(if (what == "waypoint") "other" else kinds.firstOrNull { it == "neighborhood" } ?: kinds.first()) }
             AlertDialog(
@@ -1143,7 +1175,9 @@ fun OfflineMapScreen(
         }
         val count = newTiles?.size?.toLong() ?: total
         val saved = if (newTiles != null) total - count else 0L
-        val tooMany = count > cap
+        // What the Hub has does not come from the map's service, so it doesn't count toward the limit either.
+        val fromHub = remember(newTiles) { newTiles?.count { (z, x, y) -> hubHasTile(src, z, x, y) }?.toLong() ?: 0L }
+        val tooMany = count - fromHub > cap
         AlertDialog(
             onDismissRequest = { saveArea = null },
             title = { Text("Save this area offline") },
@@ -1163,6 +1197,7 @@ fun OfflineMapScreen(
                             checking && newTiles == null -> String.format(Locale.US, "%,d tiles · checking what is already saved…", total)
                             count == 0L -> "Everything in this range is already saved on the phone."
                             else -> String.format(Locale.US, "%,d tiles to download · about %s", count, sizeLabel(count * (onlineMap?.tileBytes ?: 30_000L))) +
+                                (if (fromHub > 0) String.format(Locale.US, "\n%,d of them from the Hub", fromHub) else "") +
                                 (if (saved > 0) String.format(Locale.US, "\n%,d already saved", saved) else "")
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -1184,6 +1219,26 @@ fun OfflineMapScreen(
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { saveArea = null }) { Text("Cancel") } }
+        )
+    }
+
+    confirmCopy?.let { key ->
+        val hub = hubTiles[key]
+        AlertDialog(
+            onDismissRequest = { confirmCopy = null },
+            title = { Text("Copy \"${sourceLabel(key)}\" from the Hub?") },
+            text = { Text("Copies all the areas of this map that were saved in browsers and are not on this phone yet: about ${sizeLabel(hub?.missingBytes ?: 0L)}. They then work without internet and without the Hub. Keep the app open until it is done.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmCopy = null
+                    progress = 0 to (hub?.missing ?: 1)
+                    onCopyHubTiles(key) { d, t ->
+                        progress = d to t
+                        if (d >= t) { missing.clear(); cacheVersion++ }
+                    }
+                }) { Text("Copy") }
+            },
+            dismissButton = { TextButton(onClick = { confirmCopy = null }) { Text("Cancel") } }
         )
     }
 

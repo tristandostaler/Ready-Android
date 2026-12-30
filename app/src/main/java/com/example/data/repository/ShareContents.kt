@@ -24,9 +24,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -226,7 +224,7 @@ class ShareContents(
         return repo.householdJson(prefs.getHouseholdSettingsSnapshot()).apply { PLAN_KEYS.forEach { k -> if (hub.has(k) && !hub.isNull(k)) put(k, hub.get(k)) } }
     }
 
-    /** All tiles of a map in one file: zoom, column, row, when it was saved, size, picture. */
+    /** All tiles of a map in one file: zoom, column, row, when it was saved, size, picture (read by [HubTiles.unpack]). */
     private suspend fun packTiles(dir: File, to: File): File {
         DataOutputStream(to.outputStream().buffered(1 shl 16)).use { out ->
             dir.walkTopDown().filter { it.isFile }.forEach { f ->
@@ -413,24 +411,8 @@ class ShareContents(
     /** Never replaces a newer tile. How many were new. */
     private suspend fun unpackTiles(from: File, dir: File): Int {
         var n = 0
-        DataInputStream(from.inputStream().buffered(1 shl 16)).use { s ->
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val z = try { s.readInt() } catch (_: EOFException) { break }
-                val x = s.readInt(); val y = s.readInt(); val saved = s.readLong(); val size = s.readInt()
-                if (z !in 0..24 || x !in 0 until (1 shl z) || y !in 0 until (1 shl z) || size !in 0..MAX_TILE) throw IOException("The map is damaged")
-                val b = ByteArray(size).also(s::readFully)
-                val to = File(dir, "$z/$x/$y.tile")
-                // One without a picture says that the map has none there.
-                if (to.isFile && (to.lastModified() >= saved || size == 0)) continue
-                to.parentFile?.mkdirs()
-                val part = File(to.path + ".part")
-                part.writeBytes(b)
-                if (!part.renameTo(to)) { part.delete(); throw IOException("This phone could not save the map") }
-                to.setLastModified(minOf(saved, System.currentTimeMillis()))
-                n++
-            }
-        }
+        val job = currentCoroutineContext()
+        from.inputStream().buffered(1 shl 16).use { s -> HubTiles.unpack(s, dir) { _, _, _, new -> job.ensureActive(); if (new) n++ } }
         return n
     }
 
@@ -448,7 +430,6 @@ class ShareContents(
         const val APP = "app"
         private val KINDS = setOf(RECORDS, LIBRARY, MAP, TILES, MESSAGES, CHAT, PLAN, APP)
         private const val FAMILY = "family"
-        private const val MAX_TILE = 8 * 1024 * 1024
 
         /** Records with one file of their own, and what those are called on the phone. */
         private val FILES = mapOf(ReadyCollections.MANUALS to "manual", ReadyCollections.EQUIPMENT_DOCS to "doc")

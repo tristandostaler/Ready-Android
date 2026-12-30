@@ -2388,6 +2388,22 @@ class FieldsteadViewModel(
     fun refreshHubMaps() {
         viewModelScope.launch { repository.refreshLocalMaps() }
         viewModelScope.launch { repository.refreshHubMaps() }
+        viewModelScope.launch { repository.refreshHubTiles() }
+    }
+
+    /** What the Hub has of each online map: what was saved in browsers. */
+    val hubTiles: StateFlow<Map<String, com.example.data.repository.HubTiles.Status>> = repository.hubTiles
+    fun hubHasTile(source: String, z: Int, x: Int, y: Int): Boolean = repository.hubHasTile(source, z, x, y)
+
+    /** Copies all the Hub has of an online map to this phone. */
+    fun copyHubTiles(source: String, onProgress: (Int, Int) -> Unit) {
+        viewModelScope.launch {
+            var total = 0
+            runCatching { repository.copyHubTiles(source) { done, all -> total = all; onProgress(done, all) } }
+                .onSuccess { postToast(if (it == 0) "Everything the Hub has of this map is already on this phone" else "Copied $it map tiles from the Hub. They work offline.") }
+                .onFailure { postToast("${it.message ?: "The copy stopped"}. What came is kept: copy again to get the rest.") }
+            onProgress(total, total)
+        }
     }
 
     /** MBTiles files added on this phone. */

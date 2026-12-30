@@ -3964,6 +3964,91 @@ class FieldsteadRepository(
         }
     }
 
+    // ---- The Hub's copy of the online maps: what browsers saved ----
+
+    private val hubTileLists = java.util.concurrent.ConcurrentHashMap<String, HubTiles>()
+    private val _hubTiles = MutableStateFlow<Map<String, HubTiles.Status>>(emptyMap())
+    /** What the Hub has of each online map, by its key. Known while the Hub is within reach. */
+    val hubTiles: StateFlow<Map<String, HubTiles.Status>> = _hubTiles.asStateFlow()
+    private val hubTilesLock = kotlinx.coroutines.sync.Mutex()
+    /** After the Hub did not answer, how long the online maps go without asking it: each tile would wait for it. */
+    private val HUB_TILES_PAUSE_MS = 60_000L
+    @Volatile private var hubTilesPausedUntil = 0L
+
+    private fun mapTileDir(source: String) = mapTileFile(source, 0, 0, 0).parentFile!!.parentFile!!.parentFile!!
+    private fun countHubTiles() {
+        _hubTiles.value = hubTileLists.mapValues { (key, t) -> HubTiles.Status(t.count, t.bytes, t.missingIn(mapTileDir(key)).size) }
+    }
+
+    /** Asks the Hub which tiles of the online maps it has. Versions before 1.71 have none. */
+    suspend fun refreshHubTiles(): Unit = withContext(Dispatchers.IO) {
+        hubTilesLock.withLock {
+            val cfg = themePreferences.getServerConfigSnapshot()
+            if (!cfg.isConfigured) hubTileLists.clear()
+            else runCatching {
+                val maps = org.json.JSONArray(withHubSession(cfg) { apiClient.getText(it, saveCookie, "/api/tiles") })
+                hubTilesPausedUntil = 0
+                for (i in 0 until maps.length()) {
+                    val m = maps.getJSONObject(i)
+                    val online = OnlineMaps.byHubKey(m.getString("id")) ?: continue
+                    val rev = m.getLong("rev")
+                    if (m.getInt("count") == 0) hubTileLists.remove(online.key)
+                    else if (hubTileLists[online.key]?.rev != rev) {
+                        val list = withHubSession(cfg) { apiClient.getBytes(it, saveCookie, "/api/tiles/${online.hubKey}/index") }
+                        hubTileLists[online.key] = HubTiles(rev, m.getLong("bytes"), list)
+                    }
+                }
+            }.onFailure { hubTileLists.clear() }
+            countHubTiles()
+        }
+    }
+
+    /** True when the Hub has this tile of an online map, so that it does not come from the map's service. */
+    fun hubHasTile(source: String, z: Int, x: Int, y: Int): Boolean =
+        System.currentTimeMillis() >= hubTilesPausedUntil && hubTileLists[source]?.savedAt(z, x, y) != null
+
+    /** The Hub's copy of a tile, saved on the phone with its age. Empty when the map has no picture there, null when the Hub can't give it. */
+    private suspend fun tileFromHub(map: OnlineMap, z: Int, x: Int, y: Int, to: java.io.File): ByteArray? {
+        if (!hubHasTile(map.key, z, x, y)) return null
+        val at = hubTileLists[map.key]?.savedAt(z, x, y) ?: return null
+        val cfg = themePreferences.getServerConfigSnapshot()
+        if (!cfg.isConfigured) return null
+        return try {
+            withHubSession(cfg) { apiClient.getBytes(it, saveCookie, "/api/tiles/${map.hubKey}/$z/$x/$y") }.also { HubTiles.save(to, it, at) }
+        } catch (e: ReadyApiException) {
+            if (e.statusCode != 404) hubTilesPausedUntil = System.currentTimeMillis() + HUB_TILES_PAUSE_MS
+            null
+        }
+    }
+
+    /** Copies the Hub's tiles of an online map that are not on this phone yet. Returns how many came. */
+    suspend fun copyHubTiles(source: String, onProgress: (done: Int, total: Int) -> Unit): Int = withContext(Dispatchers.IO) {
+        refreshHubTiles()
+        val list = hubTileLists[source] ?: throw IllegalStateException("The Hub is out of reach, or has nothing saved of this map")
+        val wanted = list.missingIn(mapTileDir(source))
+        try { getHubTiles(source, wanted) { onProgress(it, wanted.size) } } finally { countHubTiles() }
+    }
+
+    /** Gets tiles from the Hub, many in one request. Those it no longer has are skipped. */
+    private suspend fun getHubTiles(source: String, wanted: List<Triple<Int, Int, Int>>, onProgress: (Int) -> Unit): Int {
+        val map = OnlineMaps.byKey(source) ?: return 0
+        var from = 0
+        var saved = 0
+        while (from < wanted.size) {
+            val ask = wanted.subList(from, minOf(from + HUB_TILES_AT_ONCE, wanted.size))
+            val body = JSONObject().put("tiles", org.json.JSONArray(ask.map { (z, x, y) -> org.json.JSONArray(listOf(z, x, y)) }))
+            val bytes = withHubSession(requireHub()) { apiClient.postForBytes(it, saveCookie, "/api/tiles/${map.hubKey}/get", body) }
+            val asked = ask.toSet()
+            var last: Triple<Int, Int, Int>? = null
+            HubTiles.unpack(bytes.inputStream(), mapTileDir(source)) { z, x, y, _ -> Triple(z, x, y).let { if (it in asked) { last = it; saved++ } } }
+            // They come in the order asked, until the answer is full: what is after the last one is asked for again.
+            from += last?.let { ask.indexOf(it) + 1 } ?: ask.size
+            onProgress(from)
+        }
+        return saved
+    }
+    private val HUB_TILES_AT_ONCE = 300
+
     /** Tiles of online maps older than this are re-checked with their service when viewed online. */
     private val ONLINE_TILE_REFRESH_MS = 30L * 24 * 60 * 60 * 1000
 
@@ -3980,8 +4065,8 @@ class FieldsteadRepository(
     }
 
     /**
-     * One map tile: from the phone's cache, else from the Hub ("hub<id>") or the service of an online map (its
-     * key in [OnlineMaps]) when online, saved for offline use. Null when there is no tile (outside the map, or offline and not cached).
+     * One map tile: from the phone's cache, else from the Hub ("hub<id>"), or for an online map (its key in [OnlineMaps])
+     * from the Hub's copy or the map's service, when online, saved for offline use. Null when there is no tile (outside the map, or offline and not cached).
      * Always a picture: tiles of vector maps are drawn. "roads:<source>" draws only the roads of a vector map, for the route planner.
      */
     suspend fun mapTile(source: String, z: Int, x: Int, y: Int, fetch: Boolean = true): ByteArray? = withContext(Dispatchers.IO) {
@@ -4016,7 +4101,7 @@ class FieldsteadRepository(
         }
         if (!fetch || !_isNetworkOnline.value) return@withContext null
         val bytes: ByteArray? = runCatching {
-            if (online != null) downloadOnlineTile(online, z, x, y, onRefused)
+            if (online != null) tileFromHub(online, z, x, y, f)?.let { b -> return@withContext b.takeIf { it.isNotEmpty() } } ?: downloadOnlineTile(online, z, x, y, onRefused)
             else {
                 val cfg = themePreferences.getServerConfigSnapshot()
                 if (!cfg.isConfigured) null
@@ -4055,6 +4140,9 @@ class FieldsteadRepository(
         repoScope.launch {
             try {
                 tileRefreshLimit.withPermit {
+                    // The Hub's copy, when it is newer and not old itself.
+                    val hubAt = hubTileLists[map.key]?.savedAt(z, x, y) ?: 0L
+                    if (hubAt > f.lastModified() && System.currentTimeMillis() - hubAt < ONLINE_TILE_REFRESH_MS && tileFromHub(map, z, x, y, f) != null) return@withPermit
                     // "Has it changed since" can only be asked about one file we do have; the others are downloaded again.
                     val (ok, bytes) = if (map.labelsUrl(z, x, y) == null && f.length() > 0) apiClient.refreshPublicTile(map.tileUrl(z, x, y), f.lastModified())
                         else downloadOnlineTile(map, z, x, y).let { new -> (new != null) to new?.takeIf { it.isNotEmpty() } }
@@ -4080,9 +4168,23 @@ class FieldsteadRepository(
 
     /**
      * Saves tiles for offline use, [SAVE_DOWNLOADS] at a time. Stops when the map service refuses [OnlineMaps.REFUSALS_LIMIT] in a row.
-     * [onProgress] gets how many were handled, whether or not they could be had.
+     * [onProgress] gets how many were handled, whether or not they could be had. What the Hub has of an online map comes from there first;
+     * no more than [OnlineMaps.AREA_TILE_LIMIT] come from the map's service.
      */
     suspend fun saveMapTiles(source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int) -> Unit): SavedTiles {
+        val onHub = tiles.filter { (z, x, y) -> hubHasTile(source, z, x, y) }
+        if (onHub.isEmpty()) return saveTilesOneByOne(source, tiles, onProgress)
+        withContext(Dispatchers.IO) {
+            try { getHubTiles(source, onHub, onProgress) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { hubTilesPausedUntil = System.currentTimeMillis() + HUB_TILES_PAUSE_MS }
+        }
+        val rest = withContext(Dispatchers.IO) { tiles.filter { (z, x, y) -> !isMapTileCached(source, z, x, y) } }
+        val had = tiles.size - rest.size
+        val r = saveTilesOneByOne(source, rest.take(OnlineMaps.AREA_TILE_LIMIT)) { onProgress(had + it) }
+        withContext(Dispatchers.IO) { countHubTiles() }
+        return r.copy(saved = had + r.saved)
+    }
+
+    private suspend fun saveTilesOneByOne(source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int) -> Unit): SavedTiles {
         val refusals = java.util.concurrent.atomic.AtomicInteger()
         val refused = java.util.concurrent.atomic.AtomicBoolean()
         val next = java.util.concurrent.atomic.AtomicInteger()
@@ -4119,6 +4221,7 @@ class FieldsteadRepository(
 
     fun clearMapTileCache() {
         java.io.File(appContext.filesDir, "map_tiles").deleteRecursively()
+        countHubTiles()
     }
 
     suspend fun openHubMapPdf(map: HubMap): Result<java.io.File> = withContext(Dispatchers.IO) {

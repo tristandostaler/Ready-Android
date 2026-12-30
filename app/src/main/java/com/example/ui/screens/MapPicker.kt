@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,7 +50,9 @@ internal data class MapChoice(
     val canBeDefault: Boolean = true,
     val onSelect: () -> Unit,
     /** Deletes the map; only for map files kept on this phone. */
-    val onRemove: (() -> Unit)? = null
+    val onRemove: (() -> Unit)? = null,
+    /** Copies what the Hub has of it to this phone; null when there is nothing to copy. */
+    val onCopy: (() -> Unit)? = null
 )
 
 /** The map's only header: back, and the name of the map shown, which opens the picker. Slim, to leave room for the map. */
@@ -130,6 +133,9 @@ internal fun MapPickerSheet(
                             Text(m.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(m.detail, style = MaterialTheme.typography.bodySmall, color = muted)
                         }
+                    }
+                    m.onCopy?.let { copy ->
+                        IconButton(onClick = copy, modifier = Modifier.testTag("map_copy_${m.key}")) { Icon(Icons.Filled.Download, "Copy ${m.name} from the Hub") }
                     }
                     m.onRemove?.let { remove ->
                         IconButton(onClick = remove) { Icon(Icons.Filled.Delete, "Remove ${m.name}") }

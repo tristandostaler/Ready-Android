@@ -3,6 +3,8 @@ package com.example
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsEnabled
@@ -17,6 +19,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.MessageStore
 import com.example.data.local.MessagingSettings
@@ -28,13 +32,17 @@ import com.example.data.repository.HubVault
 import com.example.data.repository.Messenger
 import com.example.data.repository.RadioState
 import com.example.data.repository.Route
+import com.example.data.repository.SharedPlace
 import com.example.mesh.FakeAir
 import com.example.mesh.FakeRadio
 import com.example.nearby.FamilyKeyCode
 import com.example.ui.screens.FamilyKey
 import com.example.ui.screens.MessagesActions
+import com.example.ui.screens.LocalOpenInAppMap
+import com.example.ui.screens.MapFocus
 import com.example.ui.screens.MessagesScreen
 import com.example.ui.screens.MyNameDialog
+import com.example.ui.screens.PlaceToSend
 import com.example.ui.theme.FieldsteadTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -206,6 +214,78 @@ class MessagesScreenTest {
         compose.waitUntil(5000) { compose.onAllNodesWithText("Call me by radio").fetchSemanticsNodes().isNotEmpty() }
         saveScreen(compose, "messages_list")
         assertEquals(1, a.store.chats().sumOf { it.unread })
+    }
+
+    @Test
+    fun sendsPlacesAndReacts() {
+        val mine = MutableStateFlow(MessagingSettings("Alex", "device-alex", "tcp:a:1", "", Route.MESH, Route.MESH))
+        val a = phone(mine, FakeRadio(air, "Alex radio", 1), hub = false)
+        val b = phone(MutableStateFlow(MessagingSettings("Zoé", "device-zoe", "tcp:b:1", "", Route.MESH, Route.MESH)), FakeRadio(air, "Zoé radio", 2), hub = false)
+        scope.launch { a.runRadio(200) }; scope.launch { b.runRadio(200) }
+        val shared = mutableStateOf<SharedPlace?>(SharedPlace(45.51, -73.57, "Dock"))
+        var chooses = 0
+        val saved = mutableListOf<SharedPlace>(); val opened = mutableListOf<MapFocus>()
+        val cabin = PlaceToSend("wp7", "Waypoint", SharedPlace(45.5017, -73.5673, "Cabin"))
+        compose.setContent {
+            FieldsteadTheme {
+                CompositionLocalProvider(LocalOpenInAppMap provides { opened += it }) {
+                    MessagesScreen(
+                        a, hubConfigured = false, names = listOf("Alex", "Zoé"), onBack = {}, actions = MessagesActions(), places = listOf(cabin),
+                        toSend = shared.value, onTaken = { shared.value = null }, onChooseOnMap = { chooses++ }, onSaveWaypoint = { saved += it }
+                    )
+                }
+            }
+        }
+        compose.waitUntil(5000) { a.radio.value.status == RadioState.Status.ON && b.radio.value.status == RadioState.Status.ON }
+        fun texts(m: Messenger) = m.store.list(Chats.FAMILY, 20).map { it.text }
+
+        // A place from the map: first to whom, then it waits in the message.
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Choose who to send Dock to.").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle(); saveScreen(compose, "messages_place_who")
+        compose.onNodeWithTag("chat_family").performClick()
+        compose.onNodeWithTag("message_place").assertExists()
+        compose.onNodeWithTag("message_text").performTextInput("Hey all, join me at the dock")
+        compose.onNodeWithTag("message_send").assertIsEnabled().performClick()
+        compose.waitUntil(8000) { texts(b) == listOf("Hey all, join me at the dock\nm:45.510000,-73.570000|Dock|poi") }
+        compose.onNodeWithTag("message_place").assertDoesNotExist()
+
+        // One of the household's own places, with an emoji.
+        compose.onNodeWithTag("message_attach").performClick()
+        compose.onNodeWithTag("attach_place").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("place_search").performTextInput("45.6, -73.7")
+        compose.onNodeWithTag("place_typed").assertExists()
+        compose.onNodeWithTag("place_search").performTextClearance()
+        compose.waitForIdle(); saveScreen(compose, "messages_place_choose")
+        compose.onNodeWithTag("place_wp7").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("message_emojis").performClick()
+        compose.onNodeWithTag("emoji_😀").performClick()
+        compose.waitForIdle(); saveScreen(compose, "messages_compose")
+        compose.onNodeWithTag("message_send").performClick()
+        compose.waitUntil(8000) { texts(b).lastOrNull() == "😀\nm:45.501700,-73.567300|Cabin|poi" }
+
+        runBlocking {
+            b.sendText(Chats.FAMILY, "I am at 45.5200, -73.5800, see you", Route.MESH)
+            b.react(b.store.list(Chats.FAMILY, 20).first(), "👍", Route.MESH)
+        }
+        compose.waitUntil(8000) { compose.onAllNodesWithTag("reaction_👍").fetchSemanticsNodes().isNotEmpty() && texts(a).size == 4 }
+        // The same one again adds to it, then takes it back.
+        compose.onNodeWithTag("reaction_👍").performScrollTo().performClick()
+        compose.waitUntil(8000) { texts(b).count { it.startsWith("r:") && it.endsWith(":00") } == 2 }
+        Thread.sleep(300); compose.waitForIdle(); saveScreen(compose, "messages_reactions")
+        compose.onNodeWithTag("reaction_👍").performClick()
+        compose.waitUntil(8000) { texts(b).last().endsWith(":ff") }
+
+        compose.onAllNodesWithText("Show on the map")[1].performScrollTo().performClick()
+        compose.onAllNodesWithText("Show on the map")[0].performScrollTo().performClick()
+        assertEquals("its own marker for a place of the household", setOf("wp7" to "Cabin", null to "Dock"), opened.map { it.key to it.label }.toSet())
+        compose.onNodeWithText("Save waypoint").performScrollTo().performClick()
+        assertEquals(listOf(SharedPlace(45.51, -73.57, "Dock")), saved)
+        compose.onNodeWithTag("message_attach").performClick()
+        compose.onNodeWithTag("attach_place").performClick()
+        compose.onNodeWithTag("place_on_map").performClick()
+        assertEquals(1, chooses)
     }
 
     @Test
