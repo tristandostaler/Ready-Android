@@ -2170,6 +2170,11 @@ class FieldsteadViewModel(
     // ---------------- Library ----------------
 
     val library get() = repository.library
+    val nearbyShare = repository.nearbyShare
+    val standInPhones = repository.standInPhones
+    val hubAway = kotlinx.coroutines.flow.combine(repository.hubAway, repository.isNetworkOnline) { away, online -> away || !online }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    /** What another phone shares, from a link that opened the app. */
+    val shareLink = MutableStateFlow<com.example.nearby.ShareLink?>(null)
     fun isMetered() = repository.isMetered()
 
     /** Here rather than in the page, so that leaving it does not interrupt a copy. The result, or what went wrong, is shown. */

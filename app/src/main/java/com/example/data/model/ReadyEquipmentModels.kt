@@ -13,6 +13,12 @@ private fun JSONObject.lOrNull(key: String): Long? =
 private fun JSONObject.dOrNull(key: String): Double? =
     if (has(key) && !isNull(key)) optDouble(key).takeIf { !it.isNaN() } else null
 
+/**
+ * The file of a manual or receipt that came from another phone and is not on the Hub: a negative number, like that of a photo not sent yet. A field of its own,
+ * because `file_id` belongs to the Hub, whose answer would erase it.
+ */
+const val PHONE_FILE_ID = "phone_file_id"
+
 data class ManualTocEntry(val title: String, val page: Int, val level: Int)
 
 data class ReadyManual(
@@ -56,7 +62,7 @@ data class ReadyManual(
                 summary = j.s("summary"),
                 toc = toc,
                 notes = j.s("notes"),
-                fileId = j.lOrNull("file_id"),
+                fileId = j.lOrNull("file_id") ?: j.lOrNull(PHONE_FILE_ID),
                 isDirty = rec.isDirty
             )
         }
@@ -143,7 +149,7 @@ data class ReadyEquipmentDoc(
                 claimContact = j.s("claim_contact"),
                 details = j.s("details"),
                 notes = j.s("notes"),
-                fileId = j.lOrNull("file_id"),
+                fileId = j.lOrNull("file_id") ?: j.lOrNull(PHONE_FILE_ID),
                 isDirty = rec.isDirty
             )
         }

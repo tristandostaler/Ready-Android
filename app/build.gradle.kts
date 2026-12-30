@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.fieldstead.kpxmvr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 68
-    versionName = "1.68"
+    versionCode = 69
+    versionName = "1.69"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -106,6 +106,8 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.mlkit.barcode.scanning)
+  // Draws QR codes, for sharing with nearby phones.
+  implementation(libs.zxing.core)
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)

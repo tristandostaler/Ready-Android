@@ -238,7 +238,8 @@ class ReadyApiClient(
         path: String,
         method: String,
         bodyJson: String? = null,
-        batchId: String? = null
+        batchId: String? = null,
+        once: Boolean = false
     ): String = withContext(Dispatchers.IO) {
         val base = validateConfig(config)
         var activeCookie = config.sessionCookie
@@ -253,7 +254,7 @@ class ReadyApiClient(
                 customHeaderName = config.customHeaderName,
                 customHeaderValue = config.customHeaderValue,
                 batchId = batchId
-            )
+            ).let { if (once) it.newBuilder().header("x-create-once", "1").build() else it }
             try {
                 client.newCall(req).execute().use { resp ->
                     val text = resp.body?.string().orEmpty()
@@ -598,7 +599,9 @@ class ReadyApiClient(
             path = "/api/c/$collection",
             method = "POST",
             bodyJson = payloadJson,
-            batchId = batchId
+            batchId = batchId,
+            // The same new record can come more than once: from another phone that shared it, or again after an answer that got lost.
+            once = true
         )
         return JSONObject(raw)
     }
@@ -643,7 +646,8 @@ class ReadyApiClient(
     suspend fun updateSettings(
         config: ServerConfig,
         onNewCookie: suspend (String) -> Unit,
-        settingsJson: String
+        settingsJson: String,
+        batchId: String? = null
     ) {
         try {
             executeAuthed(
@@ -651,7 +655,8 @@ class ReadyApiClient(
                 onNewCookie = onNewCookie,
                 path = "/api/settings",
                 method = "PATCH",
-                bodyJson = settingsJson
+                bodyJson = settingsJson,
+                batchId = batchId
             )
         } catch (e: ReadyApiException) {
             if (e.statusCode == 404 || e.statusCode == 405) {

@@ -27,6 +27,7 @@ import com.example.mesh.unhex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -138,6 +139,32 @@ class NearbyTest {
         until("everywhere") { listOf(a, b, c).all { it.texts().toSet() == setOf("Meet at the bridge", "All here?", "Yes") } }
         assertEquals(listOf(3, 3, 3), listOf(a, b, c).map { it.chat().size })
         assertEquals(2, a.news.size)
+    }
+
+    /** How phones talk to the one that stands in for the Hub, when there is no network. */
+    @Test
+    fun aPhoneOfTheFamilyAnswersAnother() = runBlocking {
+        val a = Phone("Alex"); val b = Phone("Zoé"); val x = Phone("Stranger", key = KEY.reversed())
+        val big = ByteArray(700_000).also { java.util.Random(4).nextBytes(it) }
+        b.m.nearby.onCall = { dev, ask -> if (dev == a.store["near_dev"]) ask + big else null }
+        assertNull("not in reach", a.m.nearby.call("nobody", big, 500))
+        val leave = meet(a, b)
+        until("in reach") { a.m.nearby.peers.value.isNotEmpty() && b.m.nearby.peers.value.isNotEmpty() }
+        val dev = b.store["near_dev"]!!
+        assertArrayEquals(big + big, a.m.nearby.call(dev, big, 10_000))
+        val many = List(4) { n -> scope.async { a.m.nearby.call(dev, byteArrayOf(n.toByte()), 10_000)!![0] } }.map { it.await().toInt() }
+        assertEquals("each its own answer", listOf(0, 1, 2, 3), many)
+        // One that does not stand in has nothing to say.
+        assertNull(b.m.nearby.call(a.store["near_dev"]!!, big, 5_000))
+        leave()
+        until("apart") { a.m.nearby.peers.value.isEmpty() }
+        assertNull(a.m.nearby.call(dev, big, 500))
+        // Another family is relayed for, but gets no answer.
+        val r = Phone("Relay", relay = true); val o = Phone("Other", key = KEY.reversed(), relay = true)
+        r.m.nearby.onCall = { _, _ -> big }
+        meet(r, o, open = true); meet(x, r)
+        delay(500)
+        assertNull(o.m.nearby.call(r.store["near_dev"].orEmpty(), byteArrayOf(1), 500)); assertNull(x.m.nearby.call(r.store["near_dev"].orEmpty(), byteArrayOf(1), 500))
     }
 
     @Test

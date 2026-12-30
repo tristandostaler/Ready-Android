@@ -61,6 +61,15 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- "Open in Ready" on the page of a phone that shares nearby. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="ready-share" />
+            </intent-filter>
         </activity>
 
         <!-- Turned on by UsbRadios.openWhenPlugged while a USB radio is chosen. -->
@@ -100,6 +109,27 @@
             android:name=".notifications.NearbyService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|location" />
+
+        <service
+            android:name=".notifications.ShareService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <service
+            android:name=".notifications.StandInService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- Hands the app file to Android's share sheet. Only that folder. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_files" />
+        </provider>
 
         <receiver
             android:name=".notifications.HubAlertRestartReceiver"

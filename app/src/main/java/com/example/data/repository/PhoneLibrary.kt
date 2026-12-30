@@ -245,6 +245,30 @@ class PhoneLibrary(
         }
     }
 
+    /** What a phone nearby can be given: what is complete here, wherever its file is. */
+    fun shareable(): List<LibraryItem> = _items.value.filter { it.isReady && (it.file.isNotEmpty() && fileOf(it).isFile || it.uri.isNotEmpty()) }
+
+    /** The content of a [shareable] item from a position on. */
+    fun read(item: LibraryItem, from: Long): java.io.InputStream {
+        if (item.uri.isEmpty()) return FileInputStream(fileOf(item)).also { it.channel.position(from) }
+        val fd = app.contentResolver.openFileDescriptor(Uri.parse(item.uri), "r") ?: throw IOException("The file is no longer where it was")
+        return object : FileInputStream(fd.fileDescriptor) { override fun close() { super.close(); fd.close() } }.also { it.channel.position(from) }
+    }
+
+    /** Adds a file from another phone, with what that phone says of it, and takes it from where it is. Null when it is here already. */
+    suspend fun take(file: File, about: LibraryItem): LibraryItem? = transferring.withLock {
+        withContext(Dispatchers.IO) {
+            if (_items.value.any { it.isReady && it.name == about.name && it.size == file.length() }) return@withContext null
+            dir.mkdirs()
+            settle(
+                LibraryItem(
+                    id = 0, title = about.title.take(300), name = cleanName(about.name), author = about.author.take(300), category = about.category.take(60), language = about.language.take(20),
+                    description = about.description.take(4000), sourceUrl = about.sourceUrl.takeIf { it.startsWith("https://") }.orEmpty()
+                ), file, null
+            ).also { start() }
+        }
+    }
+
     private suspend fun copy(from: java.io.InputStream, to: java.io.OutputStream, onBytes: (Int) -> Unit) {
         val b = ByteArray(1 shl 16)
         while (true) {

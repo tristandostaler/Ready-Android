@@ -412,6 +412,11 @@ class ThemePreferences(private val context: Context) {
         }
     }
 
+    /** [from] without what is about its user: for the phone of someone else. That phone chooses by itself who it is and what it says about where it is. */
+    fun forSomeoneElse(from: JSONObject): JSONObject = JSONObject(from.toString()).apply {
+        (listOf(keyShareName, keyMessageRoute, keyPositionRoute, keyPositionAlerts, keyInstantAlerts, keyRemindersEnabled) + phoneLocks).forEach { remove(it.name) }
+    }
+
     /** [canLock]: false on a phone without a screen lock, where turning on the app lock would shut the user out. */
     suspend fun importPhoneSettings(from: JSONObject, canLock: Boolean) {
         context.dataStore.edit { prefs ->

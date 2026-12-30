@@ -112,7 +112,7 @@ class ManualTexts(context: Context, private val scope: CoroutineScope, private v
     fun searchable(name: String) = _states.value[name]?.status == "ready"
 
     companion object {
-        private val FILE = Regex("(manual|doc)_\\d+\\.(?!part$)[A-Za-z0-9]+")
+        private val FILE = Regex("(manual|doc)_-?\\d+\\.(?!part$)[A-Za-z0-9]+")
         private val PICTURES = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "tif", "tiff")
         private const val MAX_TEXT_FILE = 25_000_000L
         private const val MAX_TEXT = 2_000_000

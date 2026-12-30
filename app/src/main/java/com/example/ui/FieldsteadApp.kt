@@ -72,6 +72,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -151,6 +152,8 @@ const val ROUTE_SHOPPING = "shopping"
 const val ROUTE_FIELD_TOOLS = "field_tools"
 const val ROUTE_MANUALS = "manuals"
 const val ROUTE_LIBRARY = "library"
+const val ROUTE_SHARE = "share_nearby"
+const val ROUTE_STAND_IN = "stand_in"
 const val ROUTE_VAULT = "vault"
 const val ROUTE_ALERTS = "alerts"
 const val ROUTE_MAPS = "maps"
@@ -177,7 +180,7 @@ fun FieldsteadApp(
     val lifecycleOwner = LocalLifecycleOwner.current
     val navController = rememberNavController()
     LaunchedEffect(lifecycleOwner, viewModel) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.followHub() }
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { launch { viewModel.standInPhones.follow() }; viewModel.followHub() }
     }
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route?.substringBefore('?') ?: ROUTE_DASHBOARD
@@ -1226,6 +1229,15 @@ fun FieldsteadApp(
                                 onSetTemplateHidden = viewModel::setTemplateHidden,
                                 onDeleteCustomTemplate = viewModel::deleteCustomTemplate
                             )
+                        }
+
+                        composable(ROUTE_STAND_IN) {
+                            val server by viewModel.serverConfig.collectAsStateWithLifecycle()
+                            val away by viewModel.hubAway.collectAsStateWithLifecycle()
+                            com.example.ui.screens.StandInScreen(viewModel.standInPhones, server.isConfigured, away, onBack = { navController.popBackStack() })
+                        }
+                        composable(ROUTE_SHARE) {
+                            com.example.ui.screens.ShareScreen(share = viewModel.nearbyShare, link = viewModel.shareLink, onToast = viewModel::postToast, onBack = { navController.popBackStack() })
                         }
 
                         composable(ROUTE_LIBRARY) {

@@ -27,13 +27,16 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import com.example.nearby.ShareLink
 import com.example.ui.FieldsteadApp
 import com.example.ui.FieldsteadViewModel
+import com.example.ui.ROUTE_SHARE
 import com.example.ui.theme.FieldsteadTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     private val pendingRouteState = mutableStateOf<String?>(null)
+    private val shareLinkState = mutableStateOf<ShareLink?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,6 +80,7 @@ class MainActivity : FragmentActivity() {
             val viewModel: FieldsteadViewModel = viewModel(factory = factory)
             val customizeSettings by viewModel.customizeSettings.collectAsStateWithLifecycle()
             val pendingRoute by pendingRouteState
+            LaunchedEffect(shareLinkState.value) { shareLinkState.value?.let { viewModel.shareLink.value = it; shareLinkState.value = null } }
             val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
             val isDarkMode = when (customizeSettings.themeMode) {
                 com.example.data.local.ThemeMode.DARK -> true
@@ -118,6 +122,15 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun extractRoute(intent: Intent?) {
+        // From the page of a phone that shares. It only fills in the Share nearby page: the user decides there.
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val link = ShareLink.of(intent.data) ?: return
+            // Not again when Android rebuilds the screen.
+            intent.data = null
+            shareLinkState.value = link
+            pendingRouteState.value = ROUTE_SHARE
+            return
+        }
         val route = intent?.getStringExtra(ReadyReminderScheduler.EXTRA_START_ROUTE)?.trim()
         if (!route.isNullOrBlank()) {
             pendingRouteState.value = route

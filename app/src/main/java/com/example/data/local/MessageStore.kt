@@ -212,9 +212,11 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     fun filesForTransfer(): List<File> = filesDir.listFiles().orEmpty().filter { TAG.matches(it.name) }
     fun fileForImport(name: String): File = file(name)
 
-    /** Adds what is not here yet. All of it counts as read. */
-    fun import(o: JSONObject) {
+    /** Adds what is not here yet. All of it counts as read. Gives how many were new. */
+    fun import(o: JSONObject): Int {
         o.optJSONArray("radio_presets")?.let { a -> runCatching { RadioPresets.read(a) }.getOrNull()?.filter { p -> radioPresets().none { it.name == p.name } }?.forEach(::saveRadioPreset) }
+        val waiting = chats().filter { it.unread > 0 }.mapTo(HashSet()) { it.chat }
+        var new = 0
         fun list(a: JSONArray?) = (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }
         val titles = list(o.optJSONArray("chats")).associate { c ->
             if (!c.optBoolean("compress", true)) setCompress(c.getString("chat"), c.getString("title"), false)
@@ -232,11 +234,13 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
                         Sent.valueOf(m.getString("hub")), Sent.valueOf(m.getString("mesh")), "", m.getBoolean("via_mesh"), "",
                         Sent.valueOf(m.optString("near", "NO")), m.optBoolean("via_near")
                     ), titles[m.getString("chat")] ?: m.getString("from")
-                )
+                )?.let { new++ }
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        markAllRead()
+        // A conversation with something unread stays so.
+        titles.keys.filter { it !in waiting }.forEach(::markRead)
+        return new
     }
 
     fun close() = helper.close()

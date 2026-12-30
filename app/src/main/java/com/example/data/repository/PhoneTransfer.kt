@@ -290,7 +290,7 @@ class PhoneTransfer(
         if (reminders.enabled) runCatching { ReadyReminderScheduler.syncSchedule(context, reminders) }
     }
 
-    private fun chatJson(chat: AiChatEntity, messages: List<AiMessageEntity>) = JSONObject()
+    internal fun chatJson(chat: AiChatEntity, messages: List<AiMessageEntity>) = JSONObject()
         .put("title", chat.title).put("source", chat.source).put("hubChatId", chat.hubChatId ?: JSONObject.NULL)
         .put("updatedAtMillis", chat.updatedAtMillis)
         .put("messages", JSONArray(messages.map { m ->
@@ -298,14 +298,15 @@ class PhoneTransfer(
                 .put("batchId", m.batchId ?: JSONObject.NULL).put("createdAtMillis", m.createdAtMillis).put("attachmentsJson", m.attachmentsJson)
         }))
 
-    private suspend fun addChat(c: JSONObject) {
+    /** False when it is here already. */
+    internal suspend fun addChat(c: JSONObject): Boolean {
         val dao = db.readyAiDao()
         val chat = AiChatEntity(
             title = c.getString("title"), source = c.getString("source"),
             hubChatId = if (c.isNull("hubChatId")) null else c.getLong("hubChatId"), updatedAtMillis = c.getLong("updatedAtMillis")
         )
-        db.withTransaction {
-            if (dao.getAllChats().any { it.title == chat.title && it.updatedAtMillis == chat.updatedAtMillis }) return@withTransaction
+        return db.withTransaction {
+            if (dao.getAllChats().any { it.title == chat.title && it.updatedAtMillis == chat.updatedAtMillis }) return@withTransaction false
             val id = dao.insertChat(chat)
             c.objects("messages").forEach { m ->
                 dao.insertMessage(
@@ -316,6 +317,7 @@ class PhoneTransfer(
                     )
                 )
             }
+            true
         }
     }
 
@@ -366,6 +368,8 @@ class PhoneTransfer(
             Regex("doc_vault/[A-Za-z0-9_-]+\\.[A-Za-z0-9]+"), Regex("library/\\d+\\.[a-z0-9]{1,5}"), Regex("hub_files/map_\\d+\\.pdf"),
             // Photos no Hub has yet; the others download again.
             Regex("hub_files/photo_-\\d+\\.jpg"),
+            // The same for manuals and receipts that came from another phone.
+            Regex("hub_files/(manual|doc)_-\\d+\\.[A-Za-z0-9]{1,8}"),
             // Pictures and files in messages.
             Regex("messages/[0-9a-f]{8}")
         )

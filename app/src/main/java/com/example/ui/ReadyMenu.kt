@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.filled.Lock
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
@@ -104,6 +106,8 @@ fun readyMenuGroups(
         },
         "Tools" to buildList {
             if (shown("tools")) add(ReadyMenuItem(ROUTE_FIELD_TOOLS, "Field tools & guides", "Offline manuals, cards & calculators", Icons.Filled.Calculate, ReadyTone.GREEN))
+            add(ReadyMenuItem(ROUTE_SHARE, "Share nearby", "Give the app or its content to a phone next to you", Icons.Filled.Share, ReadyTone.GREEN))
+            add(ReadyMenuItem(ROUTE_STAND_IN, "Stand-in Hub", "One phone in place of a Hub that is down", Icons.Filled.Hub, ReadyTone.GREEN))
             add(ReadyMenuItem(ROUTE_CUSTOMIZE_DATA, "Customize", "Dropdowns, defaults & templates", Icons.Filled.Tune, ReadyTone.NEUTRAL))
             add(ReadyMenuItem(ROUTE_ACTIVITY_HISTORY, "Activity & undo", "${counts.history} recent changes", Icons.Filled.History, ReadyTone.NEUTRAL))
             if (customize.showAssistant) add(ReadyMenuItem(ROUTE_ASSISTANT, "Assistant", "Hub DeepSeek or Local AI", Icons.Filled.AutoAwesome, ReadyTone.ACCENT))

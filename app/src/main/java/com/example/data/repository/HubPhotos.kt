@@ -67,6 +67,28 @@ class HubPhotos(private val dir: File, private val db: FieldsteadDatabase) {
         id
     }
 
+    /** Keeps the JPEG [file], from another phone, under an id of this phone. */
+    fun adopt(file: File): Long {
+        var id = -System.currentTimeMillis()
+        while (path(id).exists()) id--
+        val part = File(dir, "photo_$id.part")
+        file.copyTo(part, overwrite = true)
+        check(part.renameTo(path(id))) { "This phone could not save the photo." }
+        _version.update { it + 1 }
+        return id
+    }
+
+    /** Keeps a picture from another phone of this Hub: under the Hub's id, or one made from its content. */
+    fun keep(id: Long, jpeg: ByteArray) {
+        if (path(id).isFile) return
+        val part = File(dir, "photo_$id.part")
+        part.writeBytes(jpeg)
+        if (part.renameTo(path(id))) _version.update { it + 1 }
+    }
+
+    /** Pictures in use that the Hub has and this phone not. */
+    suspend fun missing(): List<Long> = withContext(Dispatchers.IO) { ids(recordTexts()).filter { it > 0 && !path(it).isFile } }
+
     private suspend fun recordTexts(): List<String> =
         COLLECTIONS.flatMap { db.readyRecordDao().getAllForCollection(it) }.map { it.payloadJson }
 
@@ -81,7 +103,7 @@ class HubPhotos(private val dir: File, private val db: FieldsteadDatabase) {
      * photos. A photo the Hub refuses is left for the next sync; a lost connection is thrown.
      * [link] queues `photo_id` for a record that was already synced without it.
      */
-    suspend fun upload(hub: Hub, link: suspend (collection: String, recordId: Long, photoId: Long) -> Unit): Boolean = withContext(Dispatchers.IO) {
+    suspend fun upload(hub: Hub, onSent: suspend (jpeg: ByteArray, id: Long) -> Unit = { _, _ -> }, link: suspend (collection: String, recordId: Long, photoId: Long) -> Unit): Boolean = withContext(Dispatchers.IO) {
         for (id in ids(recordTexts() + queuedTexts()).filter { it < 0 }.sortedDescending()) {
             val file = path(id)
             val realId = uploaded[id] ?: if (!file.isFile) {
@@ -99,6 +121,7 @@ class HubPhotos(private val dir: File, private val db: FieldsteadDatabase) {
             }
             if (file.isFile) file.copyTo(path(realId), overwrite = true)
             uploaded[id] = realId
+            if (file.isFile) onSent(file.readBytes(), realId)
             rewrite(id, realId)
             file.delete()
             _version.update { it + 1 }

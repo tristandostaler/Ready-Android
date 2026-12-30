@@ -149,13 +149,28 @@ class LocalMapStore(context: Context) {
     }
 
     /** Copies an .mbtiles file into the app and adds it. Throws with a readable message when it can't be used. */
-    fun import(uri: Uri, displayName: String?): LocalMap {
-        val id = System.currentTimeMillis()
+    fun import(uri: Uri, displayName: String?): LocalMap = add(displayName) { part ->
+        app.contentResolver.openInputStream(uri)?.use { input -> part.outputStream().use { input.copyTo(it, 1 shl 16) } }
+            ?: throw IllegalArgumentException("Could not read the file")
+    }
+
+    /** Adds the .mbtiles file of another phone, and takes it from where it is. Null when that map is here already. */
+    fun take(file: File, name: String): LocalMap? {
+        if (list().any { it.name == name && File(dir, it.file).length() == file.length() }) return null
+        val map = add(name) { part -> if (!file.renameTo(part)) file.copyTo(part, overwrite = true) }
+        rename(map.id, name)
+        return map.copy(name = name)
+    }
+
+    fun fileOf(map: LocalMap) = File(dir, map.file)
+
+    private fun add(displayName: String?, copy: (File) -> Unit): LocalMap {
+        var id = System.currentTimeMillis()
+        while (File(dir, "$id.mbtiles").exists()) id++
         val dest = File(dir, "$id.mbtiles")
         val part = File(dir, "$id.part")
         try {
-            app.contentResolver.openInputStream(uri)?.use { input -> part.outputStream().use { input.copyTo(it, 1 shl 16) } }
-                ?: throw IllegalArgumentException("Could not read the file")
+            copy(part)
             if (!part.renameTo(dest)) { part.copyTo(dest, overwrite = true); part.delete() }
             val map = SQLiteDatabase.openDatabase(dest.path, null, SQLiteDatabase.OPEN_READONLY).use { db -> describe(db, id, dest.name, displayName) }
             synchronized(this) { save(list() + map) }

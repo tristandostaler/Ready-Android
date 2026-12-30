@@ -2,6 +2,8 @@ package com.example.nearby
 
 import com.example.mesh.hex
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
@@ -126,6 +128,28 @@ class Nearby(
         /** What it asked for, and from where on. */
         val wants = HashMap<String, Int>()
         val wake = Channel<Unit>(Channel.CONFLATED)
+        /** What it asks, or answers, as far as it came. */
+        val asks = HashMap<Int, ByteArrayOutputStream>()
+        val answers = java.util.concurrent.ConcurrentHashMap<Int, Pair<ByteArrayOutputStream, CompletableDeferred<ByteArray>>>()
+    }
+
+    /** Answers another phone of the family; null when this phone has nothing to say to it. Set while it stands in for the Hub. */
+    @Volatile var onCall: (suspend (dev: String, ask: ByteArray) -> ByteArray?)? = null
+    private val calls = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Asks the family's phone [dev]. Null without an answer: it left, does not answer such things, or is of an older version. */
+    suspend fun call(dev: String, ask: ByteArray, timeoutMs: Long): ByteArray? {
+        val p = synchronized(lock) { connected.filter { !it.open && it.dev == dev }.maxByOrNull { it.stream.way == Way.WIFI } } ?: return null
+        val n = calls.incrementAndGet()
+        val got = CompletableDeferred<ByteArray>()
+        p.answers[n] = ByteArrayOutputStream() to got
+        try {
+            sayAll(p, CALL, n, ask)
+            return withTimeoutOrNull(timeoutMs) { got.await() }?.takeIf { it.isNotEmpty() }
+        } catch (_: IOException) { return null } finally { p.answers.remove(n) }
+    }
+    private fun sayAll(p: Peer, kind: Int, n: Int, b: ByteArray) {
+        for (from in 0..b.size step CHUNK) say(p, frame(kind) { writeInt(n); writeBoolean(from + CHUNK > b.size); write(b, from, minOf(CHUNK, b.size - from)) })
     }
 
     private val lock = Any()
@@ -144,6 +168,8 @@ class Nearby(
     fun problem(way: Way, text: String) = problems.update { if (text.isEmpty()) it - way else it + (way to text) }
     /** Grows when the family's key changes: everything that was made from it is to be made again. */
     val keyChanges = MutableStateFlow(0)
+    /** While this phone shares something ([com.example.data.repository.NearbyShare]), the Wi-Fi is needed for that: Wi-Fi Direct waits. */
+    val wifiBusy = MutableStateFlow(false)
     @Volatile var onBusy: () -> Unit = {}
 
     /** What this phone calls itself in the open, over Bluetooth. Changes often, so that nobody can follow it around. */
@@ -234,7 +260,7 @@ class Nearby(
                     (if (open) parcels.list().filter(others::fits) + others.list() else others.list()).chunked(1000).forEach { say(p, have(it, true)) }
                     val writer = launch(Dispatchers.IO) { try { write(p) } catch (e: IOException) { stream.close() } }
                     val watch = launch { while (true) { delay(15_000); if (System.nanoTime() - p.heard > 90_000_000_000L || p.open && stalls(p)) stream.close() } }
-                    try { withContext(Dispatchers.IO) { while (isActive) heard(p, p.secure.receive()) } } finally { stream.close(); writer.cancel(); watch.cancel(); closer.cancel() }
+                    try { withContext(Dispatchers.IO) { while (isActive) heard(p, p.secure.receive(), this@coroutineScope) } } finally { stream.close(); writer.cancel(); watch.cancel(); closer.cancel() }
                 }
                 closer.cancel()
             }
@@ -262,6 +288,7 @@ class Nearby(
     }
 
     private fun leave(p: Peer) {
+        p.answers.values.forEach { it.second.completeExceptionally(IOException("It left")) }
         synchronized(lock) { connected -= p; asked.values.removeAll { it === p } }
         show()
         askMissing()
@@ -297,7 +324,7 @@ class Nearby(
         return frame(DATA) { writeUTF(id); writeInt(from); write(data) }
     }
 
-    private suspend fun heard(p: Peer, bytes: ByteArray) {
+    private suspend fun heard(p: Peer, bytes: ByteArray, scope: CoroutineScope) {
         p.heard = System.nanoTime()
         val raw = ByteArrayInputStream(bytes)
         val f = DataInputStream(raw)
@@ -328,6 +355,21 @@ class Nearby(
             }
             GOT -> if (!p.open) onTaken(listOf(f.readUTF()))
             GONE -> { val id = f.readUTF(); synchronized(lock) { p.offers.remove(id); if (asked[id] === p) asked.remove(id) }; askMissing() }
+            // Strangers are not answered.
+            CALL -> if (!p.open) {
+                val n = f.readInt(); val last = f.readBoolean()
+                val b = p.asks.getOrPut(n) { ByteArrayOutputStream() }
+                b.write(ByteArray(raw.available()).also(f::readFully))
+                if (b.size() > MOST_CALL || p.asks.size > 8) throw IOException("Too much")
+                if (last) { p.asks.remove(n); scope.launch(Dispatchers.IO) { sayAll(p, REPLY, n, try { onCall?.invoke(p.dev, b.toByteArray()) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: ByteArray(0)) } }
+            }
+            REPLY -> if (!p.open) {
+                val n = f.readInt(); val last = f.readBoolean()
+                val (b, got) = p.answers[n] ?: return
+                b.write(ByteArray(raw.available()).also(f::readFully))
+                if (b.size() > MOST_CALL) throw IOException("Too much")
+                if (last) got.complete(b.toByteArray())
+            }
             PING -> if (synchronized(lock) { p.control.size } < 1000) say(p, byteArrayOf(PONG.toByte()))
         }
     }
@@ -375,7 +417,8 @@ class Nearby(
 
     companion object {
         const val MOST_OPEN = 3
-        private const val ME = 1; private const val HAVE = 2; private const val WANT = 3; private const val DATA = 4; private const val GOT = 5; private const val PING = 6; private const val PONG = 7; private const val GONE = 8; private const val HAVE_FOREIGN = 9
+        private const val ME = 1; private const val HAVE = 2; private const val WANT = 3; private const val DATA = 4; private const val GOT = 5; private const val PING = 6; private const val PONG = 7; private const val GONE = 8; private const val HAVE_FOREIGN = 9; private const val CALL = 10; private const val REPLY = 11
+        private const val MOST_CALL = 32 * 1024 * 1024
         private const val CHUNK = 8192
         /** The key of open connections. Everyone knows it: it only makes them look like the others. */
         private val OPEN = "Ready, phones of any family".toByteArray()

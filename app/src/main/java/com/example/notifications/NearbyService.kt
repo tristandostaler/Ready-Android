@@ -81,7 +81,7 @@ class NearbyService : Service() {
                     delay(10_000L)
                 }
             }
-            combine(messenger.settings.map { Triple(it.nearBluetooth, it.nearWifi, it.relays) }.distinctUntilChanged(), nearby.keyChanges) { on, _ -> on }.collectLatest { (bluetooth, wifi, relays) ->
+            combine(messenger.settings.map { Triple(it.nearBluetooth, it.nearWifi, it.relays) }.distinctUntilChanged(), nearby.keyChanges, nearby.wifiBusy) { on, _, busy -> on.copy(second = on.second && !busy) }.collectLatest { (bluetooth, wifi, relays) ->
                 nearby.setRelay(relays)
                 coroutineScope {
                     if (bluetooth && NearSupport.bluetooth(applicationContext)) launch { NearBluetooth(applicationContext, nearby).run() }

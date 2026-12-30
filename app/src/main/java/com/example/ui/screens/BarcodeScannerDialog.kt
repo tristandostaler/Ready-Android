@@ -70,6 +70,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Composable
 fun BarcodeScannerDialog(
     onDismiss: () -> Unit,
+    title: String = "Offline Barcode Scanner",
+    hint: String = "Point at any UPC, EAN, or QR label",
+    /** Whether a number can be typed instead. */
+    manual: Boolean = true,
     onBarcodeScanned: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -141,12 +145,12 @@ fun BarcodeScannerDialog(
                         )
                         Column {
                             Text(
-                                text = "Offline Barcode Scanner",
+                                text = title,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Point at any UPC, EAN, or QR label",
+                                text = hint,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -269,7 +273,7 @@ fun BarcodeScannerDialog(
                         ) {
                             Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary)
                             Text(
-                                text = "Camera access is needed to scan supply barcodes offline.",
+                                text = if (manual) "Camera access is needed to scan supply barcodes offline." else "Camera access is needed to scan the code.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -284,7 +288,7 @@ fun BarcodeScannerDialog(
                 }
 
                 // Manual fallback input
-                Row(
+                if (manual) Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)

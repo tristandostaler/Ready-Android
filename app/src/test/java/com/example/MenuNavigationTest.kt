@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.room.Room
@@ -24,7 +25,9 @@ import com.example.ui.ROUTE_INVENTORY
 import com.example.ui.ROUTE_LIBRARY
 import com.example.ui.ROUTE_MESSAGES
 import com.example.ui.ROUTE_SCENARIOS
+import com.example.ui.ROUTE_SHARE
 import com.example.ui.ROUTE_SKILLS
+import com.example.ui.ROUTE_STAND_IN
 import com.example.ui.ROUTE_TASKS
 import com.example.ui.theme.FieldsteadTheme
 import kotlinx.coroutines.runBlocking
@@ -114,6 +117,17 @@ class MenuNavigationTest {
     fun theLibraryHasItsPage() {
         sidebar(ROUTE_LIBRARY)
         compose.onNodeWithTag("library_query").assertIsDisplayed()
+        sidebar(ROUTE_DASHBOARD)
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h1000dp")
+    fun sharingAndStandingInHaveTheirPages() {
+        sidebar(ROUTE_SHARE)
+        compose.onNodeWithTag("share_tab_receive").performClick()
+        compose.onNodeWithTag("share_scan").assertIsDisplayed()
+        sidebar(ROUTE_STAND_IN)
+        compose.onNodeWithText("No Hub on this phone").assertIsDisplayed()
         sidebar(ROUTE_DASHBOARD)
     }
 

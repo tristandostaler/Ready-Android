@@ -17,6 +17,8 @@ planner (called the **Hub** in the app), to share one plan between devices.
 | **Library** | Books, guides and offline sites to read without internet: PDF, EPUB, web pages and Kiwix archives (`.zim`: Wikipedia, medical and repair sites), opened by Ready itself. Download suggestions, search the Kiwix catalogue, look inside an item before you download it, add your own files, search inside them (PDFs too, with no Hub). With a Hub: read what it has, copy it to the phone, or send it yours |
 | **Offline maps** | Choose between street (OpenStreetMap), topographic (OpenTopoMap), dark and satellite (Esri) maps, from the map's name at the top. Every tile you view is saved. Also opens maps downloaded in the Library, MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline. **People** (needs a Hub, version 1.62 or later, a MeshCore radio, or nearby phones) shows where everyone who shares their position is, and shares yours if you turn it on, also while the app is closed. The magnifier goes to typed coordinates, offline too (`45.5017, -73.5673`, `42.36N 71.06W`, `45°30'06"N 73°34'02"W`, MGRS or UTM), or to an address. Long-press the coordinates of a place to copy them; its text can be selected too, to share all of it |
 | **Messages** | Texts, pictures and files to the whole family or one person, through your Hub (version 1.67 or later) and, without internet, through a **MeshCore radio** connected with Bluetooth, a USB cable or Wi-Fi, or straight **from phone to phone** over Bluetooth and Wi-Fi Direct. **Auto** uses the Hub and nearby phones, and turns to the radio when the Hub is out of reach; you can also choose one way or all. Works without a Hub |
+| **Share nearby** | Give Ready itself, and anything you saved in it, to a phone next to you, with no internet: see [below](#share-ready-and-what-is-in-it) |
+| **Stand-in Hub** | When the Hub is down, one phone takes its place for the others: see [below](#when-the-hub-is-down) |
 | **Field tools** | Calculators, reference cards and guides that work offline |
 | **Tasks & skills** | Recurring maintenance, drills and skills, with reminders on the phone. Choose what notifies in Settings → Reminders & notifications; **Instant alerts** passes on your Hub's weather and home sensor alerts (a water leak, smoke) within seconds |
 | **Assistant** | Optional AI chat, through your Hub or directly with Ollama, LM Studio, DeepSeek or another OpenAI-compatible server |
@@ -46,6 +48,28 @@ Changes made offline are saved on the phone and sent when the Hub is reachable. 
 Hub, the app asks you which version to keep.
 
 Plain HTTP is allowed so that you can reach a Hub on your home network. Use HTTPS or a VPN for anything beyond it.
+
+### When the Hub is down
+
+One phone can stand in for the Hub, so that everyone still sees the same plan. It needs the Hub's version 1.68 or later, and **every phone must have synced with it once before the Hub goes away**.
+
+1. On one phone, open **More → Stand-in Hub** and tap **Stand in for the Hub**. It keeps running with the screen off.
+2. The other phones find it while Ready is open: on the same Wi-Fi or hotspot (no internet needed), or as [nearby phones](#nearby-phones-optional). If one does not find it, type the address shown there.
+3. When any of the phones reaches the Hub again, it brings everyone's changes. Nothing arrives twice.
+
+Changes to different fields are joined. If two people changed the same field, the newer change is kept, and the other is in **Activity & undo**. A phone cannot stand in for browsers on computers or for the document
+vault. Messages and positions go by nearby phones or radio instead.
+
+## Share Ready and what is in it
+
+**More → Share nearby** gives the app to a phone that does not have it, and anything saved in yours: supplies, lists, places, manuals, books, offline maps, messages and more. Neither phone needs internet or a Hub.
+
+1. **Send**: tick what to send besides the app, if anything, and start. Your phone makes its own Wi-Fi network (Android 8 or later), or uses the one both phones are on.
+2. **A phone without Ready**: scan the first code with the camera to join the Wi-Fi, and the second one to open a page with the app. Install it, then tap **Open in Ready** on the page.
+3. **A phone with Ready**: open **Share nearby → Receive** and scan the second code. It shows what is offered, and adds only what is ticked there.
+
+What arrives is added to what the other phone has; only settings replace theirs. A transfer that breaks off goes on where it stopped. The vault, passwords, logins and keys are never sent. Whoever scans the code can
+get what you ticked, until you stop. **Send only the app file another way** hands the app to Quick Share, Bluetooth or a messenger. The Hub (version 1.68 or later) can give the app too: see its settings.
 
 ## MeshCore radios (optional)
 
@@ -129,6 +153,8 @@ Your plan is stored on the phone. The app contacts:
   channel or for one person. Whoever has the channel's key can read them;
 - **nearby phones**, if you turn them on. They exchange encrypted messages and, while **Share my position** is on, your exact position with phones that have your family's key, and pass on the positions of others. Others nearby can notice over Bluetooth that a phone uses Ready, and see the name of its Wi-Fi Direct network, but not whose it is or what it says.
   With **Relay with other families** on, strangers' phones also carry these messages and positions, still encrypted. They can see when each was made and how large it is, and may recognise your phone by what it carries;
+- **a phone you share with**, under **Share nearby**: the app, and what you ticked, encrypted for whoever has the code;
+- **a phone that stands in for the Hub**, and the phones that use it: your plan and its photos, encrypted, only between phones of the same Hub. Others on the network can see that a phone stands in, but not whose it is;
 - **OpenStreetMap**, for map tiles and address searches;
 - **OpenTopoMap** and **Esri**, for map tiles, only while you view their maps;
 - **the Kiwix catalogue**, and the site of each file you choose to preview or download, if you use the library;
