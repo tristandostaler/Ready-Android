@@ -49,8 +49,9 @@ class MainActivity : FragmentActivity() {
         val themePreferences = ThemePreferences(applicationContext)
         val repository = FieldsteadRepository.get(applicationContext)
         lifecycleScope.launch {
-            // Reminders turned on before this check existed.
-            runCatching { ReadyReminderScheduler.scheduleHubAlerts(applicationContext, themePreferences.getReminderSettingsSnapshot()) }
+            // The look every 15 minutes, for messages and alerts.
+            combine(themePreferences.reminderSettings, themePreferences.serverConfig.map { it.isConfigured }, themePreferences.messaging.map { it.ready }) { s, hub, ready -> Triple(s, hub, ready) }
+                .distinctUntilChanged().collect { runCatching { ReadyReminderScheduler.scheduleHubAlerts(applicationContext) } }
         }
         lifecycleScope.launch {
             // Instant alerts start and stop with their settings, and with the Hub this phone is connected to.

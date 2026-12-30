@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Checklist
@@ -206,7 +208,7 @@ fun FieldsteadApp(
     // Null until the plan has loaded from the phone's database, so the dashboard never shows placeholder zeros.
     val loadedMetrics by viewModel.readyMetrics.collectAsStateWithLifecycle()
     val metrics = loadedMetrics ?: ReadyDashboardMetrics.EMPTY
-    val unreadMessages by viewModel.unreadMessages.collectAsStateWithLifecycle()
+    val unreadChats by viewModel.unreadChats.collectAsStateWithLifecycle()
     val hubAlerts by viewModel.hubAlerts.collectAsStateWithLifecycle()
     val customTemplates by viewModel.customTemplates.collectAsStateWithLifecycle()
     val guides by viewModel.guides.collectAsStateWithLifecycle()
@@ -466,7 +468,7 @@ fun FieldsteadApp(
         overdueTasks = tasks.count { it.isOverdue },
         skills = skills.size,
         history = recordHistory.size,
-        messages = unreadMessages
+        messages = unreadChats.sumOf { it.unread }
     )
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -496,6 +498,8 @@ fun FieldsteadApp(
                     ReadyMobileBottomTabBar(
                         currentRoute = currentRoute,
                         showAssistant = customizeSettings.showAssistant,
+                        alerts = menuCounts.alerts,
+                        messages = menuCounts.messages,
                         onSelectHome = { navigateTopLevel(ROUTE_DASHBOARD) },
                         onSelectSupplies = { navigateTopLevel(ROUTE_INVENTORY) },
                         onOpenAssistant = { openAssistant() },
@@ -545,6 +549,8 @@ fun FieldsteadApp(
                                 planSettings = planSettings,
                                 quietAlertsText = hubAlerts?.quietText(home = planSettings.officialAlerts != "off" && planSettings.homeLat != null && planSettings.homeLon != null),
                                 onReadAlert = { viewModel.setAlertRead(it, true) },
+                                unreadChats = unreadChats,
+                                onOpenChat = { chat -> navController.navigate("$ROUTE_MESSAGES?chat=${android.net.Uri.encode(chat)}") { launchSingleTop = true } },
                                 householdSettings = householdSettings,
                                 customizeSettings = customizeSettings,
                                 metrics = dashboardMetrics,
@@ -1444,6 +1450,9 @@ private fun ReadyMobileTopBar(
 private fun ReadyMobileBottomTabBar(
     currentRoute: String,
     showAssistant: Boolean = true,
+    /** What waits on pages behind More: they put a dot on it. */
+    alerts: Int = 0,
+    messages: Int = 0,
     onSelectHome: () -> Unit,
     onSelectSupplies: () -> Unit,
     onOpenAssistant: () -> Unit,
@@ -1532,7 +1541,11 @@ private fun ReadyMobileBottomTabBar(
                 selected = moreActive,
                 onClick = onSelectMore,
                 testTag = "nav_tab_hub",
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                waiting = listOfNotNull(
+                    if (messages > 0) "$messages unread message${if (messages == 1) "" else "s"}" else null,
+                    if (alerts > 0) "$alerts alert${if (alerts == 1) "" else "s"}" else null
+                ).joinToString()
             )
         }
     }
@@ -1545,7 +1558,9 @@ private fun ReadyTabSlot(
     selected: Boolean,
     onClick: () -> Unit,
     testTag: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** What a dot on the icon stands for; empty for none. */
+    waiting: String = ""
 ) {
     val color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
@@ -1558,12 +1573,17 @@ private fun ReadyTabSlot(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = color,
-            modifier = Modifier.size(21.dp)
-        )
+        Box {
+            Icon(
+                imageVector = icon,
+                contentDescription = if (waiting.isEmpty()) label else "$label: $waiting",
+                tint = color,
+                modifier = Modifier.size(21.dp)
+            )
+            if (waiting.isNotEmpty()) Box(
+                Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-2).dp).size(9.dp).clip(CircleShape).background(LocalFieldsteadStatusColors.current.critical).testTag("${testTag}_dot")
+            )
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,

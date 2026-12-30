@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -98,6 +101,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.data.local.ChatInfo
 import com.example.data.local.ChatMessage
@@ -163,6 +167,11 @@ private fun clock(time: Long): String {
 }
 
 private fun failed(m: ChatMessage) = m.mine && listOf(m.hub, m.mesh, m.near).let { all -> Sent.FAILED in all && Sent.CONFIRMED !in all }
+
+/** Android's page of the app's notifications; it also works after the question was refused, when Android no longer asks. */
+private fun notificationSettings(context: Context) =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
 
 /** What happened to a message this phone sent. */
 internal fun sentText(m: ChatMessage): String {
@@ -244,7 +253,11 @@ private fun ChatList(
     peers: List<NearPeer>, nearProblems: Map<Way, String>, otherKey: Boolean, actions: MessagesActions, onOpen: (String) -> Unit, onRadio: () -> Unit, onNearby: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    var notified by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+    LifecycleResumeEffect(Unit) { notified = NotificationManagerCompat.from(context).areNotificationsEnabled(); onPauseOrDispose { } }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notified = NotificationManagerCompat.from(context).areNotificationsEnabled() }
     LazyColumn(Modifier.fillMaxSize().widthIn(max = 840.dp).testTag("messages_list"), contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!s.ready) {
             item(key = "name") {
@@ -255,7 +268,11 @@ private fun ChatList(
                         Text("Messages go through your Hub, or without internet through a MeshCore radio or from phone to phone. Choose the name the others see.", color = muted)
                         OutlinedTextField(name, { name = it.take(60) }, singleLine = true, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth().testTag("messages_name"))
                         if (names.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(names) { n -> FilterChip(name == n, { name = n }, { Text(n) }) } }
-                        Button({ scope.launch { actions.setName(name) } }, enabled = name.isNotBlank(), modifier = Modifier.testTag("messages_start")) { Text("Start") }
+                        Button({
+                            scope.launch { actions.setName(name) }
+                            // Without it, Android 13 and later show nothing when a message comes.
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notified) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }, enabled = name.isNotBlank(), modifier = Modifier.testTag("messages_start")) { Text("Start") }
                     }
                 }
             }
@@ -269,6 +286,16 @@ private fun ChatList(
                 }
             }
         } }
+
+        if (!notified) item(key = "notifications_off") {
+            ReadyCard(Modifier.fillMaxWidth().testTag("messages_notifications_off")) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Notifications are off", style = MaterialTheme.typography.titleSmall)
+                    Text("Android does not let Ready tell you when a message comes. Allow notifications in Android's settings.", style = MaterialTheme.typography.bodySmall, color = muted)
+                    OutlinedButton({ runCatching { context.startActivity(notificationSettings(context)) } }) { Text("Open the settings") }
+                }
+            }
+        }
         item(key = "ways") {
             ReadyCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
