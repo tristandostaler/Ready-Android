@@ -2348,6 +2348,9 @@ class FieldsteadViewModel(
         viewModelScope.launch { repository.startPositionSharing(name) }
     }
 
+    /** The name others see, in messages and on the map. */
+    fun setMyName(name: String) { viewModelScope.launch { messagesActions.setName(name) } }
+
     fun stopPositionSharing() {
         viewModelScope.launch { repository.stopPositionSharing() }
     }
@@ -2369,7 +2372,7 @@ class FieldsteadViewModel(
     val unreadMessages: StateFlow<Int> = repository.messenger.chats.map { all -> all.filter { !it.chat.startsWith("c:") }.sumOf { it.unread } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val messagesActions = com.example.ui.screens.MessagesActions(
-        setName = { themePreferences.setMessagingName(it); repository.messenger.kick(); repository.messenger.refresh() },
+        setName = { val old = themePreferences.getMessaging().name; themePreferences.setMessagingName(it); repository.messenger.renamed(old, it); repository.messenger.kick(); repository.messenger.refresh() },
         setRadio = { address, name -> themePreferences.setRadio(address, name); repository.messenger.kick() },
         setRoute = { themePreferences.setMessageRoute(it) },
         setNearRelay = { themePreferences.setNearRelay(it) },

@@ -582,7 +582,7 @@ class Messenger(
                 }
             }
             if (helloSoon != 0L && System.currentTimeMillis() >= helloSoon) { helloSoon = 0; hello(always = true); continue }
-            if (store["pos_stop"] != null) { toFamily(s, MeshFiles.stopped(prefs.get().name)); store["pos_stop"] = null }
+            if (store["pos_stop"] != null) { toFamily(s, MeshFiles.stopped(store["pos_stop"]?.takeIf { it != "1" } ?: prefs.get().name)); store["pos_stop"] = null }
             positionDue?.let { due ->
                 positionDue = null
                 sendFamilyText(s, due, System.currentTimeMillis() / 1000)
@@ -1090,6 +1090,14 @@ class Messenger(
         near.stopPosition()
         positionDue = null; positionSent = null; _positionSentAt.value = 0
         if (store["pos_sent"] != null) { store["pos_sent"] = null; store["pos_stop"] = "1"; meshWake.trySend(Unit) }
+    }
+
+    /** The user has another name now: those who know the position by radio only know it by the old one, which would stay on their maps. */
+    fun renamed(old: String, new: String) {
+        if (old.isBlank() || MessageIds.personKey(old) == MessageIds.personKey(new) || store["pos_sent"] == null) return
+        store["pos_sent"] = null; store["pos_stop"] = old
+        positionDue = null; positionSent = null
+        meshWake.trySend(Unit)
     }
 
     // ---------------- nearby phones ----------------

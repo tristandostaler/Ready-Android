@@ -12,14 +12,16 @@ data class LibraryMap(
     val minZoom: Int,
     val maxZoom: Int,
     /** West, south, east, north. */
-    val bounds: List<Double>
+    val bounds: List<Double>,
+    /** Who made it, for a map that says so. */
+    val attribution: String = ""
 ) {
-    fun toJson(): JSONObject = JSONObject().put("format", format).put("ext", ext).put("minzoom", minZoom).put("maxzoom", maxZoom).put("bounds", JSONArray(bounds))
+    fun toJson(): JSONObject = JSONObject().put("format", format).put("ext", ext).put("minzoom", minZoom).put("maxzoom", maxZoom).put("bounds", JSONArray(bounds)).put("attribution", attribution)
 
     companion object {
         fun fromJson(o: JSONObject?): LibraryMap? = runCatching {
             val b = o!!.getJSONArray("bounds")
-            LibraryMap(o.getString("format"), o.getString("ext"), o.getInt("minzoom"), o.getInt("maxzoom"), List(4) { b.getDouble(it) })
+            LibraryMap(o.getString("format"), o.getString("ext"), o.getInt("minzoom"), o.getInt("maxzoom"), List(4) { b.getDouble(it) }, o.optString("attribution"))
         }.getOrNull()
     }
 }

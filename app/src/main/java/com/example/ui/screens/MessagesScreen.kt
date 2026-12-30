@@ -17,6 +17,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -237,8 +238,17 @@ private fun ChatList(
             return@LazyColumn
         }
         item(key = "ways") {
+            var renaming by rememberSaveable { mutableStateOf(false) }
+            if (renaming) MyNameDialog(s.name, names, onSave = { renaming = false; scope.launch { actions.setName(it) } }) { renaming = false }
             ReadyCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Your name", style = MaterialTheme.typography.titleSmall)
+                            Text(s.name, style = MaterialTheme.typography.bodySmall, color = muted)
+                        }
+                        TextButton({ renaming = true }, Modifier.testTag("messages_rename")) { Text("Change") }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Hub", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                         if (!hubConfigured) ReadyBadge("NOT SET UP") else if (hub.reachable) ReadyBadge("CONNECTED", ReadyTone.GREEN) else ReadyBadge("OUT OF REACH", ReadyTone.YELLOW)
@@ -286,6 +296,25 @@ private fun ChatList(
         if (channels.isNotEmpty()) item(key = "channels") { Text("Other channels", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
         items(channels, key = { it.chat }) { c -> ChatRow(c, c.title, "", Icons.Filled.Tag, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
     }
+}
+
+/** Another name for the user of this phone, as the others see it in messages and on the map. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun MyNameDialog(current: String, names: List<String>, onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss, title = { Text("Your name") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(name, { name = it.take(60) }, singleLine = true, label = { Text("Name the others see") }, modifier = Modifier.fillMaxWidth().testTag("my_name"))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { names.forEach { n -> FilterChip(name == n, { name = n }, { Text(n) }) } }
+                Text("Used in messages and on the map. Messages already sent keep the old name, and private ones that others still write to the old name don't reach you.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton({ onSave(name.trim()) }, enabled = name.isNotBlank() && name.trim() != current, modifier = Modifier.testTag("my_name_save")) { Text("Save") } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable

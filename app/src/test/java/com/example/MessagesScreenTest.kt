@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -33,6 +34,7 @@ import com.example.nearby.FamilyKeyCode
 import com.example.ui.screens.FamilyKey
 import com.example.ui.screens.MessagesActions
 import com.example.ui.screens.MessagesScreen
+import com.example.ui.screens.MyNameDialog
 import com.example.ui.theme.FieldsteadTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +89,18 @@ class MessagesScreenTest {
         return Uri.fromFile(File(folder.root, "camp.png").apply { outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } })
     }
 
+    // A text field in a dialog never goes idle under Robolectric on the tall screen used above.
+    @Test
+    @Config(qualifiers = "w320dp-h470dp")
+    fun changesTheName() {
+        val saved = mutableListOf<String>()
+        compose.setContent { FieldsteadTheme { MyNameDialog("Alex", listOf("Alex", "Sam"), { saved += it }, {}) } }
+        compose.onNodeWithTag("my_name_save").assertIsNotEnabled()
+        compose.onNodeWithTag("my_name").performTextReplacement(" Alexandra ")
+        compose.onNodeWithTag("my_name_save").assertIsEnabled().performClick()
+        assertEquals(listOf("Alexandra"), saved)
+    }
+
     @Test
     fun writesToTheFamilyByRadio() {
         val mine = MutableStateFlow(MessagingSettings())
@@ -115,6 +129,7 @@ class MessagesScreenTest {
         compose.onNodeWithText("Alex").performClick()
         compose.onNodeWithTag("messages_start").performClick()
         compose.waitUntil(5000) { compose.onAllNodesWithText("Connect a radio").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("messages_rename").assertExists()
 
         org.robolectric.Shadows.shadowOf(context.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_USB_HOST, true)
         compose.onNodeWithTag("messages_nearby").performClick()

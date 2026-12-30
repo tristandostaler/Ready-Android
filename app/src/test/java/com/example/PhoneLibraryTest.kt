@@ -344,7 +344,7 @@ class PhoneLibraryTest {
         serve("/api/library/4/file") { it.send(data) }
         serve("/api/library/uploads") { it.send("""{"id":"u1"}""".toByteArray(), "application/json") }
         serve("/api/library/uploads/u1") { assertEquals("offset=${sent.size()}", it.requestURI.query); sent.write(it.requestBody.readBytes()); it.send("{}".toByteArray(), "application/json") }
-        serve("/api/library/uploads/u1/finish") { shelf.put(JSONObject().put("id", 5).put("title", "x").put("kind", "epub").put("size", sent.size()).put("status", "ready")); it.send("{}".toByteArray(), "application/json") }
+        serve("/api/library/uploads/u1/finish") { shelf.put(JSONObject().put("id", 5).put("title", "x").put("kind", "epub").put("size", sent.size()).put("status", "ready")); it.send("""{"id":5,"kind":"epub"}""".toByteArray(), "application/json") }
         serve("/api/library/5") { renamed = it.requestBody.readBytes().decodeToString(); it.send("{}".toByteArray(), "application/json") }
 
         val lib = library(base)
@@ -358,7 +358,8 @@ class PhoneLibraryTest {
 
         val book = lib.import(uri(file("book.epub")), false)
         lib.update(book.id, "Our book", "Medical")
-        lib.sendToHub(book.id)
+        lib.send(listOf(book.id))
+        until("sent") { renamed.isNotEmpty() && lib.item(book.id)!!.let { it.send.isEmpty() && it.hubId != null } && lib.hubItems.value.size == 2 }
         assertArrayEquals(file("book.epub").readBytes(), sent.toByteArray())
         assertEquals(5L, lib.item(book.id)!!.hubId)
         assertEquals("Our book" to "Medical", JSONObject(renamed).let { it.getString("title") to it.getString("category") })
@@ -373,6 +374,134 @@ class PhoneLibraryTest {
         assertEquals(2, offline.items.value.size)
     }
 
+    /** A shelf that behaves like the Hub's, with the uploads it has seen. */
+    private inner class Shelf {
+        val items = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
+        val got = ByteArrayOutputStream()
+        val offsets = java.util.concurrent.CopyOnWriteArrayList<String>()
+        @Volatile var refuse: (HttpExchange) -> Boolean = { false }
+        var opened = 0
+
+        init {
+            serve("/api/library") { it.send(JSONObject().put("free", 5_000_000).put("items", JSONArray(items)).toString().toByteArray(), "application/json") }
+            serve("/api/library/uploads") { opened++; got.reset(); it.send("""{"id":"u"}""".toByteArray(), "application/json") }
+            serve("/api/library/uploads/u") { x ->
+                val body = x.requestBody.readBytes()
+                when {
+                    refuse(x) -> x.sendResponseHeaders(503, -1)
+                    x.requestMethod == "PUT" -> { offsets.add(x.requestURI.query); got.write(body); x.send("{}".toByteArray(), "application/json") }
+                    else -> x.send(JSONObject().put("received", got.size()).put("size", size).toString().toByteArray(), "application/json")
+                }
+            }
+            serve("/api/library/uploads/u/finish") { val o = add(9, "doc", "pdf", got.size().toLong(), "doc.pdf"); it.send(o.toString().toByteArray(), "application/json") }
+            serve("/api/library/9") { x -> if (x.requestMethod == "DELETE") items.removeAll { it.getLong("id") == 9L }; x.send("{}".toByteArray(), "application/json") }
+        }
+        var size = 0L
+        fun add(id: Long, title: String, kind: String, size: Long, name: String) = JSONObject().put("id", id).put("title", title).put("kind", kind).put("size", size).put("name", name).put("status", "ready").also { items.add(it) }
+    }
+    /** A PDF of more than one piece. */
+    private fun large() = File(context.cacheDir, "doc.pdf").apply { writeBytes(pdf("password.pdf").readBytes() + ByteArray(5_000_000) { (it % 251).toByte() }) }
+
+    @Test
+    fun sendingGoesOnWhereItStopped() = runBlocking {
+        val hub = Shelf()
+        val lib = library(base)
+        val f = large()
+        hub.size = f.length()
+        val doc = lib.import(uri(f), false)
+        hub.refuse = { hub.got.size() > 3_000_000 }
+        lib.send(listOf(doc.id))
+        until("waiting") { lib.item(doc.id)!!.sendError == "Waiting for the Hub" }
+        assertTrue(lib.item(doc.id)!!.sending)
+        hub.refuse = { false }
+        // The app was closed meanwhile.
+        val again = library(base)
+        again.start()
+        until("sent") { again.item(doc.id)!!.let { it.hubId == 9L && it.send.isEmpty() } }
+        assertEquals("one upload", 1, hub.opened)
+        assertEquals("nothing twice", hub.offsets.distinct(), hub.offsets.toList())
+        assertArrayEquals(f.readBytes(), hub.got.toByteArray())
+        assertEquals(5_000_000L, again.hubFree.value)
+    }
+
+    @Test
+    fun knowsWhatIsOnBothAndWhatIsNotAnyMore() = runBlocking {
+        val hub = Shelf()
+        val lib = library(base)
+        val f = large()
+        val doc = lib.import(uri(f), false)
+        // It came to the Hub another way: the same file, nothing to send.
+        hub.add(9, "Doc of the Hub", "pdf", f.length(), "doc.pdf")
+        hub.add(3, "doc", "pdf", f.length() + 1, "doc.pdf")
+        lib.send(listOf(doc.id))
+        until("recognised") { lib.item(doc.id)!!.let { it.hubId == 9L && it.send.isEmpty() } }
+        assertEquals(0, hub.opened)
+        val both = com.example.ui.screens.ShelfEntry.of(lib.items.value, lib.hubItems.value)
+        assertEquals(listOf(true to true, false to true), both.map { it.here to it.onHub })
+        lib.hubDelete(9)
+        assertNull("only here again, so it can be sent", lib.item(doc.id)!!.hubId)
+        assertTrue(com.example.ui.screens.ShelfEntry.of(lib.items.value, lib.hubItems.value).first().canSend)
+        // And it is a file that exists only here, for the export.
+        assertTrue(lib.onlyHere(lib.item(doc.id)!!))
+        // Stopped before it left.
+        val offline = library(null)
+        offline.send(listOf(doc.id))
+        until("waiting") { offline.item(doc.id)!!.sendError.isNotEmpty() }
+        offline.stopSending(doc.id)
+        assertEquals("", offline.item(doc.id)!!.send)
+    }
+
+    @Test
+    fun readsMapFilesOfTheHub() = runBlocking {
+        val png = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 1, 2, 3)
+        val db = File(context.cacheDir, "trails.mbtiles").apply { delete() }
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(db, null).use {
+            it.execSQL("CREATE TABLE metadata(name TEXT, value TEXT)"); it.execSQL("CREATE TABLE tiles(zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB)")
+            it.execSQL("INSERT INTO metadata VALUES ('name', 'Trails'), ('bounds', '-74,45,-73,46')")
+            it.execSQL("INSERT INTO tiles VALUES (2, 1, 3, ?)", arrayOf(png))
+        }
+        val pm = File(context.cacheDir, "world.pmtiles").apply { writeBytes(pmtiles(listOf(Triple(0, 0, 0) to png, Triple(1, 1, 0) to png + 9, Triple(2, 3, 2) to png + 7))) }
+        val hub = Shelf()
+        hub.add(1, "Trails", "mbtiles", db.length(), "trails.mbtiles"); hub.add(2, "World", "pmtiles", pm.length(), "world.pmtiles")
+        serve("/api/library/1/file") { it.send(db.readBytes()) }
+        serve("/api/library/2/file") { it.send(pm.readBytes()) }
+        val lib = library(base)
+        lib.refreshHub()
+        val (a, b) = lib.hubItems.value.map { lib.saveFromHub(it).id }
+        until("copies") { lib.items.value.all { it.isReady } }
+        assertEquals("lib$a", lib.item(a)!!.mapKey)
+        assertArrayEquals("rows count from the bottom", png, lib.tile(a, 2, 1, 0))
+        assertNull(lib.tile(a, 2, 0, 0))
+        assertArrayEquals(png + 9, lib.tile(b, 1, 1, 0))
+        assertArrayEquals(png + 7, lib.tile(b, 2, 3, 2))
+        assertNull(lib.tile(b, 1, 0, 0))
+        // Still there after a restart, and exported under a name the import accepts.
+        val later = library(null)
+        assertArrayEquals(png, later.tile(a, 2, 1, 0))
+        assertTrue(later.items.value.all { PhoneLibrary.FILE.matches(it.file) })
+        assertTrue(runCatching { lib.import(uri(File(context.cacheDir, "bad.pmtiles").apply { writeBytes("PMTiles\u0002rest".toByteArray()) }), false) }.isFailure)
+    }
+
+    /** As `makePmtiles` in the Hub's `test/tools.test.mjs`. */
+    private fun pmtiles(tiles: List<Pair<Triple<Int, Int, Int>, ByteArray>>): ByteArray {
+        assertEquals(listOf(1L, 2L, 3L, 4L), listOf(0 to 0, 0 to 1, 1 to 1, 1 to 0).map { (x, y) -> com.example.data.local.PmtilesFile.tileId(1, x, y) })
+        val sorted = tiles.map { (p, d) -> com.example.data.local.PmtilesFile.tileId(p.first, p.second, p.third) to d }.sortedBy { it.first }
+        val out = ByteArrayOutputStream()
+        fun varint(n: Long) { var v = n; while (v >= 0x80) { out.write((v and 0x7f or 0x80).toInt()); v = v shr 7 }; out.write(v.toInt()) }
+        varint(sorted.size.toLong())
+        var last = 0L
+        sorted.forEach { varint(it.first - last); last = it.first }
+        sorted.forEach { varint(1) }
+        sorted.forEach { varint(it.second.size.toLong()) }
+        sorted.forEachIndexed { i, _ -> varint(if (i == 0) 1 else 0) }
+        val dir = ByteArrayOutputStream().also { z -> java.util.zip.GZIPOutputStream(z).use { it.write(out.toByteArray()) } }.toByteArray()
+        val h = java.nio.ByteBuffer.allocate(127).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        h.put("PMTiles".toByteArray()).put(3)
+        h.putLong(8, 127).putLong(16, dir.size.toLong()).putLong(24, 127L + dir.size).putLong(56, 127L + dir.size)
+        h.put(97, 2).put(98, 1).put(99, 2).put(101, 2).putInt(102, -1_800_000_000).putInt(106, -850_000_000).putInt(110, 1_800_000_000).putInt(114, 850_000_000)
+        return h.array() + dir + sorted.fold(ByteArray(0)) { all, t -> all + t.second }
+    }
+
     /** Against a real Hub: `READY_HUB=http://127.0.0.1:8787` started with an empty DATA_DIR. */
     @Test
     fun worksWithARealHub() = runBlocking {
@@ -380,7 +509,18 @@ class PhoneLibraryTest {
         assumeTrue(url != null)
         val lib = library(url)
         val mine = lib.import(uri(file("sample.zim")), false)
-        lib.sendToHub(mine.id)
+        val paper = lib.import(uri(pdf("manual.pdf").takeIf { it.exists() } ?: pdf("password.pdf")), false)
+        lib.send(listOf(mine.id, paper.id))
+        until("sent") { listOf(mine, paper).all { lib.item(it.id)!!.hubId != null } }
+        assertEquals("pdf", lib.hubItems.value.first { it.id == lib.item(paper.id)!!.hubId }.kind)
+        // Deleted there: it can be sent again. Deleted here: the Hub keeps it.
+        lib.hubDelete(lib.item(paper.id)!!.hubId!!)
+        assertNull(lib.item(paper.id)!!.hubId)
+        lib.send(listOf(paper.id))
+        until("sent again") { lib.item(paper.id)!!.hubId != null && lib.item(paper.id)!!.send.isEmpty() }
+        lib.delete(paper.id)
+        lib.refreshHub()
+        assertTrue(lib.hubItems.value.any { it.kind == "pdf" })
         lib.upload(uri(file("files.zim")))
         lib.upload(uri(file("book2.epub")))
         lib.delete(mine.id)

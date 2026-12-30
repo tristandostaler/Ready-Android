@@ -1164,7 +1164,7 @@ fun FieldsteadApp(
                                 sharing = com.example.ui.screens.SharingState(
                                     hub = serverConfig.isConfigured, saved = sharing, error = peopleError,
                                     names = memberNames.filter { it.kind !in listOf("dog", "cat", "other_pet") }.map { it.name },
-                                    onStart = viewModel::startPositionSharing, onStop = viewModel::stopPositionSharing,
+                                    onStart = viewModel::startPositionSharing, onRename = viewModel::setMyName, onStop = viewModel::stopPositionSharing,
                                     radio = messaging.radio.isNotEmpty(), route = messaging.positions, onRoute = viewModel::setPositionRoute, onSendNow = viewModel::sendPositionNow, radioSentAt = radioSentAt,
                                     near = messaging.near, nearSentAt = nearSentAt
                                 ),

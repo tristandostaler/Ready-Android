@@ -3894,7 +3894,7 @@ class FieldsteadRepository(
         val b = m.bounds
         HubMap(
             id = id, name = title, kind = "zim", format = m.format, minZoom = m.minZoom, maxZoom = shownZoom(m.format, m.maxZoom), tileZoom = m.maxZoom, bounds = b.toDoubleArray(),
-            centerLat = (b[1] + b[3]) / 2, centerLon = (b[0] + b[2]) / 2, centerZoom = null, attribution = "© OpenStreetMap contributors", local = true, library = true, libraryId = hubId
+            centerLat = (b[1] + b[3]) / 2, centerLon = (b[0] + b[2]) / 2, centerZoom = null, attribution = m.attribution.ifEmpty { if (kind == "zim") "© OpenStreetMap contributors" else null }, local = true, library = true, libraryId = hubId
         ).also(::noteVector)
     }
 

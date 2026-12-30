@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -26,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -53,7 +55,7 @@ class LibraryScreenTest {
         override suspend fun <T> call(request: suspend (ServerConfig) -> T): T = throw IllegalStateException("No Hub")
         override suspend fun saveCookie(cookie: String) {}
     }
-    private val library = PhoneLibrary(context, scope, ReadyApiClient(), noHub)
+    private var library = PhoneLibrary(context, scope, ReadyApiClient(), noHub)
     private val toasts = ArrayList<String>()
     private val start = mutableStateOf<String?>(null)
 
@@ -87,12 +89,80 @@ class LibraryScreenTest {
         show()
         compose.onNodeWithTag("library_menu_${wiki.key}").performClick()
         saveScreen(compose, "library_menu")
-        compose.onNodeWithText("Delete").performClick()
+        compose.onNodeWithText("Send to the Hub").assertDoesNotExist()
+        compose.onNodeWithTag("sheet_remove").performScrollTo().performClick()
         assertEquals(1, library.items.value.size)
         compose.onNodeWithTag("library_delete").performClick()
         compose.waitUntil(5_000) { library.items.value.isEmpty() }
         compose.onNodeWithText("See suggestions").performClick()
         compose.onNodeWithText("Kiwix catalogue").assertExists()
+    }
+
+    @Test
+    fun showsWhereThingsAreAndMovesThem() {
+        val sample = File(javaClass.getResource("/library/sample.zim")!!.toURI())
+        val shelf = java.util.concurrent.CopyOnWriteArrayList(listOf(
+            org.json.JSONObject().put("id", 1).put("title", "Survival wiki").put("kind", "zim").put("name", "sample.zim").put("size", sample.length()).put("status", "ready"),
+            org.json.JSONObject().put("id", 2).put("title", "First aid at sea").put("kind", "pdf").put("name", "sea.pdf").put("category", "Medical").put("size", 3_400_000).put("status", "ready")
+        ))
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/api/library") { x -> x.use {
+                val path = it.requestURI.path
+                val size = it.requestBody.readBytes().size
+                if (it.requestMethod == "DELETE") shelf.removeAll { o -> path.endsWith("/${o.getInt("id")}") }
+                if (path.endsWith("/finish")) shelf.add(org.json.JSONObject().put("id", 3).put("title", "Plan").put("kind", "pdf").put("name", "text.pdf").put("size", library.items.value.first { i -> i.kind == "pdf" }.size).put("status", "ready"))
+                val answer = when { path == "/api/library" -> org.json.JSONObject().put("free", 90_000_000_000).put("items", org.json.JSONArray(shelf)); path.endsWith("/uploads") -> org.json.JSONObject().put("id", "u"); path.endsWith("/finish") -> shelf.last(); else -> org.json.JSONObject().put("n", size) }.toString().toByteArray()
+                it.sendResponseHeaders(200, answer.size.toLong()); it.responseBody.write(answer)
+            } }
+            start()
+        }
+        val hub = object : HubVault.Hub {
+            override suspend fun reachable() = true
+            override suspend fun <T> call(request: suspend (ServerConfig) -> T): T = request(ServerConfig(serverUrl = "http://127.0.0.1:${server.address.port}"))
+            override suspend fun saveCookie(cookie: String) {}
+        }
+        try {
+            library = PhoneLibrary(context, scope, ReadyApiClient(), hub)
+            val wiki = add("sample.zim")
+            val plan = runBlocking { library.import(Uri.fromFile(File(javaClass.getResource("/pdf/password.pdf")!!.toURI())), false) }
+            compose.setContent { FieldsteadTheme { LibraryScreen(library, true, true, { false }, { block -> scope.launch { block() } }, { toasts.add(it) }, {}) } }
+            compose.waitUntil(10_000) { library.item(wiki.id)!!.hubId == 1L }
+            compose.waitForIdle()
+            saveScreen(compose, "library_places")
+            compose.onNodeWithText("Both · 1").assertExists()
+            compose.onNodeWithText("Hub only · 1").assertExists()
+            compose.onNodeWithTag("library_copy_hub:2").assertExists()
+            compose.onNodeWithTag("library_send_${wiki.key}").assertDoesNotExist()
+
+            // A PDF goes to the Hub from its card.
+            compose.onNodeWithTag("library_where_PHONE").performClick()
+            compose.onNodeWithTag("library_send_${plan.key}").performClick()
+            compose.waitUntil(10_000) { library.item(plan.id)!!.let { it.hubId == 3L && it.send.isEmpty() } && library.hubItems.value.size == 3 }
+            compose.waitForIdle()
+            compose.onNodeWithTag("library_where_BOTH").performClick()
+
+            // Its sheet says both, and takes it off the phone only.
+            compose.onNodeWithTag("library_menu_${plan.key}").performClick()
+            compose.waitForIdle()
+            saveScreen(compose, "library_sheet")
+            compose.onNodeWithTag("sheet_delete_hub").assertExists()
+            compose.onNodeWithTag("sheet_remove").performScrollTo().performClick()
+            compose.onNodeWithText("The Hub keeps it", substring = true).assertExists()
+            saveScreen(compose, "library_remove")
+            compose.onNodeWithTag("library_delete").performClick()
+            compose.waitUntil(5_000) { library.item(plan.id) == null }
+            assertEquals(3, shelf.size)
+
+            // Several at once.
+            compose.onNodeWithTag("library_where_ALL").performClick()
+            compose.onNodeWithTag("library_select").performClick()
+            compose.onNodeWithTag("library_${wiki.key}").performClick()
+            compose.onNodeWithTag("library_hub:3").performClick()
+            compose.waitForIdle()
+            saveScreen(compose, "library_selection")
+            compose.onNodeWithText("Copy to this phone (1)").assertExists()
+            compose.onNodeWithText("Remove from this phone (1)").assertExists()
+        } finally { server.stop(0) }
     }
 
     @Test

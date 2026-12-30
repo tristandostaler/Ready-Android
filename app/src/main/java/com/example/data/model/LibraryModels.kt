@@ -7,7 +7,7 @@ import org.json.JSONObject
 data class LibraryItem(
     val id: Long,
     val title: String,
-    /** zim, pdf, epub, text, html, image, media or other; empty while it downloads. */
+    /** zim, pdf, epub, text, html, image, media, mbtiles, pmtiles or other; empty while it downloads. */
     val kind: String = "",
     val author: String = "",
     val category: String = "",
@@ -42,13 +42,21 @@ data class LibraryItem(
     /** False for an archive added by a version that did not look for a map in it yet. */
     val mapChecked: Boolean = true,
     /** Its number among the Hub's maps, when the Hub shows it on its map. */
-    val hubMap: Long? = null
+    val hubMap: Long? = null,
+    /** Its way to the Hub: [QUEUED], [DOWNLOADING] (being sent) or [ERROR]; empty when it is not being sent. */
+    val send: String = "",
+    /** Why it was not sent, or what it waits for. */
+    val sendError: String = "",
+    val sent: Long = 0,
+    /** The Hub's name for an upload that is not complete, to go on with it. */
+    val uploadId: String = ""
 ) {
     val key: String get() = (if (onHub) "hub:" else "phone:") + id
     val isReady: Boolean get() = status == READY || (onHub && status == "indexing")
     val isMap: Boolean get() = map != null || hubMap != null
     /** The map screen's name for it (see `HubMap.sourceKey`), when it is a map. */
     val mapKey: String? get() = when { map != null -> "lib$id"; hubMap == null -> null; kind == "pdf" -> "pdf$hubMap"; else -> "hub$hubMap" }
+    val sending: Boolean get() = send == QUEUED || send == DOWNLOADING
     val downloading: Boolean get() = status == QUEUED || status == DOWNLOADING
 
     fun toJson(): JSONObject = JSONObject()
@@ -57,6 +65,7 @@ data class LibraryItem(
         .put("error", error).put("pages", pages ?: JSONObject.NULL).put("docs", docs ?: JSONObject.NULL).put("favorite", favorite)
         .put("source_url", sourceUrl).put("fulltext", fulltext).put("file", file).put("uri", uri).put("etag", etag)
         .put("hub_id", hubId ?: JSONObject.NULL).put("place", place).put("added_at", addedAt)
+        .put("send", send).put("send_error", sendError).put("upload_id", uploadId)
         .put("hub_map", hubMap ?: JSONObject.NULL).apply { if (mapChecked) put("map", map?.toJson() ?: JSONObject.NULL) }
 
     companion object {
@@ -75,7 +84,8 @@ data class LibraryItem(
                 error = s("error"), pages = l("pages")?.toInt(), docs = l("docs")?.toInt(), favorite = o.optBoolean("favorite"), sourceUrl = s("source_url"),
                 fulltext = s("fulltext"), progress = if (o.isNull("progress")) null else o.optDouble("progress").toFloat().takeIf { !it.isNaN() }, onHub = onHub,
                 file = s("file"), uri = s("uri"), etag = s("etag"), hubId = l("hub_id"), place = s("place"), addedAt = o.optLong("added_at"),
-                map = if (onHub) null else LibraryMap.fromJson(o.optJSONObject("map")), mapChecked = onHub || o.has("map"), hubMap = l(if (onHub) "map" else "hub_map")
+                map = if (onHub) null else LibraryMap.fromJson(o.optJSONObject("map")), mapChecked = onHub || o.has("map"), hubMap = l(if (onHub) "map" else "hub_map"),
+                send = if (onHub) "" else s("send"), sendError = if (onHub) "" else s("send_error"), uploadId = if (onHub) "" else s("upload_id")
             )
         }
     }

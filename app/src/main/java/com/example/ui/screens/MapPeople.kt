@@ -31,6 +31,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -62,6 +63,7 @@ data class SharingState(
     /** Household members, to pick a name from. */
     val names: List<String> = emptyList(),
     val onStart: (name: String) -> Unit = {},
+    val onRename: (name: String) -> Unit = {},
     val onStop: () -> Unit = {},
     /** Whether this phone has a MeshCore radio, and by which way positions go. */
     val radio: Boolean = false,
@@ -115,6 +117,8 @@ internal fun PeopleSheet(
     var refused by rememberSaveable { mutableStateOf(false) }
     var asked by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf(sharing.saved.name) }
+    var renaming by rememberSaveable { mutableStateOf(false) }
+    if (renaming) MyNameDialog(sharing.saved.name, sharing.names, onSave = { name = it; sharing.onRename(it); renaming = false }) { renaming = false }
     fun look() { allowed = PhonePosition.allowed(context); precise = has(Manifest.permission.ACCESS_FINE_LOCATION) }
     // It can also be changed in Android's settings.
     LifecycleResumeEffect(Unit) { look(); onPauseOrDispose { } }
@@ -165,6 +169,7 @@ internal fun PeopleSheet(
                         else "Finding your position…",
                         style = MaterialTheme.typography.bodyMedium
                     )
+                    TextButton({ renaming = true }, Modifier.testTag("share_position_rename")) { Text("Change my name") }
                     if (allowed && !precise) Text("Android only gives Ready your approximate position. Allow the precise one to be found within metres.", style = MaterialTheme.typography.bodyMedium)
                     if (!precise) OutlinedButton({ ask.launch(permissions) }) { Text(if (allowed) "Allow precise location" else "Allow location") }
                 }

@@ -15,6 +15,7 @@ import com.example.data.local.LibraryPages
 import com.example.data.local.LibrarySuggestion
 import com.example.data.local.PdfText
 import com.example.data.local.RemoteFile
+import com.example.data.local.TileFile
 import com.example.data.local.ZimFile
 import com.example.data.local.ZimMap
 import com.example.data.model.LibraryHit
@@ -30,6 +31,8 @@ import com.example.data.remote.ReadyApiException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -61,8 +64,8 @@ import java.util.concurrent.TimeUnit
  * ones on the Hub. Files are in the app's folder that Android does not back up (they are large); a Kiwix archive can also
  * stay where the user has it, an SD card for example, and be read there.
  *
- * Downloads and indexing are one queue ([work]). It runs while the app is open and in [com.example.notifications.LibraryWorker],
- * and always goes on from where it stopped.
+ * Downloads, sending to the Hub and indexing are queues ([work]). They run while the app is open and in [com.example.notifications.LibraryWorker],
+ * and always go on from where they stopped.
  */
 class PhoneLibrary(
     context: Context,
@@ -87,12 +90,16 @@ class PhoneLibrary(
     private val _hubItems = MutableStateFlow(readList(hubList, true))
     /** What is on the Hub, as of the last time it answered. */
     val hubItems: StateFlow<List<LibraryItem>> = _hubItems.asStateFlow()
+    private val _hubFree = MutableStateFlow<Long?>(null)
+    /** Free space on the Hub, when it has said so. */
+    val hubFree: StateFlow<Long?> = _hubFree.asStateFlow()
     private val _transfer = MutableStateFlow<LibraryTransfer?>(null)
     val transfer: StateFlow<LibraryTransfer?> = _transfer.asStateFlow()
 
     private val saveCookie: suspend (String) -> Unit = { hub.saveCookie(it) }
     private val client by lazy { OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build() }
     private val working = Mutex()
+    private val sending = Mutex()
     private val transferring = Mutex()
     @Volatile private var call: Pair<Long, Call>? = null
     private val open = HashMap<Long, Any>()
@@ -110,7 +117,7 @@ class PhoneLibrary(
     }
 
     /** One tile of a map in the library, or null when it has none there. */
-    fun tile(id: Long, z: Int, x: Int, y: Int): ByteArray? { val i = item(id) ?: return null; return ZimMap.tile(zim(i), i.map ?: return null, z, x, y) }
+    fun tile(id: Long, z: Int, x: Int, y: Int): ByteArray? { val i = item(id) ?: return null; val m = i.map ?: return null; return if (i.kind in TileFile.KINDS) tiles(i).tile(z, x, y) else ZimMap.tile(zim(i), m, z, x, y) }
 
     // ---------------- The list ----------------
 
@@ -156,6 +163,7 @@ class PhoneLibrary(
         val it = item(id) ?: return
         edit { all -> all.filter { x -> x.id != id } }
         if (call?.first == id) call?.second?.cancel()
+        dropUpload(it.uploadId)
         scope.launch(Dispatchers.IO) {
             close(id)
             index.remove(id)
@@ -184,9 +192,13 @@ class PhoneLibrary(
     /** The open archive or book of an item, shared by the reader, the search and the assistant. */
     fun zim(item: LibraryItem): ZimFile = synchronized(open) { open.getOrPut(item.id) { ZimFile(bytes(item)) } as ZimFile }
     fun epub(item: LibraryItem): EpubBook = synchronized(open) { open.getOrPut(item.id) { EpubBook(bytes(item)) } as EpubBook }
+    private fun tiles(item: LibraryItem): TileFile = synchronized(open) { open.getOrPut(item.id) { TileFile.open(item.kind, fileOf(item)) } as TileFile }
     private fun close(id: Long) = synchronized(open) { (open.remove(id) as? java.io.Closeable)?.close() }
 
     private class About(val title: String, val author: String, val language: String, val description: String, val pages: Int?, val docs: Int?, val map: LibraryMap? = null)
+
+    private fun inspect(kind: String, file: File): About =
+        if (kind in TileFile.KINDS) TileFile.open(kind, file).use { t -> About(t.title, "", "", "", null, null, t.map) } else inspect(kind) { FileBytes.of(file) }
 
     private fun inspect(kind: String, bytes: () -> FileBytes): About = when (kind) {
         "zim" -> ZimFile(bytes()).use { z ->
@@ -290,16 +302,16 @@ class PhoneLibrary(
     private fun checkClaim(kind: String, name: String, expected: String?) {
         if (Regex("\\.zim[a-z]{2}$", RegexOption.IGNORE_CASE).containsMatchIn(name)) throw LibraryException("This is one part of a split ZIM file. Join the parts into one .zim file first, or download it in one piece.")
         if (kind == "html" && expected != null && expected != "html") throw LibraryException("The site answered with a web page instead of the file. The link may have moved: open it in a browser to find the new one.")
-        val claims = expected?.takeIf { it in setOf("zim", "epub", "pdf") } ?: Regex("\\.(zim|epub)$", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)?.lowercase()
+        val claims = expected?.takeIf { it in setOf("zim", "epub", "pdf", "mbtiles", "pmtiles") } ?: Regex("\\.(zim|epub|mbtiles|pmtiles)$", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)?.lowercase()
         if (claims != null && kind != claims) throw LibraryException("That is not a valid ${claims.uppercase()} file: it may be damaged")
-        if (kind == "other") throw LibraryException(if (name.endsWith(".mbtiles", true)) "Add this map on Offline maps instead: tap the map's name, then “Add map file”." else "Ready can't show that kind of file. Use a PDF, EPUB, Kiwix (.zim), web page, text, picture, audio or video.")
+        if (kind == "other") throw LibraryException("Ready can't show that kind of file. Use a PDF, EPUB, Kiwix (.zim), web page, text, picture, audio, video or map (.mbtiles, .pmtiles).")
     }
 
     /** Puts a complete file in the library: a new item, or the one it was downloaded for. */
     private fun settle(item: LibraryItem, part: File, expected: String?): LibraryItem {
         val kind = kindOf(part.inputStream().use(::head), item.name)
         checkClaim(kind, item.name, expected)
-        val about = inspect(kind) { FileBytes.of(part) }
+        val about = inspect(kind, part)
         val old = item.id != 0L
         val size = part.length()
         val new = if (old) item else add(LibraryItem(id = 0, title = titleOf(item.name), status = "copying"))
@@ -376,14 +388,22 @@ class PhoneLibrary(
     /** Runs the queue, when there is something in it. */
     fun start() {
         val now = _items.value
-        val download = now.any { it.downloading }
+        val download = now.any { it.downloading || it.sending }
         if (!download && now.none { it.fulltext in UNREAD }) return
         runCatching { schedule(download) }
         scope.launch { runCatching { work() } }
     }
 
-    /** Works through the downloads, then the PDFs and archives to index. False when a download has to wait for a connection. */
-    suspend fun work(): Boolean = working.withLock {
+    /** Works through what there is to do. False when something has to wait for a connection. */
+    suspend fun work(): Boolean = coroutineScope {
+        // Side by side: something small to send must not wait for a large download.
+        val sent = async { sendAll() }
+        val got = getAll()
+        sent.await() && got
+    }
+
+    /** The downloads, then the PDFs and archives to index. */
+    private suspend fun getAll(): Boolean = working.withLock {
         withContext(Dispatchers.IO) {
             var waiting = false
             val tried = HashSet<Long>()
@@ -596,6 +616,7 @@ class PhoneLibrary(
                 val name = cleanName(remote.name)
                 val kind = kindOf(remote.head.copyOf(minOf(remote.head.size, 4096)), name)
                 checkClaim(kind, name, expected(u.toString()))
+                if (kind in TileFile.KINDS) throw LibraryException("A map can't be previewed. Download it to open it.")
                 val key = "preview:${u}"
                 var called = title
                 val source = when (kind) {
@@ -627,15 +648,43 @@ class PhoneLibrary(
     /** Asks the Hub what it has. Does nothing when it is out of reach; a Hub without a library has an empty one. */
     suspend fun refreshHub() = withContext(Dispatchers.IO) {
         if (!hub.reachable()) return@withContext
-        val a = try { JSONObject(hubText("/api/library")).getJSONArray("items") } catch (e: ReadyApiException) { if (e.statusCode != 404) return@withContext; JSONArray() }
+        val a = try { JSONObject(hubText("/api/library")).also { _hubFree.value = if (it.isNull("free")) null else it.optLong("free") }.getJSONArray("items") } catch (e: ReadyApiException) { if (e.statusCode != 404) return@withContext; JSONArray() }
         _hubItems.value = (0 until a.length()).map { LibraryItem.fromJson(a.getJSONObject(it), onHub = true) }
         write(hubList, a)
+        relink()
+    }
+
+    /** The same file under the same name, as far as the lists tell. */
+    private fun same(i: LibraryItem, h: LibraryItem): Boolean = i.size != null && i.size == h.size && i.kind == h.kind && h.isReady &&
+        (i.name.isNotEmpty() && cleanName(i.name).equals(cleanName(h.name), true) || i.title.equals(h.title, true) || i.sourceUrl.isNotEmpty() && i.sourceUrl == h.sourceUrl)
+
+    /**
+     * Keeps "is on the Hub too" true: an item whose copy was deleted there is only on this phone again (and can be sent), and
+     * one that came to both in different ways is recognised.
+     */
+    @Synchronized
+    private fun relink() {
+        val theirs = _hubItems.value
+        val taken = _items.value.filter { i -> i.isReady && theirs.any { it.id == i.hubId && (it.size == null || it.size == i.size) } }.associate { it.id to it.hubId!! }
+        val free = theirs.filter { it.id !in taken.values }.toMutableList()
+        val new = _items.value.filter { it.isReady }.associate { i ->
+            i.id to (taken[i.id]?.let { id -> theirs.first { it.id == id } } ?: free.firstOrNull { same(i, it) }?.also(free::remove))
+        }
+        fun linked(i: LibraryItem, h: LibraryItem?) = i.copy(hubId = h?.id, hubMap = h?.hubMap.takeIf { i.kind == "pdf" }).let { if (h != null && it.send == ERROR) it.copy(send = "", sendError = "") else it }
+        if (_items.value.any { it.id in new && linked(it, new[it.id]) != it }) edit { all -> all.map { if (it.isReady && it.id in new) linked(it, new[it.id]) else it } }
     }
 
     suspend fun hubReachable() = hub.reachable()
 
     /** Forgets the Hub's list, when the phone is no longer connected to it. */
-    fun forgetHub() { _hubItems.value = emptyList(); hubList.delete() }
+    fun forgetHub() {
+        _hubItems.value = emptyList()
+        _hubFree.value = null
+        hubList.delete()
+        // Copies that never arrived can't be completed; the others are this phone's own now.
+        _items.value.filter { it.hubId != null && !it.isReady }.forEach { delete(it.id) }
+        if (_items.value.any { it.hubId != null || it.send.isNotEmpty() }) edit { all -> all.map { it.copy(hubId = null, hubMap = null, send = "", sendError = "", uploadId = "") } }
+    }
 
     private suspend fun onHub(path: String, method: String, body: JSONObject? = null) {
         try { hubText(path, method, body) } catch (e: ReadyApiException) {
@@ -692,14 +741,113 @@ class PhoneLibrary(
 
     suspend fun upload(uri: Uri) = describe(uri).let { (name, size) -> upload(name, size) { app.contentResolver.openInputStream(uri) } }
 
-    /** Sends an item of this phone to the Hub, with its title and category. */
-    suspend fun sendToHub(id: Long) {
-        val item = item(id) ?: return
-        val before = _hubItems.value.map { it.id }.toSet()
-        upload(item.name.ifEmpty { item.file }, item.size) { if (item.uri.isEmpty()) fileOf(item).inputStream() else app.contentResolver.openInputStream(Uri.parse(item.uri)) }
-        val new = _hubItems.value.filter { it.id !in before && it.size == item.size }.maxByOrNull { it.id } ?: return
-        set(id) { it.copy(hubId = new.id) }
-        hubUpdate(new.id, JSONObject().put("title", item.title).put("category", item.category))
+    /** Puts items of this phone in the queue to the Hub. Without a connection they wait for one. */
+    fun send(ids: Collection<Long>) {
+        edit { all -> all.map { if (it.id in ids && it.isReady && it.hubId == null && !it.sending) it.copy(send = QUEUED, sendError = "", sent = 0) else it } }
+        start()
+    }
+
+    fun stopSending(id: Long) {
+        val upload = item(id)?.uploadId ?: return
+        set(id) { it.copy(send = "", sendError = "", sent = 0, uploadId = "") }
+        dropUpload(upload)
+    }
+
+    private fun dropUpload(upload: String) { if (upload.isNotEmpty()) scope.launch { runCatching { hubText("/api/library/uploads/$upload", "DELETE") } } }
+
+    private suspend fun sendAll(): Boolean = sending.withLock {
+        withContext(Dispatchers.IO) {
+            var waiting = false
+            val tried = HashSet<Long>()
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val next = _items.value.firstOrNull { it.sending && it.id !in tried } ?: break
+                tried.add(next.id)
+                if (!sendOne(next.id)) waiting = true
+            }
+            !waiting
+        }
+    }
+
+    /** Sends one item to the end. False when the Hub is out of reach and it has to wait. */
+    private suspend fun sendOne(id: Long): Boolean {
+        var tries = 0
+        while (true) {
+            val item = item(id)?.takeIf { it.sending } ?: return true
+            try {
+                if (!hub.reachable()) { set(id) { if (it.sending) it.copy(send = QUEUED, sendError = "Waiting for the Hub") else it }; return false }
+                set(id) { if (it.sending) it.copy(send = DOWNLOADING, sendError = "") else it }
+                sendOnce(item)
+                return true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val now = item(id)?.takeIf { it.sending } ?: return true
+                // The Hub was restarted and no longer knows the upload: from the start.
+                val forgotten = e is ReadyApiException && e.statusCode == 404 && now.uploadId.isNotEmpty()
+                if (forgotten) set(id) { it.copy(uploadId = "", sent = 0) }
+                val passing = forgotten || e is ReadyApiException && (e.isNetworkError || e.statusCode in setOf(408, 409, 429, 502, 503, 504))
+                if (!passing) {
+                    dropUpload(now.uploadId)
+                    set(id) { it.copy(send = ERROR, sendError = e.message ?: "It could not be sent", sent = 0, uploadId = "") }
+                    return true
+                }
+                if (now.sent > item.sent) tries = 0
+                if (tries >= retryMs.size) { set(id) { if (it.sending) it.copy(send = QUEUED, sendError = "Waiting for the Hub") else it }; return false }
+                delay(retryMs[tries++])
+            }
+        }
+    }
+
+    /** One try: goes on from what the Hub has of it, in pieces, as a proxy in front of the Hub refuses large requests. */
+    private suspend fun sendOnce(item: LibraryItem) {
+        // It may be there already: sent by someone else, or by a try whose answer got lost.
+        refreshHub()
+        if (item(item.id)?.hubId != null) { dropUpload(item.uploadId); return sent(item.id, null) }
+        val size = bytes(item).use { it.size }
+        var upload = item.uploadId
+        var at = 0L
+        if (upload.isNotEmpty()) try {
+            JSONObject(hubText("/api/library/uploads/$upload")).let { if (it.optLong("size") == size) at = it.getLong("received") else upload = "" }
+        } catch (e: ReadyApiException) { if (e.statusCode == 404) upload = "" else throw e }
+        if (upload.isEmpty()) {
+            upload = try { JSONObject(hubText("/api/library/uploads", "POST", JSONObject().put("name", item.name.ifEmpty { item.file }).put("size", size))).getString("id") } catch (e: ReadyApiException) {
+                throw if (e.statusCode == 404) LibraryException("This Hub has no library yet: update it to version 1.49 or later.") else e
+            }
+            set(item.id) { if (it.sending) it.copy(uploadId = upload) else it }
+        }
+        read(item, at).use { input ->
+            val b = ByteArray(PIECE)
+            while (at < size) {
+                currentCoroutineContext().ensureActive()
+                if (item(item.id)?.sending != true) return dropUpload(upload)
+                set(item.id, save = false) { it.copy(sent = at) }
+                var n = 0
+                while (n < b.size) { val r = input.read(b, n, b.size - n); if (r < 0) break; n += r }
+                if (n == 0) throw LibraryException("The file could not be read to its end")
+                val piece = b.toRequestBody("application/octet-stream".toMediaType(), 0, n)
+                hub.call { cfg -> api.request(cfg, saveCookie, "/api/library/uploads/$upload?offset=$at", "PUT", body = piece) { true } }
+                at += n
+            }
+        }
+        if (item(item.id)?.sending != true) return dropUpload(upload)
+        set(item.id, save = false) { it.copy(sent = size) }
+        val there = LibraryItem.fromJson(JSONObject(hubText("/api/library/uploads/$upload/finish", "POST")), onHub = true)
+        sent(item.id, there)
+        // As the phone has it. It is there in any case, so a failure here is not one of the sending.
+        val now = item(item.id) ?: item
+        try {
+            hubText(
+                "/api/library/${there.id}", "PATCH",
+                JSONObject().put("title", now.title).put("category", now.category).apply { mapOf("author" to now.author, "description" to now.description, "language" to now.language).forEach { (k, v) -> if (v.isNotBlank()) put(k, v) } }
+            )
+        } catch (e: ReadyApiException) { /* keeps the name of its file */ }
+        refreshHub()
+    }
+
+    private fun sent(id: Long, h: LibraryItem?) = set(id) {
+        val done = it.copy(send = "", sendError = "", sent = 0, uploadId = "")
+        if (h == null) done else done.copy(hubId = h.id, hubMap = h.hubMap.takeIf { _ -> it.kind == "pdf" })
     }
 
     /** GET of a page of the Hub's library, for the reader. */
@@ -820,7 +968,7 @@ class PhoneLibrary(
         val have = _items.value
         val add = new.filter { n -> have.none { it.id == n.id || (n.sourceUrl.isNotEmpty() && it.sourceUrl == n.sourceUrl) } }.mapNotNull { n ->
             when {
-                onlyHere(n) -> n.copy(fulltext = if (n.kind == "pdf" || n.kind == "zim" && n.docs == null && n.map == null) "queued" else "").takeIf { FILE.matches(n.file) && File(dir, n.file).isFile }
+                onlyHere(n) -> n.copy(send = "", sendError = "", uploadId = "", fulltext = if (n.kind == "pdf" || n.kind == "zim" && n.docs == null && n.map == null) "queued" else "").takeIf { FILE.matches(n.file) && File(dir, n.file).isFile }
                 n.sourceUrl.isNotEmpty() || n.hubId != null -> n.copy(status = PAUSED, received = 0, file = "", kind = "", fulltext = "", etag = "", map = null)
                 else -> null
             }
@@ -835,6 +983,8 @@ class PhoneLibrary(
         private const val SPARE = 200L * 1024 * 1024
         private const val MAX_PREVIEW = 50L * 1024 * 1024
         private const val CHUNK = 8 * 1024 * 1024
+        /** Smaller, so that the progress moves on a slow connection too and little is sent twice. */
+        private const val PIECE = 2 * 1024 * 1024
         private const val PAGE_CHARS = 4000
         /** States of [LibraryItem.fulltext] with work left; "again" is a PDF on its second and last try. */
         internal val UNREAD = setOf("queued", "working", "again")
@@ -842,17 +992,19 @@ class PhoneLibrary(
         const val AUTO_INDEX_PAGES = 30_000
         private const val AUTO_INDEX_BYTES = 500L * 1024 * 1024
         private val JSON = "application/json; charset=utf-8".toMediaType()
-        private val WANT = Regex("\\.(pdf|epub|zim|mp3|mp4|webm|ogg|jpe?g|png|txt)$", RegexOption.IGNORE_CASE)
+        private val WANT = Regex("\\.(pdf|epub|zim|mbtiles|pmtiles|mp3|mp4|webm|ogg|jpe?g|png|txt)$", RegexOption.IGNORE_CASE)
         internal val FILE = Regex("\\d+\\.[a-z0-9]{1,5}")
 
         /** What the address of a file says it is. */
         private fun expected(url: String) = WANT.find(url.substringBefore('?').substringBefore('#'))?.groupValues?.get(1)?.lowercase()
         internal fun cleanName(s: String) = s.replace(Regex("[\\u0000-\\u001f/\\\\]"), " ").replace(Regex("\\s+"), " ").trim().take(160).ifEmpty { "file" }
-        internal fun titleOf(name: String) = name.replace(Regex("\\.(epub3?\\.(no)?images|[a-z0-9]{2,5})$", RegexOption.IGNORE_CASE), "").replace(Regex("[_\\s]+"), " ").trim().ifEmpty { "Untitled" }
+        internal fun titleOf(name: String) = name.replace(Regex("\\.(epub3?\\.(no)?images|mbtiles|pmtiles|[a-z0-9]{2,5})$", RegexOption.IGNORE_CASE), "").replace(Regex("[_\\s]+"), " ").trim().ifEmpty { "Untitled" }
 
         private fun extension(kind: String, name: String) = when (kind) {
             "text" -> "txt"
             "zim", "pdf", "epub", "html" -> kind
+            "mbtiles" -> "mbt" // [FILE] allows five characters
+            "pmtiles" -> "pmt"
             else -> name.substringAfterLast('.', "").lowercase().takeIf { Regex("[a-z0-9]{1,5}").matches(it) } ?: "bin"
         }
 
@@ -863,6 +1015,8 @@ class PhoneLibrary(
             val ext = name.substringAfterLast('.', "").lowercase()
             return when {
                 ZimFile.isZim(h) -> "zim"
+                at(0, "SQLite format 3") && ext == "mbtiles" -> "mbtiles"
+                at(0, "PMTiles") -> "pmtiles"
                 String(h, 0, minOf(h.size, 1024), Charsets.ISO_8859_1).contains("%PDF-") -> "pdf"
                 at(0, "PK\u0003\u0004") -> if (String(h, 0, minOf(h.size, 120), Charsets.ISO_8859_1).contains("application/epub+zip") || Regex("\\.epub(\\.|$)", RegexOption.IGNORE_CASE).containsMatchIn(name)) "epub" else "other"
                 byte(0) == 0xff && byte(1) == 0xd8 || at(1, "PNG") || at(0, "GIF8") || (at(0, "RIFF") && at(8, "WEBP")) -> "image"
