@@ -328,7 +328,21 @@ fun OfflineMapScreen(
     var source by rememberSaveable { mutableStateOf(defaultSource) }
     // Until the user picks a map here, follow the default as the maps and settings load.
     var sourcePicked by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(defaultSource) { if (!sourcePicked && focus == null) source = defaultSource }
+    // The place another screen asked for. It opens on the default map too, unless that one doesn't reach it.
+    var askedAt by rememberSaveable { mutableStateOf<Pair<Double, Double>?>(null) }
+    fun reaches(m: FieldsteadRepository.HubMap, at: Pair<Double, Double>): Boolean =
+        m.bounds?.let { b -> at.second in b[0]..b[2] && at.first in b[1]..b[3] } ?: false
+    val opening = askedAt?.let { at ->
+        val pdf = pdfMaps.firstOrNull { "pdf${it.id}" == defaultSource }
+        val tiles = tileMaps.firstOrNull { it.sourceKey == defaultSource }
+        val covered = when {
+            pdf != null -> pdf.georef?.inside(at.first, at.second) == true
+            tiles != null -> tiles.bounds == null || reaches(tiles, at)
+            else -> true // an online map
+        }
+        if (covered) defaultSource else tileMaps.firstOrNull { reaches(it, at) }?.sourceKey ?: if (pdf != null) automatic else defaultSource
+    } ?: defaultSource
+    LaunchedEffect(opening, sourcePicked) { if (!sourcePicked) source = opening }
     val onlineMap = OnlineMaps.byKey(source)
     val activeHub = tileMaps.firstOrNull { it.sourceKey == source }
     // A GeoPDF shown in the map itself, with places and GPS on it ("pdf<id>").
@@ -657,12 +671,10 @@ fun OfflineMapScreen(
 
     // "Open map" from another screen: centre on that place and select it, or look its address up.
     suspend fun showFocus(f: MapFocus) {
-        // On a GeoPDF that doesn't cover the place, switch to the tile map first.
-        sourcePicked = true
-        if (pdfMode && f.lat != null && f.lon != null && activePdf?.georef?.inside(f.lat, f.lon) != true) {
-            source = tileMaps.firstOrNull()?.sourceKey ?: "osm"
-        }
+        // On the default map, which may still be loading: see `opening`.
+        sourcePicked = false
         if (f.lat != null && f.lon != null) {
+            askedAt = f.lat to f.lon
             mx = lonToMx(f.lon); my = latToMy(f.lat); if (zoom < 15f) zoom = 15f
             val marker = markers.firstOrNull { it.key == f.key }
             if (marker != null) { selected = marker; pressed = null; pressedLabel = null }
@@ -681,6 +693,7 @@ fun OfflineMapScreen(
             onToast("Couldn't find \"$query\" on the map")
             showPlaces = true
         } else {
+            askedAt = hit.lat to hit.lon
             mx = lonToMx(hit.lon); my = latToMy(hit.lat); if (zoom < 15f) zoom = 15f
             selected = null; pressed = hit.lat to hit.lon; pressedLabel = f.label.ifBlank { hit.name }
         }

@@ -4,6 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.view.View
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
@@ -15,6 +18,8 @@ import androidx.compose.ui.test.performScrollToNode
 import com.example.data.local.OnlineMaps
 import com.example.data.model.ReadyPlanSettings
 import com.example.data.repository.overlayTile
+import com.example.data.repository.FieldsteadRepository.HubMap
+import com.example.ui.screens.MapFocus
 import com.example.ui.screens.OfflineMapScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -109,4 +114,44 @@ class OnlineMapsTest {
         compose.waitUntil(15_000) { compose.mainClock.advanceTimeBy(200); color() == red }
         assertTrue(known.any { it.startsWith("11/") })
     }
+
+    private fun hubMap(id: Long, name: String, w: Double, e: Double) =
+        HubMap(id, name, "mbtiles", "png", 0, 14, doubleArrayOf(w, 45.0, e, 46.0), 45.5, (w + e) / 2, 10, null)
+
+    /** Opens a place of a message; the maps of the Hub load after it. [expected] must then be the map on screen. */
+    private fun opensPlaceOn(default: String, expected: String) {
+        var maps by mutableStateOf(emptyList<HubMap>())
+        var focus by mutableStateOf<MapFocus?>(MapFocus(label = "Meet here", lat = 45.5, lon = -73.5, named = true))
+        compose.setContent {
+            OfflineMapScreen(
+                planSettings = ReadyPlanSettings(defaultMap = default),
+                meetingPoints = emptyList(), waypoints = emptyList(), hubMaps = maps, localMaps = emptyList(),
+                onImportLocalMap = { _, _, _ -> }, onDeleteLocalMap = {}, isTileCached = { _, _, _, _ -> false },
+                loadSavedTile = { _, _, _, _ -> null }, loadTile = { _, _, _, _ -> null },
+                tileCacheSize = { 0L }, onClearTileCache = {}, isOnline = false, onBack = {}, onRefreshHubMaps = {},
+                onDownloadArea = { _, _, _ -> }, onOpenPdfMap = { Result.failure(Exception()) },
+                onAddWaypoint = { _, _, _, _, _ -> }, onAddMeetingPoint = { _, _, _, _, _ -> },
+                onSaveWaypoint = {}, onSaveMeetingPoint = { _, _, _, _, _, _, _ -> },
+                onDeleteWaypoint = {}, onDeleteMeetingPoint = {},
+                geocode = { Result.success(emptyList()) }, onSetHome = { _, _ -> }, onToast = {},
+                focus = focus, onFocusShown = { focus = null }
+            )
+        }
+        compose.waitUntil(5000) { focus == null }
+        maps = listOf(hubMap(1, "First map", -75.0, -72.0), hubMap(2, "Second map", -75.0, -72.0), hubMap(3, "Far map", 5.0, 8.0))
+        compose.waitForIdle()
+        compose.onNodeWithTag("map_picker_button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("map_picker_sheet").performScrollToNode(hasTestTag("map_choice_$expected"))
+        compose.onNodeWithTag("map_choice_$expected").assertIsSelected()
+    }
+
+    @Test
+    fun aPlaceOpensOnTheDefaultMapEvenWhenItLoadsLater() = opensPlaceOn("2", "hub2")
+
+    @Test
+    fun aPlaceOpensOnTheDefaultOnlineMap() = opensPlaceOn("esri-satellite", "esri-satellite")
+
+    @Test
+    fun aPlaceOutsideTheDefaultMapOpensOnOneThatCoversIt() = opensPlaceOn("3", "hub1")
 }
