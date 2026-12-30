@@ -24,6 +24,7 @@ object MeshProtocol {
     const val BATTERY = 12
     const val DEVICE_INFO = 13
     const val CHANNEL_INFO = 18
+    const val REPEAT_FREQUENCIES = 26
     const val PUSH_ADVERT = 0x80
     const val PUSH_PATH = 0x81
     const val PUSH_CONFIRMED = 0x82
@@ -39,6 +40,9 @@ object MeshProtocol {
     fun setTime(s: Long) = ByteWriter().u8(6).u32(s).done()
     fun advert(flood: Boolean) = byteArrayOf(7, if (flood) 1 else 0)
     fun nextMessage() = byteArrayOf(10)
+    /** [repeat] is left out for firmware that does not know it. */
+    fun setRadio(t: RadioTuning, repeat: Boolean) = ByteWriter().u8(11).u32(t.freqKhz).u32(t.bandwidthHz).u8(t.sf).u8(t.cr).apply { if (repeat) u8(if (t.repeat) 1 else 0) }.done()
+    fun repeatFrequencies() = byteArrayOf(60)
     fun resetPath(key: ByteArray) = byteArrayOf(13) + key
     fun battery() = byteArrayOf(20)
     fun getChannel(i: Int) = byteArrayOf(31, i.toByte())
@@ -79,7 +83,7 @@ object MeshProtocol {
         val v = frame.getOrElse(1) { 0 }.toInt() and 0xFF
         val channels = frame.getOrElse(3) { 0 }.toInt() and 0xFF
         fun text(at: Int, n: Int) = if (frame.size > at) ByteReader(frame, at).let { it.fixed(minOf(n, it.left)) } else ""
-        return MeshDevice(v, if (channels > 0) channels else 8, text(20, 40), text(60, 20))
+        return MeshDevice(v, if (channels > 0) channels else 8, text(20, 40), text(60, 20), frame.size > 80 && frame[80].toInt() != 0)
     }
 
     fun readChannel(frame: ByteArray): MeshChannel {
@@ -129,7 +133,7 @@ data class MeshContact(val key: String, val name: String, val type: Int, val hop
 }
 
 data class MeshSelf(val key: String, val name: String, val freqKhz: Long, val bandwidthHz: Long, val sf: Int, val cr: Int)
-data class MeshDevice(val version: Int, val channels: Int, val model: String, val firmware: String)
+data class MeshDevice(val version: Int, val channels: Int, val model: String, val firmware: String, /** Passes on what it hears from others. */ val repeats: Boolean = false)
 class MeshChannel(val index: Int, val name: String, val key: ByteArray) {
     val isFree get() = name.isEmpty() && key.all { it.toInt() == 0 }
 }

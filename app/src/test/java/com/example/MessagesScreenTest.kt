@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.MessageStore
@@ -144,6 +145,24 @@ class MessagesScreenTest {
         compose.waitUntil(15_000) { a.store["people"].orEmpty().contains("Zoé radio") && b.store["people"].orEmpty().contains("Alex radio") }
         compose.waitForIdle()
         saveScreen(compose, "messages_radio")
+        // Off-grid and back; the other radio stays where it is.
+        compose.onNodeWithTag("preset_Off-grid 918").performScrollTo().performClick()
+        compose.waitForIdle()
+        saveScreen(compose, "messages_preset_use")
+        compose.onNodeWithTag("preset_confirm").performClick()
+        compose.waitUntil(5000) { a.radio.value.tuning?.freqKhz == 918000L && compose.onAllNodesWithText("Before the last change").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("preset_new").performScrollTo()
+        compose.waitForIdle()
+        saveScreen(compose, "messages_presets")
+        compose.onNodeWithTag("preset_new").performClick()
+        compose.onNodeWithTag("preset_name").performTextInput("Cabin")
+        compose.waitForIdle()
+        saveScreen(compose, "messages_preset_new")
+        compose.onNodeWithTag("preset_save").performScrollTo().performClick()
+        compose.waitUntil(5000) { a.store.radioPresets().any { it.name == "Cabin" && it.tuning.repeat } }
+        compose.onNodeWithTag("preset_Before the last change").performScrollTo().performClick()
+        compose.onNodeWithTag("preset_confirm").performClick()
+        compose.waitUntil(5000) { a.radio.value.tuning?.freqKhz == 910525L }
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
         compose.waitForIdle()
 

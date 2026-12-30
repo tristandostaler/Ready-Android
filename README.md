@@ -49,8 +49,8 @@ Plain HTTP is allowed so that you can reach a Hub on your home network. Use HTTP
 
 ## MeshCore radios (optional)
 
-Each person needs a [MeshCore](https://meshcore.co.uk) radio with its *companion* firmware (the Bluetooth, USB or Wi-Fi one), all on the same frequency
-settings, which you choose with the MeshCore app. Then, on each phone:
+Each person needs a [MeshCore](https://meshcore.co.uk) radio with its *companion* firmware (the Bluetooth, USB or Wi-Fi one), all on the same radio
+settings (see below). Then, on each phone:
 
 1. Open **Messages**, choose your name, and tap **Connect a radio**. A radio talks to one phone app at a time, so
    disconnect it from the MeshCore app first.
@@ -61,6 +61,14 @@ settings, which you choose with the MeshCore app. Then, on each phone:
    - **Wi-Fi**: with the phone on the same Wi-Fi, search, or type the radio's address. The Wi-Fi needs no internet. The network's name and
      password are set in the radio's firmware. This also finds RemoteTerm's virtual node.
 2. With a Hub, every phone gets the key of the family's channel by itself. Without one, tap **Show the key** on one phone and type it on the others.
+
+**Radio settings** (version 1.68 or later): once the radio is connected, **Messages → Radio and family channel → Radio settings** shows its frequency and the like, and changes them.
+
+- **Off-grid 433, 869 and 918** are MeshCore's settings for places without repeaters: each radio passes on what it hears by itself, even without its phone. The radio needs recent
+  firmware, and an antenna for that frequency. Use the one allowed where you are: 433 or 869 in Europe, 918 in the Americas, Australia and New Zealand.
+- **Save these settings** keeps the present ones under a name, and you can type others. What the radio had before a change is kept as **Before the last change**.
+
+Only radios with the same settings hear each other, so everyone has to change, and off-grid you no longer hear your local MeshCore network.
 
 | Over the radio | How |
 |---|---|

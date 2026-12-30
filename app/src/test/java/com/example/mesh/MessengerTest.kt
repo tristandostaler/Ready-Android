@@ -142,6 +142,45 @@ class MessengerTest {
     }
 
     @Test
+    fun offGridSettingsAndPresets() = runBlocking {
+        val key = "ab".repeat(16)
+        val ra = FakeRadio(air, "Alex", 1); val rb = FakeRadio(air, "Zoé", 2)
+        val a = Phone("Alex", ra, key = key).on(); val b = Phone("Zoé", rb, key = key).on()
+        val before = RadioTuning(910525, 62500, 7, 5, false)
+        assertEquals(before, a.m.radio.value.tuning)
+        val offGrid = RadioPresets.OFF_GRID.single { it.name.endsWith("918") }
+        a.m.tune(offGrid.tuning).getOrThrow()
+        assertEquals(listOf(offGrid.tuning, offGrid.tuning), listOf(ra.tuning, a.m.radio.value.tuning))
+        // The way back is kept.
+        assertEquals(listOf(before), a.store.radioPresets().map { it.tuning })
+        a.m.sendText(Chats.FAMILY, "Anyone?", Route.AUTO)
+        until("said") { a.chat(Chats.FAMILY).single().mesh == Sent.SENT }
+        delay(300)
+        assertTrue("other settings", b.texts().isEmpty())
+        // Once the other radio follows, it also gets what it missed.
+        b.m.tune(offGrid.tuning).getOrThrow()
+        until("heard") { b.texts() == listOf("Anyone?") }
+
+        val wrong = a.m.tune(before.copy(repeat = true)).exceptionOrNull()!!.message!!
+        assertTrue(wrong, wrong.contains("433, 869.495, 918 MHz"))
+        a.m.tune(before).getOrThrow()
+        assertEquals("no longer repeats", before, ra.tuning)
+        val old = Phone("Sam", FakeRadio(air, "Sam", 3, version = 8), key = key).on()
+        assertTrue(old.m.tune(offGrid.tuning).exceptionOrNull()!!.message!!.contains("too old"))
+        old.m.tune(offGrid.tuning.copy(repeat = false)).getOrThrow()
+
+        a.m.saveRadioPreset(RadioPreset("Cabin", RadioTuning.read("869,618", "62.5", "8", "5", false)))
+        assertEquals(869618L, a.store.radioPresets().single { it.name == "Cabin" }.tuning.freqKhz)
+        // They move along to another phone.
+        val other = MessageStore(context, folder.newFolder()).apply { import(a.store.export()) }
+        assertEquals(a.store.radioPresets(), other.radioPresets())
+        a.m.deleteRadioPreset("Cabin")
+        assertTrue(a.store.radioPresets().none { it.name == "Cabin" })
+        for (bad in listOf(listOf("91", "62.5", "7", "5"), listOf("910.525", "60", "7", "5"), listOf("910.525", "62.5", "13", "5"), listOf("910.525", "62.5", "7", "4"), listOf("x", "62.5", "7", "5"), listOf("910.5255", "62.5", "7", "5")))
+            assertTrue("$bad", runCatching { RadioTuning.read(bad[0], bad[1], bad[2], bad[3], false) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
     fun rollCallIsRareWhenNothingIsNew() {
         var t = 1_000_000_000L
         val min = 60_000L

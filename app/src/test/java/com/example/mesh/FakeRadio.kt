@@ -18,6 +18,7 @@ class FakeRadio(private val air: FakeAir, var name: String, seed: Int, private v
     val key = ByteArray(32) { (seed * 7 + it).toByte() }
     /** Out of range of everyone. */
     @Volatile var away = false
+    @Volatile var tuning = RadioTuning(910525, 62500, 7, 5, false)
     val contacts = LinkedHashMap<String, String>()
     val channels = Array(8) { "" to ByteArray(16) }
     private val waiting = ArrayDeque<ByteArray>()
@@ -36,8 +37,15 @@ class FakeRadio(private val air: FakeAir, var name: String, seed: Int, private v
         val ok = listOf(byteArrayOf(0))
         fun err(c: Int) = listOf(byteArrayOf(1, c.toByte()))
         when (r.u8()) {
-            22 -> return listOf(ByteWriter().u8(13).u8(version).u8(50).u8(8).u32(0).bytes(ByteArray(12)).fixed("Test board", 40).fixed("v1.11", 20).done())
-            1 -> return listOf(ByteWriter().u8(5).u8(1).u8(20).u8(22).bytes(key).u32(0).u32(0).u32(0).u32(910525).u32(62500).u8(7).u8(5).bytes(name.toByteArray()).done())
+            22 -> return listOf(ByteWriter().u8(13).u8(version).u8(50).u8(8).u32(0).bytes(ByteArray(12)).fixed("Test board", 40).fixed("v1.11", 20).apply { if (version >= 9) u8(if (tuning.repeat) 1 else 0) }.done())
+            60 -> return listOf(ByteWriter().u8(26).apply { for (k in listOf(433000L, 869495L, 918000L)) { u32(k); u32(k) } }.done())
+            11 -> {
+                val t = RadioTuning(r.u32(), r.u32(), r.u8(), r.u8(), r.left > 0 && r.u8() != 0)
+                if (t.repeat && t.freqKhz !in listOf(433000L, 869495L, 918000L)) return err(6)
+                tuning = t
+                return ok
+            }
+            1 -> return listOf(ByteWriter().u8(5).u8(1).u8(20).u8(22).bytes(key).u32(0).u32(0).u32(0).u32(tuning.freqKhz).u32(tuning.bandwidthHz).u8(tuning.sf).u8(tuning.cr).bytes(name.toByteArray()).done())
             6, 13, 7 -> return ok
             4 -> return listOf(ByteWriter().u8(2).u32(contacts.size.toLong()).done()) + contacts.map { contact(3, it.key, it.value) } + listOf(ByteWriter().u8(4).u32(0).done())
             20 -> return listOf(ByteWriter().u8(12).u16(4010).done())
@@ -76,7 +84,7 @@ class FakeRadio(private val air: FakeAir, var name: String, seed: Int, private v
     }
 
     private fun others(to: (FakeRadio, Int) -> Unit): (ByteArray) -> Unit = { k ->
-        air.nodes.filter { it !== this && !away && !it.away }.forEach { n -> n.channels.indexOfFirst { it.second.contentEquals(k) }.takeIf { it >= 0 }?.let { to(n, it) } }
+        air.nodes.filter { it !== this && !away && !it.away && it.tuning.copy(repeat = false) == tuning.copy(repeat = false) }.forEach { n -> n.channels.indexOfFirst { it.second.contentEquals(k) }.takeIf { it >= 0 }?.let { to(n, it) } }
     }
 
     fun link(): MeshLink = object : MeshLink {

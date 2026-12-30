@@ -32,6 +32,9 @@ import com.example.mesh.MeshProtocol
 import com.example.mesh.MeshRefused
 import com.example.mesh.MeshSession
 import com.example.mesh.RadioAddress
+import com.example.mesh.RadioPreset
+import com.example.mesh.RadioPresets
+import com.example.mesh.RadioTuning
 import com.example.mesh.hex
 import com.example.mesh.unhex
 import com.example.nearby.NearBody
@@ -45,6 +48,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -66,7 +70,7 @@ data class Person(val name: String, val seen: Long, val radio: String?, val radi
 
 data class RadioState(
     val status: Status = Status.OFF, val name: String = "", val model: String = "", val key: String = "", val battery: Int? = null,
-    val error: String = "", val contacts: List<MeshContact> = emptyList()
+    val error: String = "", val contacts: List<MeshContact> = emptyList(), val tuning: RadioTuning? = null
 ) {
     enum class Status { OFF, CONNECTING, ON, LOST }
 }
@@ -502,7 +506,7 @@ class Messenger(
                     joinChannel = false; knowPeople = true
                     val problem = join(s)
                     session = s
-                    _radio.value = RadioState(RadioState.Status.ON, s.self.name, s.device.model, s.self.key, s.battery.value, error = problem, contacts = s.contacts.value.values.toList())
+                    _radio.value = RadioState(RadioState.Status.ON, s.self.name, s.device.model, s.self.key, s.battery.value, error = problem, contacts = s.contacts.value.values.toList(), tuning = s.tuning)
                     if (name.isNotBlank()) hello(always = false)
                     kick()
                     launch { s.contacts.collect { c -> _radio.value = _radio.value.copy(contacts = c.values.toList()) } }
@@ -539,6 +543,24 @@ class Messenger(
     /** Has other radios know this one, for whoever is not in the family channel yet. */
     suspend fun announce(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching { (session ?: throw IOException("The radio is not connected")).advertise(); hello(always = true) }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    val radioPresets: Flow<List<RadioPreset>> = store.changes.map { store.radioPresets() }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    suspend fun saveRadioPreset(p: RadioPreset) = withContext(Dispatchers.IO) { store.saveRadioPreset(p) }
+    suspend fun deleteRadioPreset(name: String) = withContext(Dispatchers.IO) { store.deleteRadioPreset(name) }
+
+    /** Changes the radio's settings. Those it had are kept as a preset when they are not one yet, as the way back. */
+    suspend fun tune(t: RadioTuning): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val s = session ?: throw IOException("The radio is not connected")
+            val before = s.tuning
+            s.tune(t)
+            if (before != t && (RadioPresets.OFF_GRID + store.radioPresets()).none { it.tuning == before && it.name != BEFORE }) store.saveRadioPreset(RadioPreset(BEFORE, before))
+            _radio.value = _radio.value.copy(tuning = s.tuning)
+            // Others are within reach now.
+            roll.connected()
+            hello(always = true)
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private class OutFile(val pieces: List<ByteArray>, val left: TreeSet<Int>, val total: Int)
@@ -1101,6 +1123,7 @@ class Messenger(
 
     companion object {
         const val CHANNEL_NAME = "Family"
+        private const val BEFORE = "Before the last change"
         const val MAX_FILE = 10 * 1024 * 1024
         private const val EAGER = 3L * 1024 * 1024
         private const val NO_CHANNEL = "This channel is not in the radio. Free one of its channels with the MeshCore app."

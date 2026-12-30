@@ -28,6 +28,10 @@
     "docs/CHANNEL_APP_DATA.md": {
       "sha": "77884ad89c92d87f5dad764b020538c80cc7dffe",
       "port": "mesh/MeshProtocol.kt"
+    },
+    "lib/models/radio_settings.dart": {
+      "sha": "f7c4709ce3290fd42ae0dfe704d1002079b19537",
+      "port": "mesh/RadioPresets.kt"
     }
   }
 }

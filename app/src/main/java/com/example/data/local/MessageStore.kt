@@ -5,6 +5,8 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.example.mesh.RadioPreset
+import com.example.mesh.RadioPresets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -194,6 +196,7 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     /** Every message, without the channel key and what is still to be sent. */
     fun export(): JSONObject = JSONObject()
         .put("chats", JSONArray(chats().map { JSONObject().put("chat", it.chat).put("title", it.title).put("compress", it.compress) }))
+        .put("radio_presets", RadioPresets.write(radioPresets()))
         .put("messages", JSONArray(query("1").map { m ->
             JSONObject().put("chat", m.chat).put("uid", m.uid).put("mine", m.mine).put("from", m.from).put("time", m.time).put("text", m.text).put("via_mesh", m.viaMesh)
                 .put("hub", done(m.hub).name).put("mesh", done(m.mesh).name).put("near", done(m.near).name).put("via_near", m.viaNear)
@@ -201,11 +204,17 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
         }))
     private fun done(s: Sent) = if (s == Sent.WAITING) Sent.FAILED else s
 
+    /** Radio settings that the user saved, by name. */
+    fun radioPresets(): List<RadioPreset> = runCatching { RadioPresets.read(JSONArray(get("radio_presets") ?: "[]")) }.getOrDefault(emptyList())
+    fun saveRadioPreset(p: RadioPreset) { set("radio_presets", RadioPresets.write((radioPresets().filter { it.name != p.name } + p).sortedBy { it.name.lowercase() }).toString()) }
+    fun deleteRadioPreset(name: String) { set("radio_presets", RadioPresets.write(radioPresets().filter { it.name != name }).toString()) }
+
     fun filesForTransfer(): List<File> = filesDir.listFiles().orEmpty().filter { TAG.matches(it.name) }
     fun fileForImport(name: String): File = file(name)
 
     /** Adds what is not here yet. All of it counts as read. */
     fun import(o: JSONObject) {
+        o.optJSONArray("radio_presets")?.let { a -> runCatching { RadioPresets.read(a) }.getOrNull()?.filter { p -> radioPresets().none { it.name == p.name } }?.forEach(::saveRadioPreset) }
         fun list(a: JSONArray?) = (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }
         val titles = list(o.optJSONArray("chats")).associate { c ->
             if (!c.optBoolean("compress", true)) setCompress(c.getString("chat"), c.getString("title"), false)

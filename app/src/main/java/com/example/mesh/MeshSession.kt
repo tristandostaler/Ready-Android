@@ -91,6 +91,24 @@ class MeshSession(private val link: MeshLink, private val now: () -> Long = Syst
         }
     }
 
+    val tuning get() = RadioTuning(self.freqKhz, self.bandwidthHz, self.sf, self.cr, device.repeats)
+
+    /** Changes how the radio sends; it keeps that. Throws with the reason when it cannot. */
+    suspend fun tune(t: RadioTuning) {
+        val repeats = device.version >= RadioPresets.REPEAT_VERSION
+        if (t.repeat) {
+            if (!repeats) throw IOException("This radio's firmware is too old to repeat for others. Update it with MeshCore's flasher.")
+            val allowed = try {
+                val r = ByteReader(ask(MeshProtocol.repeatFrequencies(), MeshProtocol.REPEAT_FREQUENCIES), 1)
+                buildList { while (r.left >= 8) add(r.u32()..r.u32()) }
+            } catch (_: MeshRefused) { emptyList() }
+            if (allowed.isNotEmpty() && allowed.none { t.freqKhz in it }) throw IOException("This radio only repeats for others on " + allowed.joinToString { a -> t.copy(freqKhz = a.first).mhz + if (a.last > a.first) " to " + t.copy(freqKhz = a.last).mhz else "" } + " MHz.")
+        }
+        try { ask(MeshProtocol.setRadio(t, repeats), MeshProtocol.OK) } catch (e: MeshRefused) { throw IOException("The radio does not take these settings") }
+        self = self.copy(freqKhz = t.freqKhz, bandwidthHz = t.bandwidthHz, sf = t.sf, cr = t.cr)
+        device = device.copy(repeats = t.repeat)
+    }
+
     private suspend fun readBattery() {
         try { _battery.value = ByteReader(ask(MeshProtocol.battery(), MeshProtocol.BATTERY), 1).u16() } catch (_: MeshRefused) { }
     }

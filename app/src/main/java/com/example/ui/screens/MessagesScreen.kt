@@ -97,6 +97,9 @@ import com.example.data.repository.RadioState
 import com.example.data.repository.Route
 import com.example.mesh.BleLink
 import com.example.mesh.RadioAddress
+import com.example.mesh.RadioPreset
+import com.example.mesh.RadioPresets
+import com.example.mesh.RadioTuning
 import com.example.mesh.UsbRadios
 import com.example.mesh.WifiRadios
 import com.example.nearby.NearPeer
@@ -528,7 +531,7 @@ private fun RadioSheet(messenger: Messenger, s: MessagingSettings, radio: RadioS
         LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("radio_sheet"), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
             item { Text("MeshCore radio", style = MaterialTheme.typography.titleLarge) }
             if (s.radio.isEmpty()) {
-                item { Text("A MeshCore radio carries messages, positions and small pictures without internet or phone network. Each person needs one, set to the same frequency settings in the MeshCore app.", color = muted, style = MaterialTheme.typography.bodyMedium) }
+                item { Text("A MeshCore radio carries messages, positions and small pictures without internet or phone network. Each person needs one, all with the same radio settings, which you can choose here once it is connected.", color = muted, style = MaterialTheme.typography.bodyMedium) }
                 item { Text("Bluetooth", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall) }
                 item { Button({ ask.launch(permissions) }, enabled = !searching, modifier = Modifier.testTag("radio_search")) { Text(if (searching) "Searching…" else "Search with Bluetooth") } }
                 items(found.entries.toList(), key = { it.key }) { (a, n) ->
@@ -590,6 +593,7 @@ private fun RadioSheet(messenger: Messenger, s: MessagingSettings, radio: RadioS
                     }
                 }
             }
+            if (s.radio.isNotEmpty()) item { RadioTuningCard(messenger, radio, actions) }
             item { FamilyKey(messenger, s, hubConfigured, actions) }
             item {
                 Text(
@@ -599,6 +603,101 @@ private fun RadioSheet(messenger: Messenger, s: MessagingSettings, radio: RadioS
                 )
             }
         }
+    }
+}
+
+/** The radio's frequency and the like: as it is, MeshCore's off-grid settings, and those that the user saved. */
+@Composable
+private fun RadioTuningCard(messenger: Messenger, radio: RadioState, actions: MessagesActions) {
+    val scope = rememberCoroutineScope()
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val saved by messenger.radioPresets.collectAsState(emptyList())
+    val on = radio.status == RadioState.Status.ON && radio.tuning != null
+    var using by remember { mutableStateOf<RadioPreset?>(null) }
+    var editing by remember { mutableStateOf<RadioPreset?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    @Composable fun row(p: RadioPreset, about: String, mine: Boolean) {
+        val now = radio.tuning == p.tuning
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(p.name, style = MaterialTheme.typography.titleSmall)
+                Text(p.tuning.text, style = MaterialTheme.typography.bodySmall, color = muted)
+                if (about.isNotEmpty()) Text(about, style = MaterialTheme.typography.bodySmall, color = muted)
+            }
+            if (mine) TextButton({ editing = p }) { Text("Edit") }
+            if (now && on) Text("In use", Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+            else TextButton({ using = p }, enabled = on && !busy, modifier = Modifier.testTag("preset_${p.name}")) { Text("Use") }
+        }
+    }
+    ReadyCard(Modifier.fillMaxWidth().testTag("radio_tuning")) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Radio settings", style = MaterialTheme.typography.titleMedium)
+            Text(if (on) "Now: ${radio.tuning!!.text}" else "Connect the radio to see or change them.")
+            Text("Only radios with the same settings hear each other.", style = MaterialTheme.typography.bodySmall, color = muted)
+            Text("Off-grid", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelLarge)
+            Text("Far from any repeater: each radio passes on what it hears by itself, also without its phone. MeshCore allows this only on these frequencies.", style = MaterialTheme.typography.bodySmall, color = muted)
+            RadioPresets.OFF_GRID.forEach { row(it, RadioPresets.whereAllowed(it), mine = false) }
+            Text("Saved", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelLarge)
+            if (saved.isEmpty()) Text("None yet.", style = MaterialTheme.typography.bodySmall, color = muted)
+            saved.forEach { row(it, "", mine = true) }
+            editing?.let { p -> androidx.compose.runtime.key(p) { PresetEditor(p, saved.map { it.name }, { editing = null }, { scope.launch { messenger.deleteRadioPreset(p.name) }; editing = null }) { new ->
+                editing = null
+                scope.launch { if (p.name.isNotEmpty() && p.name != new.name) messenger.deleteRadioPreset(p.name); messenger.saveRadioPreset(new) }
+            } } }
+            if (editing == null) OutlinedButton({ editing = RadioPreset("", radio.tuning ?: RadioPresets.OFF_GRID[2].tuning) }, Modifier.testTag("preset_new")) { Text(if (on) "Save these settings" else "Add settings") }
+        }
+    }
+    using?.let { p ->
+        AlertDialog(
+            { using = null }, title = { Text("Use ${p.name}?") },
+            text = { Text("The radio changes to ${p.tuning.text}.\n\nIt then no longer hears radios and repeaters with other settings, so everyone in the family has to change too. Choose a frequency that is allowed where you are and that your radio's antenna is made for.") },
+            confirmButton = { TextButton({
+                using = null; busy = true
+                scope.launch { try { messenger.tune(p.tuning).onSuccess { actions.onToast("The radio uses ${p.name}") }.onFailure { actions.onToast(it.message ?: "Not changed") } } finally { busy = false } }
+            }, Modifier.testTag("preset_confirm")) { Text("Use") } },
+            dismissButton = { TextButton({ using = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun PresetEditor(p: RadioPreset, names: List<String>, onDismiss: () -> Unit, onDelete: () -> Unit, onSave: (RadioPreset) -> Unit) {
+    var name by remember { mutableStateOf(p.name) }
+    var mhz by remember { mutableStateOf(p.tuning.mhz) }
+    var khz by remember { mutableStateOf(p.tuning.khz) }
+    var sf by remember { mutableStateOf("${p.tuning.sf}") }
+    var cr by remember { mutableStateOf("${p.tuning.cr}") }
+    var repeat by remember { mutableStateOf(p.tuning.repeat) }
+    var problem by remember { mutableStateOf("") }
+    @Composable fun field(label: String, value: String, tag: String, modifier: Modifier = Modifier.fillMaxWidth(), number: Boolean = true, set: (String) -> Unit) = OutlinedTextField(
+        value, { set(it); problem = "" }, singleLine = true, label = { Text(label) }, modifier = modifier.testTag(tag),
+        keyboardOptions = if (number) KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal) else KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
+    )
+    Text(if (p.name.isEmpty()) "Save radio settings" else "Edit ${p.name}", style = MaterialTheme.typography.titleSmall)
+    field("Name", name, "preset_name", number = false) { name = it.take(40) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        field("Frequency (MHz)", mhz, "preset_mhz", Modifier.weight(1f)) { mhz = it }
+        field("Bandwidth (kHz)", khz, "preset_khz", Modifier.weight(1f)) { khz = it }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        field("Spreading (5–12)", sf, "preset_sf", Modifier.weight(1f)) { sf = it }
+        field("Coding rate (5–8)", cr, "preset_cr", Modifier.weight(1f)) { cr = it }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { Text("Repeat for others"); Text("Only on MeshCore's off-grid frequencies", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Switch(repeat, { repeat = it; problem = "" })
+    }
+    if (problem.isNotEmpty()) Text(problem, color = MaterialTheme.colorScheme.error)
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Button({
+            val n = name.trim()
+            if (n.isEmpty()) problem = "Give it a name"
+            else if (n != p.name && n in names || RadioPresets.OFF_GRID.any { it.name == n }) problem = "There is one with this name already"
+            else try { onSave(RadioPreset(n, RadioTuning.read(mhz, khz, sf, cr, repeat))) } catch (e: IllegalArgumentException) { problem = e.message.orEmpty() }
+        }, Modifier.testTag("preset_save")) { Text("Save") }
+        TextButton(onDismiss) { Text("Cancel") }
+        if (p.name.isNotEmpty()) TextButton(onDelete) { Text("Delete") }
     }
 }
 
