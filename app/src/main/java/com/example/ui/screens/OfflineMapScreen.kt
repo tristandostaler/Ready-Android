@@ -406,6 +406,55 @@ private class PdfPage {
     /** Where the bitmap's top left is on the screen, before the map is turned. */
     var offset by mutableStateOf(Offset.Zero)
     var fitted by mutableStateOf(false)
+    /** The offset the page got by itself, not by the user; null once it stays where it is. */
+    var placed: Offset? = null
+}
+
+/** A position older than this no longer says where the phone is: the map opens on home until there is a newer one. */
+private const val OPEN_ON_FIX_MS = 60 * 60_000L
+
+private fun Location?.recent(): Location? = this?.takeIf { System.currentTimeMillis() - it.time <= OPEN_ON_FIX_MS }
+
+private fun Location.live(): Boolean = System.currentTimeMillis() - time < 60_000
+
+/**
+ * Where the map opens: on the phone's position when it is known and on the map ([covers]), else on [home]. The first
+ * position may take a while, so it is followed until there is a live one, but never once the user moved the map or is
+ * [busy] with something on it.
+ */
+@Composable
+private fun OpenOnPosition(
+    gps: Location?, home: Pair<Double, Double>?, source: String, busy: Boolean,
+    view: () -> Triple<Double, Double, Float>, covers: (Location) -> Boolean, show: (lat: Double, lon: Double, zoom: Float) -> Unit
+) {
+    // What was shown by itself: a view that differs from it was chosen by the user. Null from then on.
+    var placed by rememberSaveable { mutableStateOf<Triple<Double, Double, Float>?>(view()) }
+    var settledOn by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(gps, home, source, busy) {
+        if (placed == null) return@LaunchedEffect
+        if (busy || view() != placed) { placed = null; return@LaunchedEffect }
+        if (settledOn == source) return@LaunchedEffect
+        val me = gps.recent()?.takeIf(covers)
+        if (me != null) show(me.latitude, me.longitude, 15f) else if (home != null) show(home.first, home.second, 13f) else return@LaunchedEffect
+        placed = view()
+        if (me != null && me.live()) settledOn = source
+    }
+}
+
+/** The same for a GeoPDF, once its page is drawn. A place [asked] for by another screen comes first. */
+@Composable
+private fun OpenPdfOnPosition(
+    page: PdfPage, asked: Pair<Double, Double>?, gps: Location?, home: Pair<Double, Double>?, busy: Boolean,
+    inside: (Pair<Double, Double>) -> Boolean, centre: (Pair<Double, Double>) -> Unit
+) {
+    LaunchedEffect(page.fitted, asked, gps, home, busy) {
+        if (!page.fitted || page.placed == null) return@LaunchedEffect
+        if (page.offset != page.placed || (busy && asked == null)) { page.placed = null; return@LaunchedEffect }
+        val me = gps.recent()
+        val at = listOfNotNull(asked, me?.let { it.latitude to it.longitude }, home).firstOrNull(inside) ?: return@LaunchedEffect
+        centre(at)
+        page.placed = page.offset.takeIf { asked == null && me?.live() != true }
+    }
 }
 
 /** The [phones] around that can give maps, and how to copy one of theirs to this phone. */
@@ -737,13 +786,14 @@ fun OfflineMapScreen(
                 .onFailure { page.error = it.message ?: "Could not draw the map PDF" }
         }.onFailure { page.error = it.message ?: "Could not open the map PDF" }
     }
-    // Fit the page to the view once it is drawn, centred on home or your position when they are on the map.
+    // Fit the page to the view once it is drawn; OpenPdfOnPosition then centres it.
     LaunchedEffect(page.bitmap, size) {
         val b = page.bitmap ?: return@LaunchedEffect
         if (page.fitted || size.width == 0) return@LaunchedEffect
         page.scale = size.width.toFloat() / b.width
         page.offset = Offset(0f, (size.height - b.height * page.scale) / 2f)
         page.fitted = true
+        page.placed = page.offset
     }
 
     /** Bitmap pixel for a position on the GeoPDF, or null when there is none. */
@@ -892,6 +942,16 @@ fun OfflineMapScreen(
         planner.savedId = same?.id
         if (same == null) planner.dirty = true
     }
+    val busy = focus != null || selected != null || pressed != null || planner.open
+    OpenOnPosition(
+        gps, home, source, busy, view = { Triple(mx, my, zoom) },
+        covers = { l -> activeHub?.bounds == null || reaches(activeHub, l.latitude to l.longitude) },
+        show = { lat, lon, z -> mx = lonToMx(lon); my = latToMy(lat); zoom = z }
+    )
+    OpenPdfOnPosition(
+        page, askedAt, gps, home, busy,
+        inside = { activePdf?.georef?.inside(it.first, it.second) == true }, centre = { pdfCenterOn(it.first, it.second) }
+    )
     fun startPlanning() { sheets.routes = false; selected = null; pressed = null; pressedLabel = null; planner.open = true }
     /** From your position when it is known, else from home (unless that is where it goes), else it asks. */
     fun routeTo(lat: Double, lon: Double) {
