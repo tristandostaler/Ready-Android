@@ -36,6 +36,7 @@ Ready, and later versions can't update it.
 
 From version 1.80, Ready updates itself: it checks for a new version once a day, tells you on the dashboard and with a notification, and
 **More → App update** downloads and installs it. Android asks you to confirm, and the first time to allow Ready to install apps. Your plan stays.
+From version 1.84, it also comes from a [phone nearby](#nearby-phones-optional) that has a newer version, without internet.
 The daily check can be turned off there.
 
 **Before you uninstall Ready, make a backup** in **Settings & AI → Data & Offline Backup**. Uninstalling deletes
@@ -152,6 +153,17 @@ texts of the last day and positions (as often as with one's own radio), when the
 
 There is no limit on how much a phone passes on. Radio is slow and shared with everyone nearby (a picture is about 35 packets), so many files can keep it busy. Phones with a radio need version 1.66 for messages to one person.
 
+**Share maps, documents and updates** (version 1.84 or later, on while you use nearby phones; the switch is under **Nearby phones**) makes your family's phones a source for each other, also without internet:
+
+- a map shows the pieces that a phone nearby has, and **Save this area offline** gets them from there;
+- the **Library** lists what is **On phones nearby**: open it there, or copy it to this phone. Their map files are also in the map's list;
+- equipment manuals open from another phone of the same Hub that has them;
+- a phone with a newer version of Ready gives it to the others, who find it on the dashboard and under **More → App update**. Android checks that it is the real app before it installs it.
+
+A phone that reaches the Hub or the internet also gets things for one that does not, and a phone in between passes them on. When several have the same map or book, or the internet does too, each gives a
+different part at the same time, so it is there sooner. Before parts are mixed, Ready checks that it is the same file. Books, updates and whole areas never use another phone's mobile data; single map pieces and manuals can.
+Wi-Fi Direct is much faster for this than Bluetooth. **Only the app itself, maps, the library and equipment manuals are shared this way**, never the vault, receipts, warranties, photos or your plan. Do not put a private file in the Library if your family should not see it.
+
 **Relay with other families** (version 1.65 or later, off until you turn it on, under **Nearby phones**) makes a larger mesh, as in Bitchat: over Bluetooth, any phone with Ready that has it on
 carries your family's messages and positions farther, and yours carries theirs. They stay sealed with the family's key, so nobody can read what they carry or see whose it is. It is kept for two days at most, in up to
 50 MB, and nothing larger than 256 KB is passed on this way.
@@ -174,6 +186,7 @@ Your plan is stored on the phone. The app contacts:
 - **your MeshCore radio**, if you connect one. It sends your messages and, while **Share my position** is on, your exact position, encrypted for the family's
   channel or for one person. Whoever has the channel's key can read them;
 - **nearby phones**, if you turn them on. They exchange encrypted messages and, while **Share my position** is on, your exact position with phones that have your family's key, and pass on the positions of others. Others nearby can notice over Bluetooth that a phone uses Ready, and see the name of its Wi-Fi Direct network, but not whose it is or what it says.
+  With **Share maps, documents and updates** on, phones with your family's key can also get the maps, library and equipment manuals on this one, and have it fetch such things from the Hub or the internet;
   With **Relay with other families** on, strangers' phones also carry these messages and positions, still encrypted. They can see when each was made and how large it is, and may recognise your phone by what it carries;
 - **a phone you share with**, under **Share nearby**: the app, and what you ticked, encrypted for whoever has the code;
 - **a phone that stands in for the Hub**, and the phones that use it: your plan and its photos, encrypted, only between phones of the same Hub. Others on the network can see that a phone stands in, but not whose it is;

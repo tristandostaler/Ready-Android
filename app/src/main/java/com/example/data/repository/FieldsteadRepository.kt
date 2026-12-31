@@ -87,9 +87,12 @@ import com.example.data.remote.LocalAiToolExecutor
 import com.example.data.remote.ReadyAiService
 import com.example.data.remote.ReadyApiClient
 import com.example.data.remote.ReadyApiException
+import com.example.mesh.unhex
 import com.example.data.remote.withTranscript
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
@@ -106,6 +109,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -187,6 +191,8 @@ class FieldsteadRepository(
     private val locate: suspend (Context) -> PhonePosition.Fix? = PhonePosition::current
 ) {
     companion object {
+        /** The Hub numbers the maps of its library from here (`LIBRARY_MAPS` in its `server/maps.mjs`). */
+        internal const val HUB_LIBRARY_MAPS = 1_000_000_000L
         private const val HUB_ALERTS = "hub_alerts"
         private const val PEOPLE = "people_positions"
 
@@ -3707,7 +3713,70 @@ class FieldsteadRepository(
             link = { a -> com.example.mesh.linkTo(appContext, a) },
             onNew = { chat, title, m -> com.example.notifications.MessageNotifier.show(appContext, chat, title, m, messenger) },
             onRead = { chat -> com.example.notifications.MessageNotifier.clear(appContext, chat) }
-        ).also { m -> repoScope.launch { _isNetworkOnline.drop(1).filter { it }.collect { m.kick() } } }
+        ).also { m ->
+            repoScope.launch { _isNetworkOnline.drop(1).filter { it }.collect { m.kick() } }
+            repoScope.launch { nearSources }
+        }
+    }
+
+    private val nearSourcesNow = lazy {
+        NearSources(
+            repoScope, messenger.nearby, { messenger.nearDevice }, themePreferences.messaging.map { it.sharesFiles }.distinctUntilChanged(), { standIn.key()?.unhex() },
+            NearShelf({ library }, localMapStore, nearHere)
+        ).also { near ->
+            library.near = near
+            library.isMetered = ::isMetered
+            appUpdater.near = near
+            // Someone came who may have a newer version of the app.
+            repoScope.launch { near.around.map { a -> a.map { it.dev }.toSet() }.distinctUntilChanged().collectLatest { devs ->
+                if (devs.isEmpty()) return@collectLatest
+                delay(3_000)
+                if (themePreferences.updateChecks.first() && appUpdater.lookNearby()) com.example.notifications.AppUpdateWorker.tell(appContext, appUpdater)
+            } }
+            // Someone came who may have what is waited for.
+            repoScope.launch { near.around.collect { a -> if (a.isNotEmpty() && library.items.value.any { it.downloading }) library.start() } }
+        }
+    }
+    /** Nearby phones as a source of maps and documents. */
+    val nearSources: NearSources by nearSourcesNow
+    /** Without starting what it needs: null until the messages are in use. */
+    private fun nearIfAny(): NearSources? = if (nearSourcesNow.isInitialized()) nearSourcesNow.value.takeIf { it.around.value.isNotEmpty() } else null
+
+    private val nearHere = object : NearShelf.Here {
+        override fun isOnline() = networkNow()
+        override fun isMetered() = this@FieldsteadRepository.isMetered()
+        override fun manual(fileId: Long) = cachedHubFile("manual", fileId)
+        override suspend fun isOfManual(id: Long, fileId: Long) =
+            recordDao.getByKey(ReadyCollections.MANUALS, id)?.takeIf { !it.isDeleted }?.let { runCatching { JSONObject(it.payloadJson).optLong("file_id") }.getOrNull() } == fileId
+        override fun mapPdf(map: Long) = savedMapPdf(map)
+        override suspend fun apps() = appUpdater.offers()
+        override suspend fun hub(path: String) = hubPieces(path)
+        override fun tileFile(source: String, z: Int, x: Int, y: Int) = mapTileFile(source, z, x, y)
+        override suspend fun getTile(source: String, z: Int, x: Int, y: Int) = savedTile(source, z, x, y, near = false)
+    }
+
+    private suspend fun hubPieces(path: String): Pieces = HubPieces.open(path.substringBefore('?').substringAfterLast('/'), path) { p, range, use ->
+        withHubSession(requireHub()) { cfg -> apiClient.request(cfg, saveCookie, p, headers = mapOf("Range" to range, "Accept-Encoding" to "identity"), use = use) }
+    }
+
+    private suspend fun downloadHubFile(path: String, dest: java.io.File): String = requireHub().let { cfg -> withHubSession(cfg) { apiClient.downloadFile(it, saveCookie, path, dest) } }
+
+    /**
+     * A file of the Hub: from the Hub, from phones nearby that have it or can reach the Hub, or from all of them at once. [key] is its name in [NearSources].
+     * Returns what the Hub said it is, empty when it did not come from there alone.
+     */
+    private suspend fun getHubFile(key: String, path: String, dest: java.io.File): String {
+        suspend fun fromHub() = downloadHubFile(path, dest)
+        val near = nearIfAny() ?: return fromHub()
+        val part = java.io.File(dest.path + ".near.part")
+        suspend fun fromPhones(hub: Boolean): Boolean = try {
+            near.fetch(listOf(key), part, own = if (hub) ({ hubPieces(path) }) else null).also { if (it && !part.renameTo(dest)) { part.copyTo(dest, overwrite = true) } }
+        } finally { part.delete() }
+        if (!_isNetworkOnline.value) return if (fromPhones(false)) "" else fromHub()
+        // A small one is here before the others have answered.
+        val large = try { hubPieces(path).size > 3L * 1024 * 1024 } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+        if (large && try { fromPhones(true) } catch (_: java.io.IOException) { false }) return ""
+        return try { fromHub() } catch (e: CancellationException) { throw e } catch (e: Exception) { if (fromPhones(false)) "" else throw e }
     }
 
     /** Books, guides and Kiwix archives: on this phone, and the way to the Hub's. */
@@ -3757,12 +3826,13 @@ class FieldsteadRepository(
      */
     suspend fun saveAllHubFiles(sizes: Map<Long, Long>, onProgress: (HubFilesProgress) -> Unit): Result<HubFilesResult> = withContext(Dispatchers.IO) {
         try {
-            requireHub()
+            if (nearIfAny() == null) requireHub()
             val have = savedHubFiles()
             suspend fun rows(collection: String) = recordDao.getAllForCollection(collection).filter { !it.isDeleted }
             val todo = rows(ReadyCollections.MANUALS).map(com.example.data.model.ReadyManual::fromRecord)
                 .mapNotNull { m -> m.fileId?.let { id -> Triple("manual_$id", m.name to id, suspend { openManualFile(m) }) } } +
-                rows(ReadyCollections.EQUIPMENT_DOCS).map(com.example.data.model.ReadyEquipmentDoc::fromRecord)
+                // Receipts are personal: only the Hub gives them.
+                (if (_isNetworkOnline.value) rows(ReadyCollections.EQUIPMENT_DOCS) else emptyList()).map(com.example.data.model.ReadyEquipmentDoc::fromRecord)
                     .mapNotNull { d -> d.fileId?.let { id -> Triple("doc_$id", d.name to id, suspend { openEquipmentDocFile(d) }) } }
             val missing = todo.filter { it.first !in have }.distinctBy { it.first }
             var failed = 0
@@ -3775,7 +3845,8 @@ class FieldsteadRepository(
                 save().onFailure { e ->
                     if (e is CancellationException) throw e
                     val hubSaidNo = e is ReadyApiException && e.statusCode >= 400 && e.statusCode != 401 && e.statusCode != 403
-                    if (!hubSaidNo) throw e
+                    // Without a connection, phones nearby may have the next one.
+                    if (!hubSaidNo && (_isNetworkOnline.value || nearIfAny() == null)) throw e
                     failed++
                 }
             } } finally { manualTexts.start() }
@@ -3793,9 +3864,8 @@ class FieldsteadRepository(
             val fileId = manual.fileId ?: throw IllegalStateException("This manual has no PDF yet.")
             withHubFileLock("manual", fileId) {
                 cachedHubFile("manual", fileId)?.let { return@withHubFileLock it }
-                val cfg = requireHub()
                 val dest = hubFileCache("manual", fileId, "pdf")
-                withHubSession(cfg) { apiClient.downloadFile(it, saveCookie, "/api/manuals/${manual.id}/file", dest) }
+                getHubFile("manual:${manual.id}:$fileId", "/api/manuals/${manual.id}/file", dest)
                 dest.also { manualTexts.start() }
             }
         }
@@ -3907,9 +3977,8 @@ class FieldsteadRepository(
             val fileId = doc.fileId ?: throw IllegalStateException("No file attached.")
             withHubFileLock("doc", fileId) {
                 cachedHubFile("doc", fileId)?.let { return@withHubFileLock it }
-                val cfg = requireHub()
                 val tmp = hubFileCache("doc", fileId, "bin")
-                val mime = withHubSession(cfg) { apiClient.downloadFile(it, saveCookie, "/api/manuals/docs/${doc.id}/file?download=1", tmp) }
+                val mime = downloadHubFile("/api/manuals/docs/${doc.id}/file?download=1", tmp) // personal: never from or for phones nearby
                 // ?download=1 hides the real type; sniff it from the first bytes.
                 val head = tmp.inputStream().use { ins -> ByteArray(12).also { ins.read(it) } }
                 val ext = when {
@@ -4077,10 +4146,14 @@ class FieldsteadRepository(
         /** True for a map in the library of this phone. */
         val library: Boolean = false,
         /** The Hub's library item this map is, when it is one. */
-        val libraryId: Long? = null
+        val libraryId: Long? = null,
+        /** What is in it (`Print.key`), for a map that only phones nearby have. */
+        val near: String? = null,
+        /** Of a map in the library of this phone that came from a phone nearby: what it was called there. */
+        val was: String? = null
     ) {
         /** The tile source key the map screen and tile cache use. */
-        val sourceKey: String get() = if (library) "lib$id" else if (local) "local$id" else "hub$id"
+        val sourceKey: String get() = if (near != null) NEAR_MAP + near else if (library) "lib$id" else if (local) "local$id" else "hub$id"
         /** Its number among the Hub's maps, for one copied from the Hub's library to this phone. */
         val hubMapId: Long? get() = if (library) libraryId?.let { HUB_LIBRARY_MAPS + it } else null
         val isVector: Boolean get() = format == "pbf" || format == "mvt"
@@ -4155,7 +4228,20 @@ class FieldsteadRepository(
         val b = m.bounds
         HubMap(
             id = id, name = title, kind = "zim", format = m.format, minZoom = m.minZoom, maxZoom = shownZoom(m.format, m.maxZoom), tileZoom = m.maxZoom, bounds = b.toDoubleArray(),
-            centerLat = (b[1] + b[3]) / 2, centerLon = (b[0] + b[2]) / 2, centerZoom = null, attribution = m.attribution.ifEmpty { if (kind == "zim") "© OpenStreetMap contributors" else null }, local = true, library = true, libraryId = hubId
+            centerLat = (b[1] + b[3]) / 2, centerLon = (b[0] + b[2]) / 2, centerZoom = null, attribution = m.attribution.ifEmpty { if (kind == "zim") "© OpenStreetMap contributors" else null }, local = true, library = true, libraryId = hubId, was = near.ifEmpty { null }?.let { NEAR_MAP + it }
+        ).also(::noteVector)
+    }
+
+    /** Maps that phones nearby have and this one does not. Their tiles come one by one, as they are looked at. */
+    val nearMaps: StateFlow<List<HubMap>> by lazy {
+        nearSources.items.map { all -> all.mapNotNull { it.asMap() } }.stateIn(repoScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), emptyList())
+    }
+
+    private fun NearItem.asMap(): HubMap? = about.map?.let { m ->
+        val b = m.bounds
+        HubMap(
+            id = print.hashCode().toLong(), name = about.title, kind = about.kind, format = m.format, minZoom = m.minZoom, maxZoom = shownZoom(m.format, m.maxZoom), tileZoom = m.maxZoom, bounds = b.toDoubleArray(),
+            centerLat = (b[1] + b[3]) / 2, centerLon = (b[0] + b[2]) / 2, centerZoom = null, attribution = m.attribution.ifEmpty { if (about.kind == "zim") "© OpenStreetMap contributors" else null }, local = true, near = print
         ).also(::noteVector)
     }
 
@@ -4315,7 +4401,9 @@ class FieldsteadRepository(
 
     private fun mapTileFile(source: String, z: Int, x: Int, y: Int): java.io.File =
         // "osm-v2": earlier builds could save OpenStreetMap's "Access blocked" tiles under "osm"; never read them.
-        java.io.File(appContext.filesDir, "map_tiles/${if (source == "osm") "osm-v2" else source}/$z/$x/$y.tile")
+        // Of a map that another phone has, only for a while: the map itself can be saved.
+        if (source.startsWith(NEAR_MAP)) java.io.File(appContext.cacheDir, "near_tiles/${source.removePrefix(NEAR_MAP)}/$z/$x/$y.tile")
+        else java.io.File(appContext.filesDir, "map_tiles/${if (source == "osm") "osm-v2" else source}/$z/$x/$y.tile")
 
     /** Drops OpenStreetMap tiles saved by earlier builds, which may be "Access blocked" pictures. */
     private val staleOsmTilesCleared = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -4342,7 +4430,7 @@ class FieldsteadRepository(
     }
 
     /** A tile as the map has it, not drawn. [onRefused] is called when the service of an online map refuses it. */
-    private suspend fun savedTile(source: String, z: Int, x: Int, y: Int, fetch: Boolean = true, onRefused: () -> Unit = {}): ByteArray? = withContext(Dispatchers.IO) {
+    private suspend fun savedTile(source: String, z: Int, x: Int, y: Int, fetch: Boolean = true, near: Boolean = true, onRefused: () -> Unit = {}): ByteArray? = withContext(Dispatchers.IO) {
         // A map file on the phone: read the tile straight from it, no cache needed.
         if (source.startsWith("lib")) {
             return@withContext source.removePrefix("lib").toLongOrNull()?.let { runCatching { library.tile(it, z, x, y) }.getOrNull() }?.takeIf { it.isNotEmpty() }
@@ -4360,9 +4448,36 @@ class FieldsteadRepository(
             ) refreshOnlineTile(online, z, x, y, f)
             return@withContext f.readBytes().takeIf { it.isNotEmpty() }
         }
-        if (!fetch || !_isNetworkOnline.value) return@withContext null
+        if (!fetch) return@withContext null
+        val phones = if (near) nearIfAny() else null
+        val ownWay = _isNetworkOnline.value && !source.startsWith(NEAR_MAP)
+        // Not ended when another way is faster: it is saved all the same.
+        val own = if (!ownWay) null else (if (phones == null) this else repoScope).async(Dispatchers.IO) { tileFromAfar(source, online, z, x, y, f, onRefused) }
+        if (phones == null) return@withContext own?.await()?.takeIf { it.isNotEmpty() }
+        val first = own?.let { o -> kotlinx.coroutines.withTimeoutOrNull(NEAR_AFTER_MS) { o.await() } }
+        if (first != null) return@withContext first.takeIf { it.isNotEmpty() }
+        // The Hub or the internet is slow, or not there: also from phones nearby. Whoever is first.
+        val theirs = async {
+            // Their own way there is only of use when this phone has none.
+            phones.tile(nearName(source), z, x, y, far = own == null || own.isCompleted)?.also { t -> runCatching { if (!f.exists()) HubTiles.save(f, t.bytes, t.savedAt) } }?.bytes
+        }
+        val bytes = if (own == null || own.isCompleted) theirs.await() else {
+            val quick = kotlinx.coroutines.selects.select { own.onAwait { it }; theirs.onAwait { it } }
+            quick ?: if (own.isCompleted) theirs.await() else own.await()
+        }
+        theirs.cancel()
+        bytes?.takeIf { it.isNotEmpty() }
+    }
+
+    /** What phones call a map among themselves. */
+    private fun nearName(source: String) = if (source.startsWith(NEAR_MAP)) "p:" + source.removePrefix(NEAR_MAP) else source
+    /** How long the Hub or the internet has for a tile before phones nearby are asked too. */
+    private val NEAR_AFTER_MS = 400L
+
+    /** A tile from the Hub or the map's service, saved. Empty when the map has no picture there, null when it can't be had. */
+    private suspend fun tileFromAfar(source: String, online: OnlineMap?, z: Int, x: Int, y: Int, f: java.io.File, onRefused: () -> Unit): ByteArray? {
         val bytes: ByteArray? = runCatching {
-            if (online != null) tileFromHub(online, z, x, y, f)?.let { b -> return@withContext b.takeIf { it.isNotEmpty() } } ?: downloadOnlineTile(online, z, x, y, onRefused)
+            if (online != null) tileFromHub(online, z, x, y, f)?.let { return it } ?: downloadOnlineTile(online, z, x, y, onRefused)
             else {
                 val cfg = themePreferences.getServerConfigSnapshot()
                 if (!cfg.isConfigured) null
@@ -4378,7 +4493,7 @@ class FieldsteadRepository(
                 if (!part.renameTo(f)) part.delete()
             }.onFailure { part.delete() }
         }
-        bytes?.takeIf { it.isNotEmpty() }
+        return bytes
     }
 
     /**
@@ -4438,6 +4553,40 @@ class FieldsteadRepository(
      * no more than [OnlineMaps.AREA_TILE_LIMIT] come from the map's service.
      */
     suspend fun saveMapTiles(source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int) -> Unit): SavedTiles {
+        val near = nearIfAny() ?: return saveMapTilesAlone(source, tiles, onProgress)
+        val last = vectorZooms[source]
+        // Of a vector map, one tile is drawn at several zooms.
+        val real = if (last == null) tiles else tiles.map { (z, x, y) -> (z - last).coerceAtLeast(0).let { up -> Triple(z - up, x shr up, y shr up) } }.distinct()
+        val online = _isNetworkOnline.value
+        val had = java.util.concurrent.atomic.AtomicInteger()
+        fun tell() = onProgress((had.incrementAndGet() * (tiles.size.toLong()) / real.size).toInt())
+        suspend fun fromPhones(which: List<Triple<Int, Int, Int>>, far: Boolean, most: Int) = withContext(Dispatchers.IO) {
+            near.tiles(nearName(source), which, far, many = true, most = most) { (z, x, y), t ->
+                val f = mapTileFile(source, z, x, y)
+                if (!f.exists()) { HubTiles.save(f, t.bytes, t.savedAt); tell() }
+            }
+        }
+        suspend fun missing() = withContext(Dispatchers.IO) { real.filter { (z, x, y) -> !mapTileFile(source, z, x, y).exists() } }
+        val result = kotlinx.coroutines.coroutineScope {
+            if (!online) {
+                // Those that come through another phone's internet count like one's own.
+                fromPhones(real, true, OnlineMaps.AREA_TILE_LIMIT)
+                return@coroutineScope SavedTiles(0, false)
+            }
+            // Phones give what they have while the Hub and the map's service give the rest, from the other end of the list.
+            val phones = launch { fromPhones(real, false, 0) }
+            val r = saveMapTilesAlone(source, missing().asReversed()) { onProgress(maxOf(it, had.get())) }
+            phones.join()
+            if (!r.refused && missing().isNotEmpty()) fromPhones(missing(), true, OnlineMaps.AREA_TILE_LIMIT)
+            r
+        }
+        withContext(Dispatchers.IO) { countHubTiles() }
+        onProgress(tiles.size)
+        return result.copy(saved = withContext(Dispatchers.IO) { tiles.count { (z, x, y) -> isMapTileCached(source, z, x, y) } })
+    }
+
+    /** From the Hub and the map's service. Those that came in between by another way are not asked for. */
+    private suspend fun saveMapTilesAlone(source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int) -> Unit): SavedTiles {
         val onHub = tiles.filter { (z, x, y) -> hubHasTile(source, z, x, y) }
         if (onHub.isEmpty()) return saveTilesOneByOne(source, tiles, onProgress)
         withContext(Dispatchers.IO) {
@@ -4462,7 +4611,7 @@ class FieldsteadRepository(
                     while (!refused.get()) {
                         val (z, x, y) = tiles.getOrNull(next.getAndIncrement()) ?: break
                         // No picture can also mean the map has none there, which is saved too.
-                        val have = savedTile(source, z, x, y, onRefused = { if (refusals.incrementAndGet() >= OnlineMaps.REFUSALS_LIMIT) refused.set(true) }) != null || withContext(Dispatchers.IO) { isMapTileCached(source, z, x, y) }
+                        val have = savedTile(source, z, x, y, near = false, onRefused = { if (refusals.incrementAndGet() >= OnlineMaps.REFUSALS_LIMIT) refused.set(true) }) != null || withContext(Dispatchers.IO) { isMapTileCached(source, z, x, y) }
                         if (have) { saved.incrementAndGet(); refusals.set(0) }
                         onProgress(done.incrementAndGet())
                     }
@@ -4492,19 +4641,16 @@ class FieldsteadRepository(
 
     suspend fun openHubMapPdf(map: HubMap): Result<java.io.File> = withContext(Dispatchers.IO) {
         runCatching {
-            // One of the Hub's library that was copied to this phone.
-            library.items.value.firstOrNull { it.hubMap == map.id && it.isReady && it.file.isNotEmpty() }?.let { library.fileOf(it) }?.takeIf { it.isFile }?.let { return@runCatching it }
-            val dest = java.io.File(hubFilesDir(), "map_${map.id}.pdf")
-            if (dest.exists() && dest.length() > 0) return@runCatching dest
-            val cfg = requireHub()
-            withHubSession(cfg) { apiClient.downloadFile(it, saveCookie, "/api/maps/${map.id}/file", dest) }
-            dest
+            savedMapPdf(map.id) ?: mapPdfFile(map.id).also { getHubFile("mappdf:${map.id}", "/api/maps/${map.id}/file", it) }
         }
     }
+
+    private fun mapPdfFile(id: Long) = java.io.File(hubFilesDir(), "map_$id.pdf")
+    private fun savedMapPdf(id: Long): java.io.File? =
+        // One of the Hub's library that was copied to this phone.
+        library.items.value.firstOrNull { it.hubMap == id && it.isReady && it.file.isNotEmpty() }?.let { library.fileOf(it) }?.takeIf { it.isFile } ?: mapPdfFile(id).takeIf { it.length() > 0 }
 }
 
-/** The Hub numbers the maps of its library from here (`LIBRARY_MAPS` in its `server/maps.mjs`). */
-private const val HUB_LIBRARY_MAPS = 1_000_000_000L
 /** Before a source key: draw only the roads. */
 internal const val ROADS = "roads:"
 

@@ -51,7 +51,7 @@ internal data class MapChoice(
     val onSelect: () -> Unit,
     /** Deletes the map; only for map files kept on this phone. */
     val onRemove: (() -> Unit)? = null,
-    /** Copies what the Hub has of it to this phone; null when there is nothing to copy. */
+    /** Copies it, or what the Hub has of it, to this phone; null when there is nothing to copy. */
     val onCopy: (() -> Unit)? = null
 )
 
@@ -135,7 +135,7 @@ internal fun MapPickerSheet(
                         }
                     }
                     m.onCopy?.let { copy ->
-                        IconButton(onClick = copy, modifier = Modifier.testTag("map_copy_${m.key}")) { Icon(Icons.Filled.Download, "Copy ${m.name} from the Hub") }
+                        IconButton(onClick = copy, modifier = Modifier.testTag("map_copy_${m.key}")) { Icon(Icons.Filled.Download, "Copy ${m.name} to this phone") }
                     }
                     m.onRemove?.let { remove ->
                         IconButton(onClick = remove) { Icon(Icons.Filled.Delete, "Remove ${m.name}") }

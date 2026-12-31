@@ -189,6 +189,7 @@ class MessagesScreenTest {
         assertFalse(mine.value.nearRelay)
         compose.waitForIdle()
         compose.onNodeWithTag("nearby_relay").performClick()
+        compose.onNodeWithText("Share maps, documents and updates").assertExists()
         compose.waitUntil(5000) { mine.value.relays }
         a.nearby.problem(com.example.nearby.Way.BLUETOOTH, "Bluetooth is turned off.")
         a.nearby.sawOtherKey()

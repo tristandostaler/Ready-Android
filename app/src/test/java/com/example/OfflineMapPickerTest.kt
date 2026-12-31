@@ -90,6 +90,59 @@ class OfflineMapPickerTest {
     }
 
     @Test
+    fun aMapOfAPhoneNearbyIsShownAndCopied() {
+        var saved: String? = null
+        val toasts = ArrayList<String>()
+        val theirs = map(9, "Province", true, "pbf", "zim").copy(near = "123-abc")
+        val maps = androidx.compose.runtime.mutableStateOf(listOf(theirs))
+        compose.setContent {
+            FieldsteadTheme {
+                OfflineMapScreen(
+                    planSettings = ReadyPlanSettings(homeLat = 45.5, homeLon = -73.5),
+                    meetingPoints = emptyList(), waypoints = emptyList(), hubMaps = emptyList(), localMaps = maps.value,
+                    onImportLocalMap = { _, _, _ -> }, onDeleteLocalMap = {},
+                    isTileCached = { _, _, _, _ -> false }, loadSavedTile = { _, _, _, _ -> null }, loadTile = { _, _, _, _ -> null },
+                    tileCacheSize = { 0L }, onClearTileCache = {}, isOnline = false, onBack = {}, onRefreshHubMaps = {},
+                    onDownloadArea = { _, _, _ -> }, onOpenPdfMap = { Result.failure(Exception()) },
+                    onAddWaypoint = { _, _, _, _, _ -> }, onAddMeetingPoint = { _, _, _, _, _ -> },
+                    onSaveWaypoint = {}, onSaveMeetingPoint = { _, _, _, _, _, _, _ -> },
+                    onDeleteWaypoint = {}, onDeleteMeetingPoint = {},
+                    geocode = { Result.success(emptyList()) }, onSetHome = { _, _ -> }, onToast = { toasts += it },
+                    near = com.example.ui.screens.NearOnMap(setOf("a")) { saved = it }
+                )
+            }
+        }
+        compose.mainClock.advanceTimeBy(2_000)
+        // It is not shown by itself.
+        compose.onNodeWithText("Offline — saved tiles, and those of phones nearby").assertExists()
+        compose.onNodeWithTag("map_picker_button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("map_choice_osm").assertIsSelected()
+        compose.onNodeWithContentDescription("Remove Province").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Open Province by default").assertDoesNotExist()
+        saveScreen(compose, "map_nearby_picker")
+        compose.onNodeWithTag("map_copy_near123-abc").performClick()
+        assertEquals("123-abc", saved)
+        compose.waitForIdle()
+        compose.onNodeWithTag("map_picker_button").performClick()
+        compose.onNodeWithTag("map_choice_near123-abc").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("From a phone nearby").assertExists()
+        // Once it is copied, the screen goes on from the copy.
+        maps.value = listOf(theirs.copy(id = 4, near = null, library = true, was = "near123-abc"))
+        compose.waitForIdle()
+        compose.onNodeWithText("From a phone nearby").assertDoesNotExist()
+        compose.onNodeWithTag("map_picker_button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("map_choice_lib4").assertIsSelected()
+        compose.onNodeWithTag("map_choice_osm").performClick()
+        compose.waitForIdle()
+        // An area can be saved through the other phone. Last, as the test cannot close that dialog.
+        compose.onNodeWithContentDescription("Save this area offline").performClick()
+        assertTrue(toasts.toString(), toasts.isEmpty())
+    }
+
+    @Test
     fun whatTheHubHasOfAnOnlineMapCanBeCopied() {
         var copied: String? = null
         compose.setContent {

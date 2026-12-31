@@ -49,7 +49,9 @@ data class LibraryItem(
     val sendError: String = "",
     val sent: Long = 0,
     /** The Hub's name for an upload that is not complete, to go on with it. */
-    val uploadId: String = ""
+    val uploadId: String = "",
+    /** What is in it (`Print.key`), for one that comes from phones nearby. */
+    val near: String = ""
 ) {
     val key: String get() = (if (onHub) "hub:" else "phone:") + id
     val isReady: Boolean get() = status == READY || (onHub && status == "indexing")
@@ -65,7 +67,7 @@ data class LibraryItem(
         .put("error", error).put("pages", pages ?: JSONObject.NULL).put("docs", docs ?: JSONObject.NULL).put("favorite", favorite)
         .put("source_url", sourceUrl).put("fulltext", fulltext).put("file", file).put("uri", uri).put("etag", etag)
         .put("hub_id", hubId ?: JSONObject.NULL).put("place", place).put("added_at", addedAt)
-        .put("send", send).put("send_error", sendError).put("upload_id", uploadId)
+        .put("send", send).put("send_error", sendError).put("upload_id", uploadId).put("near", near)
         .put("hub_map", hubMap ?: JSONObject.NULL).apply { if (mapChecked) put("map", map?.toJson() ?: JSONObject.NULL) }
 
     companion object {
@@ -85,7 +87,7 @@ data class LibraryItem(
                 fulltext = s("fulltext"), progress = if (o.isNull("progress")) null else o.optDouble("progress").toFloat().takeIf { !it.isNaN() }, onHub = onHub,
                 file = s("file"), uri = s("uri"), etag = s("etag"), hubId = l("hub_id"), place = s("place"), addedAt = o.optLong("added_at"),
                 map = if (onHub) null else LibraryMap.fromJson(o.optJSONObject("map")), mapChecked = onHub || o.has("map"), hubMap = l(if (onHub) "map" else "hub_map"),
-                send = if (onHub) "" else s("send"), sendError = if (onHub) "" else s("send_error"), uploadId = if (onHub) "" else s("upload_id")
+                send = if (onHub) "" else s("send"), sendError = if (onHub) "" else s("send_error"), uploadId = if (onHub) "" else s("upload_id"), near = if (onHub) "" else s("near")
             )
         }
     }

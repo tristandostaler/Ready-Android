@@ -56,24 +56,32 @@ class HubTiles(val rev: Long, val bytes: Long, list: ByteArray) {
         private const val PART = 0xFFFFFFL
         private const val MAX_TILE = 8 * 1024 * 1024
         private fun id(z: Int, x: Int, y: Int) = (z.toLong() shl 48) or (x.toLong() shl 24) or y.toLong()
-        private fun isTile(z: Int, x: Int, y: Int) = z in 0..24 && x in 0 until (1 shl z) && y in 0 until (1 shl z)
+        fun isTile(z: Int, x: Int, y: Int) = z in 0..24 && x in 0 until (1 shl z) && y in 0 until (1 shl z)
 
         /**
          * Saves tiles that come in one piece, from the Hub or another phone, in a map's folder: each as in the list, then
          * the size of its picture (4 bytes) and the picture. Never replaces a newer tile. [each] gets every tile, and whether it was new.
          */
-        fun unpack(from: InputStream, dir: File, each: (z: Int, x: Int, y: Int, new: Boolean) -> Unit) {
+        fun unpack(from: InputStream, dir: File, each: (z: Int, x: Int, y: Int, new: Boolean) -> Unit) = read(from) { z, x, y, saved, b ->
+            val to = File(dir, "$z/$x/$y.tile")
+            // One without a picture says that the map has none there.
+            val new = !(to.isFile && (to.lastModified() >= saved || b.isEmpty()))
+            if (new) save(to, b, saved)
+            each(z, x, y, new)
+        }
+
+        fun pack(to: java.io.DataOutputStream, z: Int, x: Int, y: Int, savedAt: Long, b: ByteArray) {
+            to.writeInt(z); to.writeInt(x); to.writeInt(y); to.writeLong(savedAt); to.writeInt(b.size); to.write(b)
+        }
+
+        /** Reads the packed form, without saving anything. */
+        fun read(from: InputStream, each: (z: Int, x: Int, y: Int, savedAt: Long, bytes: ByteArray) -> Unit) {
             val s = DataInputStream(from)
             while (true) {
                 val z = try { s.readInt() } catch (_: EOFException) { break }
                 val x = s.readInt(); val y = s.readInt(); val saved = s.readLong(); val size = s.readInt()
                 if (!isTile(z, x, y) || size !in 0..MAX_TILE) throw IOException("The map is damaged")
-                val b = ByteArray(size).also(s::readFully)
-                val to = File(dir, "$z/$x/$y.tile")
-                // One without a picture says that the map has none there.
-                val new = !(to.isFile && (to.lastModified() >= saved || size == 0))
-                if (new) save(to, b, saved)
-                each(z, x, y, new)
+                each(z, x, y, saved, ByteArray(size).also(s::readFully))
             }
         }
 

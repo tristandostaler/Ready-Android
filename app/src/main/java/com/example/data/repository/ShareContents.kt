@@ -231,7 +231,7 @@ class ShareContents(
                 currentCoroutineContext().ensureActive()
                 val (z, x, y) = place(dir, f) ?: return@forEach
                 val b = f.readBytes()
-                out.writeInt(z); out.writeInt(x); out.writeInt(y); out.writeLong(f.lastModified()); out.writeInt(b.size); out.write(b)
+                HubTiles.pack(out, z, x, y, f.lastModified(), b)
             }
         }
         return to

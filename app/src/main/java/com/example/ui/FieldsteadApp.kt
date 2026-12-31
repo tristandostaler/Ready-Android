@@ -1182,6 +1182,8 @@ fun FieldsteadApp(
                         composable(ROUTE_MAPS) {
                             val hubMaps by viewModel.hubMaps.collectAsStateWithLifecycle()
                             val localMaps by viewModel.localMaps.collectAsStateWithLifecycle()
+                            val nearMaps by viewModel.nearMaps.collectAsStateWithLifecycle()
+                            val phones by viewModel.nearSources.around.collectAsStateWithLifecycle()
                             val hubTiles by viewModel.hubTiles.collectAsStateWithLifecycle()
                             val online by viewModel.isOnline.collectAsStateWithLifecycle()
                             val defaultMap by viewModel.defaultMap.collectAsStateWithLifecycle()
@@ -1226,7 +1228,8 @@ fun FieldsteadApp(
                                 meetingPoints = meetingPoints,
                                 waypoints = waypoints,
                                 hubMaps = hubMaps,
-                                localMaps = localMaps,
+                                localMaps = remember(localMaps, nearMaps) { localMaps + nearMaps },
+                                near = remember(phones) { com.example.ui.screens.NearOnMap(phones.map { it.dev }.toSet(), viewModel::saveFromNear) },
                                 onImportLocalMap = viewModel::importLocalMap,
                                 onDeleteLocalMap = viewModel::deleteLocalMap,
                                 isTileCached = viewModel::isMapTileCached,
@@ -1294,6 +1297,7 @@ fun FieldsteadApp(
                             val hubMaps by viewModel.hubMaps.collectAsStateWithLifecycle()
                             LibraryScreen(
                                 library = viewModel.library,
+                                near = viewModel.nearSources,
                                 hubConnected = serverConfig.isConfigured,
                                 isOnline = online,
                                 onMobileData = viewModel::isMetered,
@@ -1302,6 +1306,10 @@ fun FieldsteadApp(
                                 onBack = { navController.popBackStack() },
                                 startKey = libraryKey,
                                 onStarted = { libraryKey = null },
+                                onOpenNearMap = { n ->
+                                    mapFocus = com.example.ui.screens.MapFocus(label = n.about.title, source = n.mapKey)
+                                    navController.navigate(ROUTE_MAPS) { launchSingleTop = true }
+                                },
                                 onOpenMap = { item, place ->
                                     val key = item.mapKey
                                     // A PDF is a map only on the Hub's list of maps; without it, it opens as a document.
@@ -1320,6 +1328,7 @@ fun FieldsteadApp(
                             val equipmentDocs by viewModel.equipmentDocs.collectAsStateWithLifecycle()
                             val fileStatus by viewModel.manualFileStatus.collectAsStateWithLifecycle()
                             val online by viewModel.isOnline.collectAsStateWithLifecycle()
+                            val phones by viewModel.nearSources.around.collectAsStateWithLifecycle()
                             val saving by viewModel.hubFilesProgress.collectAsStateWithLifecycle()
                             val phoneTexts by viewModel.manualTexts.states.collectAsStateWithLifecycle()
                             val reading by viewModel.manualTexts.left.collectAsStateWithLifecycle()
@@ -1336,6 +1345,7 @@ fun FieldsteadApp(
                                 equipment = equipment,
                                 isOnline = online,
                                 hubConnected = serverConfig.isConfigured,
+                                phonesNear = phones.isNotEmpty(),
                                 currency = householdSettings.currency,
                                 fileStatus = fileStatus,
                                 openManual = { viewModel.openManualFile(it) },

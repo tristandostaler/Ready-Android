@@ -18,7 +18,14 @@ import kotlin.concurrent.withLock
  * memory. It lets [ZimFile] and [EpubBook] open an item of the library before it is downloaded; the front page of a 100 GB
  * archive costs about a megabyte. Same idea as the Hub's `server/library-preview.mjs`. Not for the main thread.
  */
-class RemoteFile(private val client: OkHttpClient, private val home: String) : Closeable {
+class RemoteFile private constructor(private val client: OkHttpClient?, private val home: String, private val near: Ranges?) : Closeable {
+    /** Gives any part of a file. Fails with an IOException. */
+    interface Ranges { val name: String; val size: Long; fun read(from: Long, length: Int): ByteArray }
+
+    constructor(client: OkHttpClient, home: String) : this(client, home, null)
+    /** A file that is on other phones nearby. */
+    constructor(near: Ranges) : this(null, "", near)
+
     var size = 0L; private set
     var name = ""; private set
     /** The start of the file, to tell what it is. */
@@ -38,20 +45,25 @@ class RemoteFile(private val client: OkHttpClient, private val home: String) : C
 
     init {
         try {
-            val first = { request(home, 0, BLOCK - 1L) { r -> start(r) } }
+            if (near != null) {
+                size = near.size; name = near.name
+                head = near.read(0, minOf(size, BLOCK.toLong()).toInt())
+                blocks[0] = head
+            }
+            val first = { if (near == null) request(home, 0, BLOCK - 1L) { r -> start(r) } }
             try { first() } catch (e: LibraryException) { throw e } catch (e: IOException) { stopIfAsked(e); first() }
         } catch (e: LibraryException) { close(); throw e } catch (e: InterruptedIOException) { close(); throw if (e is SocketTimeoutException) unreachable() else e } catch (e: IOException) { close(); throw unreachable() }
     }
 
     val bytes: FileBytes = FileBytes(size, ::readAt, this)
 
-    private fun unreachable() = LibraryException("The site can't be reached. Check the internet connection.")
+    private fun unreachable() = LibraryException(if (near != null) "The phone that has it is out of reach." else "The site can't be reached. Check the internet connection.")
     /** An interrupted thread means the user went away, not that the site is slow. */
     private fun stopIfAsked(e: IOException) { if (e is InterruptedIOException && e !is SocketTimeoutException) throw e; if (closed) throw LibraryException("This preview was closed") }
 
     private fun <T> request(from: String, first: Long, last: Long, use: (Response) -> T): T {
         // Unpacked by nobody: positions must be those of the file itself.
-        val call = client.newCall(Request.Builder().url(from).header("User-Agent", "Ready").header("Accept-Encoding", "identity").header("Range", "bytes=$first-$last").build())
+        val call = client!!.newCall(Request.Builder().url(from).header("User-Agent", "Ready").header("Accept-Encoding", "identity").header("Range", "bytes=$first-$last").build())
         calls.add(call)
         try { if (closed) throw LibraryException("This preview was closed"); return call.execute().use(use) } finally { calls.remove(call) }
     }
@@ -130,6 +142,7 @@ class RemoteFile(private val client: OkHttpClient, private val home: String) : C
     private fun fetch(n: Long, count: Int): ByteArray {
         val from = n * BLOCK
         val length = (minOf(size, from + count.toLong() * BLOCK) - from).toInt()
+        if (near != null) return try { near.read(from, length) } catch (e: IOException) { stopIfAsked(e); throw unreachable() }
         // Mirrors come and go: the last try asks the first address again, which may lead to another one.
         for (address in listOf(url, url, home)) try {
             return request(address, from, from + length - 1) { r ->

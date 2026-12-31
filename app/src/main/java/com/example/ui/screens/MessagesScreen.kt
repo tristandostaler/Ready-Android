@@ -156,6 +156,7 @@ class MessagesActions(
     /** Bluetooth, Wi-Fi Direct. */
     val setNearby: suspend (Boolean, Boolean) -> Unit = { _, _ -> },
     val setNearRelay: suspend (Boolean) -> Unit = {},
+    val setNearFiles: suspend (Boolean) -> Unit = {},
     val onToast: (String) -> Unit = {}
 )
 
@@ -941,6 +942,19 @@ internal fun FamilyKey(
     }
 }
 
+/** Phones as a source of maps and documents for each other. */
+@Composable
+private fun ShareFilesRow(on: Boolean, onChange: (Boolean) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.weight(1f)) {
+        Text("Share maps, documents and updates", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "Your family's phones near you can get maps, library books and equipment manuals from this one, and this one from them, also without internet. So does a newer version of Ready. A phone that reaches the Hub or the internet gets them for the others. Large files never use its mobile data, but single map pieces and manuals can. Nothing else is shared this way: no receipts, photos or plan, and never the vault.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    Switch(on, onChange, Modifier.testTag("nearby_files"))
+}
+
 /** Messages from phone to phone: which ways are on, and who is there. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -999,6 +1013,7 @@ private fun NearbySheet(messenger: Messenger, s: MessagingSettings, peers: List<
                     Switch(s.nearRelay, { on -> scope.launch { actions.setNearRelay(on) } }, Modifier.testTag("nearby_relay"))
                 }
             }
+            if (s.near) item { ShareFilesRow(s.nearFiles) { on -> scope.launch { actions.setNearFiles(on) } } }
             if (s.near && !s.paused) item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("In reach now", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)

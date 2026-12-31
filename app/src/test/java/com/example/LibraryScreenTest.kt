@@ -19,6 +19,11 @@ import com.example.data.local.ServerConfig
 import com.example.data.remote.ReadyApiClient
 import com.example.data.repository.HubVault
 import com.example.data.repository.PhoneLibrary
+import com.example.data.repository.NearShelf
+import com.example.data.repository.NearSources
+import com.example.nearby.NearStream
+import com.example.nearby.Nearby
+import com.example.nearby.Way
 import com.example.data.repository.source
 import com.example.ui.screens.LibraryReader
 import com.example.ui.screens.LibraryScreen
@@ -81,6 +86,45 @@ class LibraryScreenTest {
         saveScreen(compose, "library_search")
         compose.onNodeWithTag("library_query").performTextInput("zzzz")
         compose.waitUntil(10_000) { compose.onAllNodes(hasText("Nothing found.")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test
+    fun whatPhonesNearbyHaveIsListedOpenedAndCopied() {
+        val theirs = PhoneLibrary(context, scope, ReadyApiClient(), noHub, File(context.cacheDir, "theirs"))
+        runBlocking { for (f in listOf("sample.zim", "book.epub")) theirs.import(Uri.fromFile(File(javaClass.getResource("/library/$f")!!.toURI())), false) }
+        val none = object : NearShelf.Here {
+            override fun isOnline() = false
+            override fun isMetered() = false
+            override fun manual(fileId: Long): File? = null
+            override suspend fun isOfManual(id: Long, fileId: Long) = false
+            override fun mapPdf(map: Long): File? = null
+            override suspend fun apps() = emptyList<com.example.data.repository.AppOffer>()
+            override suspend fun hub(path: String) = throw java.io.IOException()
+            override fun tileFile(source: String, z: Int, x: Int, y: Int) = File(context.cacheDir, "none")
+            override suspend fun getTile(source: String, z: Int, x: Int, y: Int): ByteArray? = null
+        }
+        fun phone(name: String, l: PhoneLibrary): Pair<Nearby, NearSources> {
+            val n = Nearby(File(context.cacheDir, "near-$name"), { listOf(ByteArray(16)) }, { name to name }, { _, _, _ -> true }, {})
+            return n to NearSources(scope, n, { name }, kotlinx.coroutines.flow.flowOf(true), { null }, NearShelf({ l }, com.example.data.local.LocalMapStore(context), none))
+        }
+        val (a, _) = phone("a", theirs); val (b, near) = phone("b", library)
+        library.near = near
+        val server = java.net.ServerSocket(0)
+        val one = java.net.Socket("127.0.0.1", server.localPort); val two = server.accept(); server.close()
+        scope.launch { a.run(NearStream(Way.WIFI, true, one.getInputStream(), one.getOutputStream()) { one.close() }, false) }
+        scope.launch { b.run(NearStream(Way.WIFI, false, two.getInputStream(), two.getOutputStream()) { two.close() }, false) }
+
+        compose.setContent { FieldsteadTheme { LibraryScreen(library, false, false, { true }, { block -> runBlocking { block() } }, { toasts.add(it) }, {}, near = near) } }
+        compose.waitUntil(15_000) { compose.onAllNodes(hasText("On phones nearby")).fetchSemanticsNodes().isNotEmpty() }
+        saveScreen(compose, "library_nearby")
+        compose.onNodeWithTag("library_list").performScrollToNode(hasText("Survival wiki", substring = true))
+        val print = near.items.value.first { it.about.kind == "zim" }.print
+        compose.onNodeWithTag("library_near_$print").performClick()
+        compose.waitUntil(15_000) { compose.onAllNodes(hasText("On a phone nearby, not saved", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("preview_get").performClick()
+        compose.waitUntil(15_000) { library.items.value.singleOrNull()?.isReady == true }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("library_near_$print")).fetchSemanticsNodes().isEmpty() }
+        assertTrue(toasts.toString(), toasts.isEmpty())
     }
 
     @Test

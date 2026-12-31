@@ -66,7 +66,8 @@ internal class NearbyMessages(
     fun kick() { wake.trySend(Unit) }
 
     /** This phone among the others. Not the id the Hub knows it by, which is a secret. */
-    private val dev by lazy { store["near_dev"] ?: NearCrypto.random(8).hex().also { store["near_dev"] = it } }
+    /** This phone's name to the others, as in `NearPeer.dev`. */
+    val dev by lazy { store["near_dev"] ?: NearCrypto.random(8).hex().also { store["near_dev"] = it } }
     private val pair: KeyPair by lazy {
         fun String.bytes() = Base64.decode(this, Base64.NO_WRAP)
         store["near_key"]?.split(" ")?.let { (pub, private) -> KeyFactory.getInstance("EC").run { KeyPair(generatePublic(X509EncodedKeySpec(pub.bytes())), generatePrivate(PKCS8EncodedKeySpec(private.bytes()))) } }

@@ -1177,6 +1177,7 @@ class Messenger(
     }, forNear)
     /** The phones of the family within reach, and what they carry for each other. `NearbyService` connects them. */
     val nearby get() = near.nearby
+    val nearDevice get() = near.dev
     private suspend fun passesOn(name: String) = prefs.get().let { it.near && it.ready && MessageIds.personKey(it.name) != MessageIds.personKey(name) }
     /** The Hub, asked at [asked], says that [people] are there: nearby phones learn it too, and who is gone. */
     suspend fun hubPeople(people: List<PersonPosition>, asked: Long) {

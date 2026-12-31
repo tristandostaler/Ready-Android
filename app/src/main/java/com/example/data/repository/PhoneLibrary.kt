@@ -103,6 +103,10 @@ class PhoneLibrary(
     private val transferring = Mutex()
     @Volatile private var call: Pair<Long, Call>? = null
     private val open = HashMap<Long, Any>()
+    /** Phones nearby, as another source of downloads. */
+    @Volatile var near: NearSources? = null
+    /** Whether the internet costs here. What was chosen from a nearby phone then does not come from the internet too. */
+    @Volatile var isMetered: () -> Boolean = { false }
 
     init { if (_items.value.any(::unchecked)) scope.launch(Dispatchers.IO) { findMaps() } }
 
@@ -364,6 +368,14 @@ class PhoneLibrary(
         return add(h.copy(id = 0, onHub = false, hubId = h.id, status = QUEUED, received = 0, sourceUrl = "", fulltext = "", progress = null, error = "", kind = "", favorite = false, hubMap = h.hubMap.takeIf { h.kind == "pdf" })).also { start() }
     }
 
+    /** Gets an item from phones nearby, and from the site it is from beside them. */
+    fun saveFromNear(n: NearItem): LibraryItem {
+        _items.value.firstOrNull { it.near == n.print }?.let { same(it) }?.let { return it }
+        checkRoom(n.size)
+        val a = n.about
+        return add(LibraryItem(id = 0, title = a.title, name = a.name, author = a.author, category = a.category, language = a.language, description = a.description, size = n.size, sourceUrl = a.sourceUrl, status = QUEUED, near = n.print)).also { start() }
+    }
+
     /** The copy of a Hub item on this phone. */
     fun copyOf(h: LibraryItem): LibraryItem? = _items.value.firstOrNull { it.hubId == h.id && it.size == h.size }
 
@@ -488,14 +500,60 @@ class PhoneLibrary(
                 val refused = e is Final || e is LibraryException || (e is ReadyApiException && !e.isNetworkError && e.statusCode in 400..499) || e is IllegalStateException && item.hubId == null
                 if (refused) { set(id) { it.copy(status = ERROR, error = e.message ?: "The download failed", received = partOf(id).length()) }; return true }
                 if (partOf(id).length() > before) tries = 0
-                if (tries >= retryMs.size) { set(id) { it.copy(status = QUEUED, error = "Waiting for a connection", received = partOf(id).length()) }; return false }
+                if (tries >= retryMs.size) { set(id) { it.copy(status = QUEUED, error = if (item.hubId == null && item.sourceUrl.isEmpty()) "Waiting for a phone nearby that has it" else "Waiting for a connection", received = partOf(id).length()) }; return false }
                 delay(retryMs[tries++])
             }
         }
     }
 
-    /** One connection: goes on from where the part file stops. */
+    /** Phones nearby have it too, or can get it: from here on from all of them. */
+    private class Together : IOException("Phones nearby have it too")
+
+    private fun namesOf(item: LibraryItem) = listOfNotNull("p:${item.near}".takeIf { item.near.isNotEmpty() }, item.hubId?.let { "lib:$it" }, "url:${item.sourceUrl}".takeIf { item.sourceUrl.startsWith("https://") && '?' !in item.sourceUrl && '@' !in item.sourceUrl /* it can hold a login */ })
+
+    /** One try: from the Hub or the site, from phones nearby, or from all of them at once. */
     private suspend fun fetchOnce(item: LibraryItem) {
+        val near = near
+        val names = namesOf(item)
+        if (near == null || names.isEmpty()) return fetchAlone(item)
+        val alone = item.hubId != null || item.sourceUrl.isNotEmpty()
+        if (alone) {
+            val others = java.util.concurrent.atomic.AtomicBoolean()
+            val problem = try {
+                coroutineScope {
+                    val scout = launch { near.await(names); others.set(true) }
+                    try { fetchAlone(item) { if (others.get() && (item(item.id)?.let { (it.size ?: 0) - it.received } ?: 0) > WORTH_SHARING) throw Together() } } finally { scout.cancel() }
+                }
+                return
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { e }
+            if (item(item.id)?.status != DOWNLOADING) throw problem
+            if (fetchTogether(near, item(item.id)!!, names)) return
+            if (problem !is Together) throw problem
+            // Theirs is another edition.
+            return fetchAlone(item(item.id)!!)
+        }
+        if (!fetchTogether(near, item, names)) throw IOException("Waiting for a phone nearby that has it")
+    }
+
+    private suspend fun fetchTogether(near: NearSources, item: LibraryItem, names: List<String>): Boolean {
+        var shown = 0L
+        return near.fetch(
+            names, partOf(item.id), own = if (item.hubId != null) ({ hubPieces(item.hubId) }) else if (item.sourceUrl.isNotEmpty() && !(item.near.isNotEmpty() && isMetered())) ({ WebPieces.open(client, item.sourceUrl) }) else null,
+            known = item.size, print = item.near.ifEmpty { null },
+            check = { if (item(item.id)?.status != DOWNLOADING) throw IOException("Stopped") },
+            onSize = { size, own ->
+                try { checkRoom(size - partOf(item.id).length()) } catch (e: LibraryException) { throw Final(e.message!!) }
+                set(item.id) { it.copy(size = size, etag = (own as? WebPieces)?.etag.orEmpty(), error = "") }
+            },
+            onBytes = { got -> if (got - shown > 500_000 || got < shown) { shown = got; set(item.id, save = false) { it.copy(received = got) } } }
+        )
+    }
+
+    /** A file of the Hub's library, in pieces. */
+    suspend fun hubPieces(id: Long): Pieces = HubPieces.open("library", "/api/library/$id/file?download=1") { path, range, use -> hub.call { cfg -> api.request(cfg, saveCookie, path, headers = mapOf("Range" to range, "Accept-Encoding" to "identity"), use = use) } }
+
+    /** One connection: goes on from where the part file stops. [stop] throws when it is to be ended. */
+    private suspend fun fetchAlone(item: LibraryItem, stop: () -> Unit = {}) {
         val part = partOf(item.id)
         dir.mkdirs()
         val at = part.length()
@@ -504,7 +562,7 @@ class PhoneLibrary(
             if (at > 0) { put("Range", "bytes=$at-"); if (item.etag.isNotEmpty()) put("If-Range", item.etag) }
         }
         val caller = currentCoroutineContext()
-        val alive = { caller.ensureActive(); if (item(item.id)?.status != DOWNLOADING) throw IOException("Stopped") }
+        val alive = { caller.ensureActive(); if (item(item.id)?.status != DOWNLOADING) throw IOException("Stopped"); stop() }
         if (item.hubId != null) {
             try {
                 hub.call { cfg -> api.request(cfg, saveCookie, "/api/library/${item.hubId}/file?download=1", headers = headers) { r -> save(item, r, at, part, alive) } }
@@ -536,6 +594,8 @@ class PhoneLibrary(
             if (m?.groupValues?.get(1)?.toLongOrNull() != at) { part.delete(); throw IOException("The download did not go on where it stopped") }
             m.groupValues[2].toLongOrNull()
         } else { from = 0; r.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 } }
+        // What is there came from phones nearby, and this is another edition.
+        if (from > 0 && item.etag.isEmpty() && total != null && item.size != null && total != item.size) { part.delete(); throw IOException("The file changed") }
         try { checkRoom((total ?: 0) - from) } catch (e: LibraryException) { throw Final(e.message!!) }
         val tag = r.header("ETag")?.takeIf { !it.startsWith("W/") } ?: r.header("Last-Modified").orEmpty()
         val name = r.header("Content-Disposition")?.let { d -> Regex("filename\\*=(?:UTF-8'')?\"?([^\";]+)", RegexOption.IGNORE_CASE).find(d) ?: Regex("filename=\"?([^\";]+)", RegexOption.IGNORE_CASE).find(d) }
@@ -612,16 +672,26 @@ class PhoneLibrary(
     /** Opens a file of the web without adding it to the library. Close it when done. */
     suspend fun preview(url: String, title: String = ""): LibraryPreview {
         val u = url.trim().toHttpUrlOrNull() ?: throw LibraryException("Give the full web address of the file, starting with https://")
+        return look(u.toString(), title) { RemoteFile(client, u.toString()) }
+    }
+
+    /** Opens a file of a phone nearby where it is. */
+    suspend fun preview(n: NearItem): LibraryPreview {
+        val from = try { (near ?: throw IOException()).ranges(n) } catch (e: IOException) { throw LibraryException("The phone that has it is out of reach.") }
+        return look("near/" + n.about.name, n.about.title) { RemoteFile(from) }
+    }
+
+    private suspend fun look(address: String, title: String, open: () -> RemoteFile): LibraryPreview {
         var opened: LibraryPreview? = null
         return try { runInterruptible(Dispatchers.IO) {
-            val remote = RemoteFile(client, u.toString())
+            val remote = open()
             var file: File? = null
             try {
                 val name = cleanName(remote.name)
                 val kind = kindOf(remote.head.copyOf(minOf(remote.head.size, 4096)), name)
-                checkClaim(kind, name, expected(u.toString()))
+                checkClaim(kind, name, expected(address))
                 if (kind in TileFile.KINDS) throw LibraryException("A map can't be previewed. Download it to open it.")
-                val key = "preview:${u}"
+                val key = "preview:$address"
                 var called = title
                 val source = when (kind) {
                     "zim" -> ZimFile(remote.bytes).let { z ->
@@ -989,6 +1059,8 @@ class PhoneLibrary(
     }
 
     companion object {
+        /** With less to go, a download just goes on. */
+        private const val WORTH_SHARING = 2L * 1024 * 1024
         private const val SPARE = 200L * 1024 * 1024
         private const val MAX_PREVIEW = 50L * 1024 * 1024
         private const val CHUNK = 8 * 1024 * 1024

@@ -408,6 +408,17 @@ private class PdfPage {
     var fitted by mutableStateOf(false)
 }
 
+/** The [phones] around that can give maps, and how to copy one of theirs to this phone. */
+data class NearOnMap(val phones: Set<String> = emptySet(), val save: (print: String) -> Unit = {}) {
+    /** What to say over the map when it can't show everything. */
+    internal fun notice(source: String, isOnline: Boolean, map: FieldsteadRepository.HubMap?): String? = when {
+        source.startsWith("near") -> if (map == null) "The phone with this map is out of reach" else "From a phone nearby"
+        isOnline || OnlineMaps.byKey(source) == null && !source.startsWith("hub") -> null
+        phones.isEmpty() -> "Offline — saved tiles only, blurry where enlarged"
+        else -> "Offline — saved tiles, and those of phones nearby"
+    }
+}
+
 @SuppressLint("MissingPermission")
 @Composable
 fun OfflineMapScreen(
@@ -459,7 +470,8 @@ fun OfflineMapScreen(
     /** Puts a place in a new message. */
     onSend: ((SharedPlace) -> Unit)? = null,
     /** The map was opened to choose a place for a message. */
-    choosing: Boolean = false
+    choosing: Boolean = false,
+    near: NearOnMap = NearOnMap()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -475,9 +487,9 @@ fun OfflineMapScreen(
     fun available(key: String): Boolean = OnlineMaps.byKey(key) != null || tileMaps.any { it.sourceKey == key } ||
         pdfMaps.any { "pdf${it.id}" == key && it.georef != null }
     // A map downloaded in the Library opens by itself only when nothing else was added: it may be of another country.
-    val automatic = tileMaps.firstOrNull { !it.library && it.libraryId == null }?.sourceKey ?: "osm"
+    val automatic = tileMaps.firstOrNull { !it.library && it.libraryId == null && it.near == null }?.sourceKey ?: "osm"
     /** The key of a map as it is here: one of the Hub's library may be on this phone too. */
-    fun here(key: String): String = localMaps.firstOrNull { it.hubMapId != null && "hub${it.hubMapId}" == key }?.sourceKey ?: key
+    fun here(key: String): String = localMaps.firstOrNull { it.hubMapId != null && "hub${it.hubMapId}" == key || it.was == key }?.sourceKey ?: key
     val hubDefault = when (val d = planSettings.defaultMap.trim()) {
         "" -> null
         else -> OnlineMaps.byHubKey(d)?.key ?: hubMaps.firstOrNull { !it.local && it.id.toString() == d }?.let { m -> if (m.isPdf) "pdf${m.id}" else m.sourceKey } ?: here("hub$d")
@@ -505,7 +517,8 @@ fun OfflineMapScreen(
         }
         if (covered) defaultSource else tileMaps.firstOrNull { reaches(it, at) }?.sourceKey ?: if (pdf != null) automatic else defaultSource
     } ?: defaultSource
-    LaunchedEffect(opening, sourcePicked) { if (!sourcePicked) source = opening }
+    // A map that was copied to this phone meanwhile goes on from its copy.
+    LaunchedEffect(opening, sourcePicked, here(source)) { source = if (sourcePicked) here(source) else opening }
     val onlineMap = OnlineMaps.byKey(source)
     val activeHub = tileMaps.firstOrNull { it.sourceKey == source }
     // A GeoPDF shown in the map itself, with places and GPS on it ("pdf<id>").
@@ -559,8 +572,8 @@ fun OfflineMapScreen(
         jobs.values.forEach { it.cancel() }
         jobs.clear(); tiles.clear(); missing.clear()
     }
-    // Tiles that could not be fetched while offline get another try once a connection is back.
-    LaunchedEffect(isOnline) { if (isOnline) missing.clear() }
+    // Tiles that could not be fetched while offline get another try once a connection is back, or another phone is near.
+    LaunchedEffect(isOnline, near) { if (isOnline || near.phones.isNotEmpty()) missing.clear() }
 
     // ---- GPS ----
     var gps by remember { mutableStateOf<Location?>(null) }
@@ -665,7 +678,7 @@ fun OfflineMapScreen(
             }
         }
     }
-    LaunchedEffect(visibleKeys, isOnline) {
+    LaunchedEffect(visibleKeys, isOnline, near) {
         val src = source
         val todo = visible.indices.filter { i -> visibleKeys[i].let { it !in tiles && it !in missing && it !in jobs } }
         // 1. Tiles already saved on the phone show at once, even while the map is still moving.
@@ -1077,9 +1090,7 @@ fun OfflineMapScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val colors = MaterialTheme.colorScheme
-                if (!isOnline && (onlineMap != null || source.startsWith("hub"))) {
-                    MapNotice("Offline — saved tiles only, blurry where enlarged", colors.tertiaryContainer)
-                }
+                near.notice(source, isOnline, activeHub)?.let { MapNotice(it, colors.tertiaryContainer) }
                 if (pdfMode) {
                     val g = gps
                     val error = page.error
@@ -1121,7 +1132,7 @@ fun OfflineMapScreen(
                 }, modifier = Modifier.testTag("map_routes_button")) { Icon(Icons.Filled.Route, "Routes") }
                 // Map files on the phone and PDFs are already offline: nothing to save.
                 if (!planner.open && !pdfMode && activeHub?.local != true) SmallFloatingActionButton(onClick = {
-                    if (!isOnline) { onToast("Connect to the internet or your Hub to save map tiles"); return@SmallFloatingActionButton }
+                    if (!isOnline && near.phones.isEmpty()) { onToast("Connect to the internet or your Hub to save map tiles"); return@SmallFloatingActionButton }
                     val last = activeHub?.tileZoom ?: maxZ // past it, a vector map is drawn from the same tiles
                     val box = turn.cover(size)
                     sheets.saveArea = SaveArea(mx, my, zoom, box.width, box.height, minOf(tileZ, last), minZ, last)
@@ -1226,7 +1237,7 @@ fun OfflineMapScreen(
                 val zooms = "zoom ${m.minZoom}–${m.tileZoom}"
                 add(MapChoice(
                     m.sourceKey, m.name,
-                    if (m.library) "From the Library · on this phone · works offline" else if (m.local) "On this phone · ${if (m.isVector) "VECTOR" else m.format.uppercase()} · $zooms · works offline" else if (m.libraryId != null) "From the Hub's library · $zooms" else "From the Hub · $zooms",
+                    if (m.near != null) "On a phone nearby · $zooms · copy it to use it anywhere" else if (m.library) "From the Library · on this phone · works offline" else if (m.local) "On this phone · ${if (m.isVector) "VECTOR" else m.format.uppercase()} · $zooms · works offline" else if (m.libraryId != null) "From the Hub's library · $zooms" else "From the Hub · $zooms",
                     onSelect = {
                         source = m.sourceKey
                         sourcePicked = true
@@ -1236,7 +1247,9 @@ fun OfflineMapScreen(
                         val onIt = m.bounds?.let { b -> c.first in b[0]..b[2] && c.second in b[1]..b[3] } ?: (home != null)
                         if (!onIt) fit(m)
                     },
-                    onRemove = if (m.local && !m.library) ({ sheets.remove = m }) else null
+                    canBeDefault = m.near == null,
+                    onRemove = if (m.local && !m.library && m.near == null) ({ sheets.remove = m }) else null,
+                    onCopy = m.near?.let { print -> { sheets.maps = false; near.save(print) } }
                 ))
             }
             pdfMaps.forEach { m ->

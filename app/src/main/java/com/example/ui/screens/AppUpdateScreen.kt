@@ -64,7 +64,7 @@ fun AppUpdateScreen(updater: AppUpdater, daily: Boolean, onDaily: (Boolean) -> U
             runCatching { context.startActivity(intent) }.isFailure -> onToast("Android could not open its installer")
         }
     }
-    LaunchedEffect(Unit) { if (updater.isDue()) updater.check() }
+    LaunchedEffect(Unit) { if (updater.isDue()) updater.check() else updater.lookNearby() }
     LaunchedEffect(install, state.ready) { if (install && state.ready) { install = false; openInstaller() } }
 
     Column(Modifier.fillMaxSize().readyAmbientBackground()) {
@@ -81,6 +81,7 @@ fun AppUpdateScreen(updater: AppUpdater, daily: Boolean, onDaily: (Boolean) -> U
                         if (state.checkedAt > 0) " Last checked ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(state.checkedAt))}." else ""
                 )
                 if (new != null) {
+                    if (new.isNear) Muted("A phone near you has it. No internet needed, but keep the phones close until it is here.")
                     if (new.notes.isNotBlank()) {
                         Text("What's new", style = MaterialTheme.typography.titleSmall)
                         Text(new.notes.lines().joinToString("\n") { if (it.startsWith("- ")) "• " + it.drop(2) else it }, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("update_notes"))
@@ -105,7 +106,7 @@ fun AppUpdateScreen(updater: AppUpdater, daily: Boolean, onDaily: (Boolean) -> U
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text("Tell me about new versions", style = MaterialTheme.typography.bodyLarge)
-                        Muted("Checks GitHub once a day and notifies you once for each version. Nothing about you or your plan is sent.")
+                        Muted("Checks GitHub once a day, and your family's phones when they are near (with nearby phones on), and notifies you once for each version. Nothing about you or your plan is sent.")
                     }
                     Switch(checked = daily, onCheckedChange = onDaily, modifier = Modifier.testTag("update_daily"))
                 }

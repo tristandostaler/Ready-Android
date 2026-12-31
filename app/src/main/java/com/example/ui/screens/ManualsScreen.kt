@@ -150,6 +150,8 @@ fun ManualsScreen(
     equipment: List<EquipmentOption>,
     isOnline: Boolean,
     hubConnected: Boolean,
+    /** Phones nearby that can give manuals this one does not have. */
+    phonesNear: Boolean = false,
     currency: String,
     fileStatus: Map<Long, FieldsteadRepository.HubFileInfo>,
     openManual: suspend (ReadyManual) -> Result<File>,
@@ -243,6 +245,8 @@ fun ManualsScreen(
             .distinct().filter { fileStatus[it.second]?.status != "missing" }
     }
     val unsaved = hubFiles.filter { it.first !in saved }
+    // Phones nearby give manuals, never receipts.
+    val savable = if (canUseHub) unsaved else if (hubConnected && phonesNear) unsaved.filter { it.first.startsWith("manual_") } else emptyList()
     KeepScreenOn(saving != null)
 
     Scaffold(
@@ -265,7 +269,7 @@ fun ManualsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else if (!isOnline) {
-                            Text("Offline: the files saved on this phone can be read and searched.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Offline: the files saved on this phone can be read and searched." + if (phonesNear) " Open another manual to get it from a phone nearby." else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { manualPicker.launch(arrayOf("application/pdf")) }, enabled = canUseHub) {
@@ -279,11 +283,11 @@ fun ManualsScreen(
                             Text("Saving ${saving.done + 1} of ${saving.total}: ${saving.name}", style = MaterialTheme.typography.bodySmall)
                             LinearProgressIndicator(progress = { saving.done.toFloat() / saving.total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
                             TextButton(onClick = onCancelSaveAll) { Text("Cancel") }
-                        } else if (unsaved.isNotEmpty() && canUseHub) {
-                            val size = unsaved.sumOf { fileStatus[it.second]?.size ?: 0L }
+                        } else if (savable.isNotEmpty()) {
+                            val size = savable.sumOf { fileStatus[it.second]?.size ?: 0L }
                             OutlinedButton(onClick = onSaveAll, modifier = Modifier.testTag("manuals_save_all")) {
                                 Icon(Icons.Filled.Download, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-                                Text("Save all for offline (${unsaved.size}${if (size > 0) " · ${fileSize(size)}" else ""})")
+                                Text("Save all for offline (${savable.size}${if (size > 0) " · ${fileSize(size)}" else ""})")
                             }
                         } else if (hubFiles.isNotEmpty()) {
                             Text(

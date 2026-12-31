@@ -125,6 +125,10 @@ class Nearby(
         @Volatile var gave = since
         fun isForeign(id: String) = open || id in foreign
         val control = ArrayDeque<ByteArray>()
+        /** Pieces of maps and files: sent when nothing else waits. */
+        val bulk = ArrayDeque<ByteArray>()
+        /** What it asked of [onSource] that is not answered yet. */
+        val pending = java.util.concurrent.atomic.AtomicInteger()
         /** What it asked for, and from where on. */
         val wants = HashMap<String, Int>()
         val wake = Channel<Unit>(Channel.CONFLATED)
@@ -135,6 +139,8 @@ class Nearby(
 
     /** Answers another phone of the family; null when this phone has nothing to say to it. Set while it stands in for the Hub. */
     @Volatile var onCall: (suspend (dev: String, ask: ByteArray) -> ByteArray?)? = null
+    /** Answers asks that start with [SOURCE]: maps and files for other phones ([com.example.data.repository.NearSources]). Its answers let everything else go first. */
+    @Volatile var onSource: (suspend (dev: String, ask: ByteArray) -> ByteArray?)? = null
     private val calls = java.util.concurrent.atomic.AtomicInteger()
 
     /** Asks the family's phone [dev]. Null without an answer: it left, does not answer such things, or is of an older version. */
@@ -148,8 +154,20 @@ class Nearby(
             return withTimeoutOrNull(timeoutMs) { got.await() }?.takeIf { it.isNotEmpty() }
         } catch (_: IOException) { return null } finally { p.answers.remove(n) }
     }
-    private fun sayAll(p: Peer, kind: Int, n: Int, b: ByteArray) {
-        for (from in 0..b.size step CHUNK) say(p, frame(kind) { writeInt(n); writeBoolean(from + CHUNK > b.size); write(b, from, minOf(CHUNK, b.size - from)) })
+    private fun sayAll(p: Peer, kind: Int, n: Int, b: ByteArray, bulk: Boolean = false) {
+        // Over Bluetooth in small ones, so that a message gets in between.
+        val chunk = if (bulk && p.stream.way == Way.WIFI) BULK_CHUNK else CHUNK
+        for (from in 0..b.size step chunk) say(p, frame(kind) { writeInt(n); writeBoolean(from + chunk > b.size); write(b, from, minOf(chunk, b.size - from)) }, bulk)
+    }
+
+    private suspend fun answer(p: Peer, n: Int, ask: ByteArray) {
+        val source = isSource(ask)
+        try {
+            // It asks for a few things at a time; one that asks for more gets nothing.
+            val busy = source && p.pending.incrementAndGet() > MOST_PENDING
+            val told = try { if (busy) null else (if (source) onSource else onCall)?.invoke(p.dev, ask) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            sayAll(p, REPLY, n, told ?: ByteArray(0), source)
+        } finally { if (source) p.pending.decrementAndGet() }
     }
 
     private val lock = Any()
@@ -225,7 +243,7 @@ class Nearby(
     private fun shelf(p: Peer, id: String): Pair<ParcelStore, Offer>? =
         parcels[id]?.takeIf { !p.open || others.fits(it) }?.let { parcels to it } ?: others[id]?.let { others to it }
 
-    private fun say(p: Peer, frame: ByteArray) { synchronized(lock) { p.control.addLast(frame) }; p.wake.trySend(Unit) }
+    private fun say(p: Peer, frame: ByteArray, bulk: Boolean = false) { synchronized(lock) { (if (bulk) p.bulk else p.control).addLast(frame) }; p.wake.trySend(Unit) }
 
     // ---------------- one connection ----------------
 
@@ -301,7 +319,7 @@ class Nearby(
 
     private suspend fun write(p: Peer) {
         while (true) {
-            val frame = synchronized(lock) { p.control.removeFirstOrNull() } ?: chunk(p)
+            val frame = synchronized(lock) { p.control.removeFirstOrNull() } ?: chunk(p) ?: synchronized(lock) { p.bulk.removeFirstOrNull() }?.also { onBusy() }
             if (frame != null) p.secure.send(frame)
             else if (withTimeoutOrNull(25_000) { p.wake.receive() } == null) p.secure.send(byteArrayOf(PING.toByte()))
         }
@@ -361,7 +379,7 @@ class Nearby(
                 val b = p.asks.getOrPut(n) { ByteArrayOutputStream() }
                 b.write(ByteArray(raw.available()).also(f::readFully))
                 if (b.size() > MOST_CALL || p.asks.size > 8) throw IOException("Too much")
-                if (last) { p.asks.remove(n); scope.launch(Dispatchers.IO) { sayAll(p, REPLY, n, try { onCall?.invoke(p.dev, b.toByteArray()) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: ByteArray(0)) } }
+                if (last) { p.asks.remove(n); scope.launch(Dispatchers.IO) { answer(p, n, b.toByteArray()) } }
             }
             REPLY -> if (!p.open) {
                 val n = f.readInt(); val last = f.readBoolean()
@@ -420,6 +438,11 @@ class Nearby(
         private const val ME = 1; private const val HAVE = 2; private const val WANT = 3; private const val DATA = 4; private const val GOT = 5; private const val PING = 6; private const val PONG = 7; private const val GONE = 8; private const val HAVE_FOREIGN = 9; private const val CALL = 10; private const val REPLY = 11
         private const val MOST_CALL = 32 * 1024 * 1024
         private const val CHUNK = 8192
+        private const val BULK_CHUNK = 32_768
+        private const val MOST_PENDING = 24
+        /** How asks for [onSource] start. Versions before 1.84 have no answer to them. */
+        val SOURCE = "RDYSRC01".toByteArray()
+        private fun isSource(b: ByteArray) = b.size > SOURCE.size && SOURCE.indices.all { b[it] == SOURCE[it] }
         /** The key of open connections. Everyone knows it: it only makes them look like the others. */
         private val OPEN = "Ready, phones of any family".toByteArray()
         private const val OTHERS_S = 2 * 86400L

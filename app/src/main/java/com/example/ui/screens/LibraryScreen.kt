@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import com.example.data.repository.NearSources
+import com.example.data.repository.NearItem
+import androidx.compose.foundation.lazy.LazyListScope
 import com.example.ui.components.rememberFilePicker
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -152,8 +156,8 @@ private class Deleting(val entries: List<ShelfEntry>, val phone: Boolean, val hu
 /** A download that waits for a yes, because it is large and the phone is on mobile data. */
 private class Asked(val title: String, val size: Long, val go: () -> Unit)
 
-/** Something of the web to look inside before downloading it, and how to download it from there. */
-private class Look(val title: String, val open: suspend () -> LibraryPreview, val get: (title: String) -> Unit)
+/** Something of the web or a nearby phone to look inside before downloading it, and how to download it from there. */
+private class Look(val title: String, val open: suspend () -> LibraryPreview, /** On a phone nearby, not on the web. */ val near: Boolean = false, val get: (title: String) -> Unit)
 
 /**
  * The Library: books, guides and offline sites to read without internet. It works without a Hub; with one, it also shows
@@ -174,11 +178,15 @@ fun LibraryScreen(
     startKey: String? = null,
     onStarted: () -> Unit = {},
     /** Shows a map of the library on the offline map, at a place found in it when there is one. False when it can't be shown there. */
-    onOpenMap: (LibraryItem, place: LibraryHit?) -> Boolean = { _, _ -> false }
+    onOpenMap: (LibraryItem, place: LibraryHit?) -> Boolean = { _, _ -> false },
+    /** What phones nearby have. */
+    near: NearSources? = null,
+    onOpenNearMap: (NearItem) -> Unit = {}
 ) {
     val mine by library.items.collectAsState()
     val hubItems by library.hubItems.collectAsState()
     val transfer by library.transfer.collectAsState()
+    val nearItems by remember(near) { near?.items ?: MutableStateFlow(emptyList()) }.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(startTab) }
     var openKey by rememberSaveable { mutableStateOf<String?>(null) }
     var openPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -257,7 +265,12 @@ fun LibraryScreen(
                 }
                 if (tab == 0) MyLibrary(
                     library, mine, hubItems, hubConnected, hubConnected && isOnline, act, ::open,
-                    onAdd = { picker.launch(arrayOf("*/*")) }, onMore = { tab = 1 }, onCopy = ::copyAll, onSend = ::sendAll, onToast = onToast
+                    onAdd = { picker.launch(arrayOf("*/*")) }, onMore = { tab = 1 }, onCopy = ::copyAll, onSend = ::sendAll, onToast = onToast,
+                    near = nearItems.filter { n -> mine.none { it.near == n.print } }, onNear = { n, save ->
+                        if (save) tryTo { library.saveFromNear(n) }
+                        else if (n.about.map != null) onOpenNearMap(n)
+                        else look = Look(n.about.title, { library.preview(n) }, near = true) { tryTo { library.saveFromNear(n) } }
+                    }
                 )
                 else GetMore(library, mine, hubItems, hubConnected && isOnline, isOnline, act, ::large, onAdd = { picker.launch(arrayOf("*/*")) }, tryTo = ::tryTo, onLook = { look = it })
             }
@@ -357,7 +370,7 @@ private fun PreviewItem(look: Look, onToast: (String) -> Unit, onClose: () -> Un
     val footer: @Composable () -> Unit = {
         HorizontalDivider()
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Preview from the internet, not saved" + (preview?.let { " · ${fileSize(it.size)}" } ?: ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            Text((if (look.near) "On a phone nearby, not saved" else "Preview from the internet, not saved") + (preview?.let { " · ${fileSize(it.size)}" } ?: ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
             Button(onClick = { val title = preview?.title.orEmpty(); onClose(); look.get(title) }, modifier = Modifier.testTag("preview_get")) { Text("Get") }
         }
     }
@@ -370,7 +383,7 @@ private fun PreviewItem(look: Look, onToast: (String) -> Unit, onClose: () -> Un
             text = {
                 if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error)
                 else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Opening it on its site. A large archive can take a few seconds.")
+                    Text(if (look.near) "Opening it on the other phone. Over Bluetooth this can take a while." else "Opening it on its site. A large archive can take a few seconds.")
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             },
@@ -388,7 +401,8 @@ private fun LibraryItem.about(): String = listOfNotNull(
 @Composable
 private fun MyLibrary(
     library: PhoneLibrary, mine: List<LibraryItem>, hubItems: List<LibraryItem>, hubConnected: Boolean, hubReady: Boolean, act: (suspend () -> String?) -> Unit,
-    open: (LibraryItem, LibraryHit?) -> Unit, onAdd: () -> Unit, onMore: () -> Unit, onCopy: (List<LibraryItem>) -> Unit, onSend: (List<LibraryItem>) -> Unit, onToast: (String) -> Unit
+    open: (LibraryItem, LibraryHit?) -> Unit, onAdd: () -> Unit, onMore: () -> Unit, onCopy: (List<LibraryItem>) -> Unit, onSend: (List<LibraryItem>) -> Unit, onToast: (String) -> Unit,
+    near: List<NearItem>, onNear: (NearItem, save: Boolean) -> Unit
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<LibraryHit>?>(null) }
@@ -459,7 +473,7 @@ private fun MyLibrary(
                     }
                 }
             }
-            if (all.isEmpty()) return@LazyColumn
+            if (all.isEmpty()) { nearShelf(near, onNear); return@LazyColumn }
             if (places) item(key = "where") {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Where.entries.forEach { w -> FilterChip(at == w, { where = w }, label = { Text("${w.label} · ${all.count(w.has)}") }, modifier = Modifier.testTag("library_where_${w.name}")) }
@@ -503,6 +517,7 @@ private fun MyLibrary(
                     onHold = { selecting = true; tick() }, onCopy = { onCopy(listOf(e.hub!!)) }, onSend = { onSend(listOf(e.phone!!)) }, onMore = { detail = e.key }
                 )
             }
+            if (!selecting) nearShelf(near, onNear)
         }
     }
 
@@ -559,6 +574,28 @@ private fun MyLibrary(
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } }
         )
+    }
+}
+
+/** Books, guides and maps that phones nearby have and this one has not. */
+private fun LazyListScope.nearShelf(items: List<NearItem>, onItem: (NearItem, save: Boolean) -> Unit) {
+    if (items.isEmpty()) return
+    item(key = "near") {
+        Column(Modifier.padding(top = 8.dp)) {
+            Text("On phones nearby", style = MaterialTheme.typography.titleMedium)
+            Text("Open them there, or copy them to this phone to keep them. No internet needed.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    items(items, key = { "near" + it.print }) { n ->
+        ReadyCard(onClick = { onItem(n, false) }, modifier = Modifier.fillMaxWidth().testTag("library_near_${n.print}")) {
+            Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("${KIND_ICONS[n.about.look].orEmpty()} ${n.about.title}", style = MaterialTheme.typography.titleSmall)
+                    Text(n.about.about() + if (n.phones.size > 1) " · ${n.phones.size} phones" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = { onItem(n, true) }, modifier = Modifier.testTag("library_near_save_${n.print}")) { Icon(Icons.Filled.Download, "Copy ${n.about.title} to this phone") }
+            }
+        }
     }
 }
 
@@ -841,7 +878,7 @@ private fun GetMore(
                         if (hub) act { library.hubDownload(a, title); "The Hub is downloading it" } else tryTo { library.download(a, title) }
                         address = ""
                     }
-                    Button(enabled = isOnline, onClick = { download() }) { Text("Download") }
+                    Button(enabled = isOnline || !hub && library.near?.around?.value?.isNotEmpty() == true, onClick = { download() }) { Text("Download") }
                     OutlinedButton(enabled = isOnline, onClick = { onLook(Look("Preview", { library.preview(a) }) { download(it) }) }, modifier = Modifier.testTag("library_preview_address")) { Text("Preview") }
                 }
             }

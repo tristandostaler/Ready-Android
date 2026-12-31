@@ -2418,12 +2418,24 @@ class FieldsteadViewModel(
         setRadio = { address, name -> themePreferences.setRadio(address, name); repository.messenger.kick() },
         setRoute = { themePreferences.setMessageRoute(it) },
         setNearRelay = { themePreferences.setNearRelay(it) },
+        setNearFiles = { themePreferences.setNearFiles(it) },
         setNearby = { bluetooth, wifi -> themePreferences.setNearby(bluetooth, wifi); repository.messenger.nearbyChanged() },
         onToast = ::postToast
     )
 
     val hubMaps: StateFlow<List<FieldsteadRepository.HubMap>> = repository.hubMaps
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Nearby phones as a source of maps and documents. */
+    val nearSources get() = repository.nearSources
+    /** Maps that only phones nearby have. */
+    val nearMaps: StateFlow<List<FieldsteadRepository.HubMap>> get() = repository.nearMaps
+
+    /** Copies a map or a book of a nearby phone to this one's library. */
+    fun saveFromNear(print: String) {
+        val item = nearSources.items.value.firstOrNull { it.print == print } ?: return postToast("The phone that has it is out of reach.")
+        try { library.saveFromNear(item); postToast("Getting “${item.about.title}”. It will be in the Library.") } catch (e: Exception) { postToast(e.message ?: "That did not work") }
+    }
 
     fun refreshHubMaps() {
         viewModelScope.launch { repository.refreshLocalMaps() }
