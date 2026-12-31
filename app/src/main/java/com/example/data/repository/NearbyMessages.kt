@@ -55,6 +55,8 @@ internal class NearbyMessages(
         fun small(f: MessageFile): Pair<String, ByteArray>?
         /** Nearby phones reach [name]. */
         fun met(name: String)
+        /** The parcel [id] is not to go out any more. */
+        fun withdraw(id: String)
         /** This phone has something that a radio may have to pass on. */
         suspend fun carry(p: Carried)
     }
@@ -124,7 +126,8 @@ internal class NearbyMessages(
             val body = NearBody.Message(m.from, m.time, m.text, f)
             // By its own time, so that every phone that packs it makes the same parcel. One that waited long gets its full week.
             val created = if (now() - m.time in 0..86_400) m.time else now()
-            var small: Carried? = null
+            var small: NearBody? = null
+            var sealed: NearBody.Box? = null
             val bytes = if (m.chat == Chats.FAMILY) Parcel.pack(family().unhex(), created, body) else {
                 // Until one of their phones is known, it waits.
                 val to = phones().filter { Chats.person(it.name) == m.chat && it.dev != dev }.sortedByDescending { it.at }.take(8).associate { it.dev to it.pub }
@@ -132,18 +135,42 @@ internal class NearbyMessages(
                 val without = air.without(m)
                 // Nobody on the way can make a picture smaller that they cannot see: a small copy goes along.
                 if (f != null && !without && f.mime.startsWith("image/") && f.content.size > MeshFiles.PICTURE_BYTES) air.small(m.file)?.let { (mime, b) ->
-                    small = own(Parcel.box(dev, s.name, pair, to, NearBody.Message(m.from, m.time, m.text, NearBody.Attached(f.name.substringBeforeLast('.') + ".webp", mime, f.tag, b))))
+                    small = Parcel.box(dev, s.name, pair, to, NearBody.Message(m.from, m.time, m.text, NearBody.Attached(f.name.substringBeforeLast('.') + ".webp", mime, f.tag, b)))
                 }
                 val box = Parcel.box(dev, s.name, pair, to, body, radio = !without && small == null)
-                Parcel.pack(family().unhex(), now(), box).also { air.carry(Carried(Parcel.id(it), it.size, now(), box)) }
+                sealed = box
+                Parcel.pack(family().unhex(), now(), box)
             }
-            // Before it is offered: it can be taken at once.
-            store.setParcel(m.id, Parcel.id(bytes))
-            nearby.add(bytes)
-            small?.let { air.carry(it) }
+            val more = synchronized(packing) {
+                // Another way was chosen, or it was deleted, while this was made.
+                if (store.byId(m.id)?.let { it.route == m.route && it.near == m.near } != true) return@synchronized null
+                // Before it is offered: it can be taken at once.
+                store.setParcel(m.id, Parcel.id(bytes))
+                nearby.add(bytes)
+                listOfNotNull(sealed?.let { Carried(Parcel.id(bytes), bytes.size, now(), it) }, small?.let { own(it) }?.also { c -> store["near_small"] = (smallCopies() + (m.id to c.id)).takeLast(50).joinToString("\n") { "${it.first} ${it.second}" } })
+            }
+            more?.forEach { air.carry(it) }
         }
         nearby.parcels.prune()
         for (m in store.waitingForNear()) if (m.nearId != null && nearby.parcels[m.nearId] == null) store.setNear(m.id, Sent.FAILED, "No phone of the family came near for a week.")
+    }
+
+    private val packing = Any()
+    /** Parcels with a small copy of a picture, by message. */
+    private fun smallCopies() = store["near_small"]?.split("\n").orEmpty().mapNotNull { l -> l.split(" ").takeIf { it.size == 2 }?.let { (m, p) -> m.toLongOrNull()?.let { it to p } } }
+
+    /** Another way for a message ([MessageStore.setRoute]). No phone that comes from now on gets a parcel that none has taken yet. */
+    fun reroute(id: Long, change: () -> Unit) {
+        synchronized(packing) {
+            val old = store.byId(id)?.nearId
+            change()
+            if (old != null && store.byId(id)?.nearId == null) {
+                val copies = smallCopies().filter { it.first == id }.map { it.second }
+                (copies + old).forEach { nearby.drop(it); air.withdraw(it) }
+                if (copies.isNotEmpty()) store["near_small"] = smallCopies().filter { it.first != id }.joinToString("\n") { "${it.first} ${it.second}" }
+            }
+        }
+        kick()
     }
 
     private fun own(b: NearBody) = Parcel.pack(family().unhex(), now(), b).let { nearby.add(it); Carried(Parcel.id(it), it.size, Parcel.created(it), b) }

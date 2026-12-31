@@ -123,6 +123,15 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     fun setHub(id: Long, s: Sent, error: String = "") = update(id, ContentValues().apply { put("hub", s.ordinal); put("error", error) })
     fun setMesh(id: Long, s: Sent, error: String = "") = update(id, ContentValues().apply { put("mesh", s.ordinal); put("error", error) })
     fun setNear(id: Long, s: Sent, error: String = "") = update(id, ContentValues().apply { put("near", s.ordinal); if (error.isNotEmpty()) put("error", error) })
+    /** Another way for a message of this phone. What has gone out already stays as it is; what waits or failed goes on by the chosen ways only. In one step, as it may be going out right now. */
+    fun setRoute(id: Long, route: String, hub: Boolean, mesh: Boolean, near: Boolean) {
+        fun way(column: String, on: Boolean) = "$column = CASE WHEN $column IN (${Sent.SENT.ordinal}, ${Sent.CONFIRMED.ordinal}) THEN $column ELSE ${(if (on) Sent.WAITING else Sent.NO).ordinal} END"
+        db.execSQL(
+            "UPDATE messages SET route = ?, error = '', ${way("hub", hub)}, ${way("mesh", mesh)}, ${way("near", near)}, near_id = CASE WHEN near IN (${Sent.SENT.ordinal}, ${Sent.CONFIRMED.ordinal}) THEN near_id END WHERE id = ?",
+            arrayOf<Any>(route, id)
+        )
+        changed()
+    }
     fun setParcel(id: Long, parcel: String?) = update(id, ContentValues().apply { put("near_id", parcel) })
     /** Another phone carries these parcels now. */
     fun nearTaken(parcels: List<String>) {

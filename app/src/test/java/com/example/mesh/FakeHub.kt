@@ -9,7 +9,7 @@ import java.net.InetSocketAddress
 /** The Hub's `server/messages.mjs`, as far as phones need it. */
 internal class FakeHub {
     val devices = LinkedHashMap<String, JSONObject>()
-    val messages = mutableListOf<JSONObject>()
+    val messages = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
     val files = HashMap<String, Pair<JSONObject, ByteArray>>()
     val people = LinkedHashMap<String, JSONObject>()
     val key = "11".repeat(16)

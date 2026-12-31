@@ -205,21 +205,48 @@ class Messenger(
     private suspend fun hasHub() = prefs.hasHub()
 
     private suspend fun put(chat: String, text: String, file: MessageFile?, route: Route) {
-        // While family sharing is off, what goes by radio or nearby phones waits for it.
         val s = prefs.get().chosen
+        val w = waysOf(chat, file, route, s)
+        val time = newTime()
+        store.add(
+            ChatMessage(
+                0, chat, MessageIds.uid(s.name, chat != Chats.FAMILY, time, file?.let { "file:${it.tag}" } ?: text), true, s.name, time, text, file,
+                hub = if (w.hub) Sent.WAITING else Sent.NO, mesh = if (w.mesh) Sent.WAITING else Sent.NO, route = route.name, viaMesh = false, error = "", near = if (w.near) Sent.WAITING else Sent.NO
+            ), titleOf(chat)
+        )
+        kick()
+    }
+
+    private class Ways(val hub: Boolean, val mesh: Boolean, val near: Boolean)
+    /** What [route] means now. While family sharing is off, what goes by radio or nearby phones waits for it: [s] is what was chosen. */
+    private suspend fun waysOf(chat: String, file: MessageFile?, route: Route, s: MessagingSettings): Ways {
         val byHub = Chats.onHub(chat) && route != Route.MESH && route != Route.NEARBY && hasHub()
         val byNear = nearFor(chat, route, s)
         // Without the Hub, Auto also uses the radio. What only the radio cannot carry goes by nearby phones.
         val byMesh = (route == Route.MESH || route == Route.BOTH && (s.radio.isNotEmpty() || !byHub && !byNear) || !byHub && route != Route.NEARBY && (s.radio.isNotEmpty() || !byNear)) &&
             (file == null || !byNear || runCatching { small(file) }.isSuccess)
-        val time = newTime()
-        store.add(
-            ChatMessage(
-                0, chat, MessageIds.uid(s.name, chat != Chats.FAMILY, time, file?.let { "file:${it.tag}" } ?: text), true, s.name, time, text, file,
-                hub = if (byHub) Sent.WAITING else Sent.NO, mesh = if (byMesh) Sent.WAITING else Sent.NO, route = route.name, viaMesh = false, error = "", near = if (byNear) Sent.WAITING else Sent.NO
-            ), titleOf(chat)
-        )
-        kick()
+        return Ways(byHub, byMesh, byNear)
+    }
+
+    /**
+     * Sends a message of this phone by another way than before. It stays the same message, so nobody has it twice. Where it waits or failed, it is taken back; what is out already stays out.
+     */
+    suspend fun sendBy(m: ChatMessage, route: Route): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(m.mine)
+            val s = prefs.get().chosen
+            val w = waysOf(m.chat, m.file, route, s)
+            if (m.file != null && w.mesh && !w.hub && !w.near) small(m.file) // says at once when it is too large
+            near.reroute(m.id) { store.setRoute(m.id, route.name, w.hub, w.mesh, w.near) }
+            if (store.byId(m.id)?.mesh == Sent.NO) { files.remove(m.id); paused.remove(m.id) }
+            tries.remove(m.id)
+            kick()
+        }.onFailure { if (it is CancellationException) throw it }
+    }
+    /** It did not work by radio. No matter when another way was chosen in the meantime. */
+    private fun meshFailed(m: ChatMessage, error: String) {
+        val now = store.byId(m.id) ?: return
+        if (now.route == Route.HUB.name || now.route == Route.NEARBY.name) { if (now.mesh != Sent.NO) store.setMesh(m.id, Sent.NO) } else store.setMesh(m.id, Sent.FAILED, error)
     }
 
     private fun nearFor(chat: String, route: Route, s: MessagingSettings) =
@@ -462,16 +489,19 @@ class Messenger(
         try {
             register(s)
             for (m in waiting) {
+                // Another way may have been chosen since.
+                fun waits() = store.byId(m.id)?.hub == Sent.WAITING
+                if (!waits()) continue
                 if (m.file != null && !store.file(m.file.tag).isFile) { store.setHub(m.id, Sent.FAILED, "The file is no longer on this phone"); continue }
                 try {
                     post(m, s)
                 } catch (e: ReadyApiException) {
                     if (e.statusCode == 409) { registered = ""; register(s); post(m, s) }
                     else if (failed(e)) throw e
-                    else { store.setHub(m.id, Sent.FAILED, e.message.orEmpty()); continue }
+                    else { if (waits()) store.setHub(m.id, Sent.FAILED, e.message.orEmpty()); continue }
                 }
                 store.setHub(m.id, Sent.CONFIRMED)
-                if (m.mine && m.route == Route.AUTO.name && m.mesh == Sent.NO && radioOn() && away(m.chat)) store.setMesh(m.id, Sent.WAITING)
+                if (m.mine && radioOn() && away(m.chat) && store.byId(m.id)?.let { it.route == Route.AUTO.name && it.mesh == Sent.NO } == true) store.setMesh(m.id, Sent.WAITING)
             }
             for (p in toRelay.values.toList()) {
                 val path = "/people/mesh-${MessageIds.hash(MessageIds.personKey(p.name))}"
@@ -746,6 +776,7 @@ class Messenger(
         override val on get() = radioOn()
         override suspend fun without(m: ChatMessage) = m.route == Route.NEARBY.name || prefs.get().chosen.radio.isNotEmpty() && keyOf(m.chat) != null
         override fun small(f: MessageFile) = runCatching { this@Messenger.small(f) }.getOrNull()
+        override fun withdraw(id: String) { air.heard(id); loads.remove(id.take(8)) }
         override fun met(name: String) { metNear[MessageIds.personKey(name)] = System.currentTimeMillis() }
         override suspend fun carry(p: NearbyMessages.Carried) {
             if (!radioOn() || p.size > MeshFiles.MAX_BYTES) return
@@ -876,7 +907,7 @@ class Messenger(
         val plain = m.text.toByteArray().size
         try {
             if (toChannel(m.chat)) {
-                val to = slotOf(s, m.chat) ?: run { store.setMesh(m.id, Sent.FAILED, NO_CHANNEL); return }
+                val to = slotOf(s, m.chat) ?: run { meshFailed(m, NO_CHANNEL); return }
                 val done = if (pack) sendChannelMessage(s, to, m.text, m.time) || (m.chat != Chats.FAMILY && plain <= channelRoom(s)).also { if (it) s.sendChannelText(to, m.text, m.time) }
                 else (plain <= channelRoom(s)).also { if (it) s.sendChannelText(to, m.text, m.time) }
                 if (done) { store.setMesh(m.id, Sent.SENT); return }
@@ -888,17 +919,17 @@ class Messenger(
                 val t = if (pack && packed.toByteArray().size <= MeshProtocol.MAX_TEXT) packed else m.text.takeIf { (!pack || !Chats.onHub(m.chat)) && plain <= MeshProtocol.MAX_TEXT }
                 if (t != null) {
                     val ok = s.sendDirect(key, t, m.time) { store.setMesh(m.id, Sent.SENT) }
-                    store.setMesh(m.id, if (ok) Sent.CONFIRMED else Sent.FAILED, if (ok) "" else UNCONFIRMED)
+                    if (ok) store.setMesh(m.id, Sent.CONFIRMED) else meshFailed(m, UNCONFIRMED)
                     return
                 }
             }
-            if (!Chats.onHub(m.chat)) { store.setMesh(m.id, Sent.FAILED, "Too long for MeshCore"); return }
+            if (!Chats.onHub(m.chat)) { meshFailed(m, "Too long for MeshCore"); return }
             prepare(s, m)
-        } catch (e: MeshRefused) { store.setMesh(m.id, Sent.FAILED, e.message.orEmpty()) }
+        } catch (e: MeshRefused) { meshFailed(m, e.message.orEmpty()) }
     }
 
     /** They have no radio of their own. What nearby phones carry reaches them by another one ([takeLoad]). */
-    private fun noRadio(m: ChatMessage) { if (m.near != Sent.NO) store.setMesh(m.id, Sent.NO) else store.setMesh(m.id, Sent.FAILED, "${titleOf(m.chat)} has no MeshCore radio that this phone knows.") }
+    private fun noRadio(m: ChatMessage) { if (m.near != Sent.NO) store.setMesh(m.id, Sent.NO) else meshFailed(m, "${titleOf(m.chat)} has no MeshCore radio that this phone knows.") }
 
     private fun roomInFamily(s: MeshSession) = if (s.takesData) MeshProtocol.MAX_CHANNEL_DATA else MeshFiles.textRoom(channelRoom(s))
     private fun meshFile(m: ChatMessage, name: String) = if (m.file == null) MeshFile(m.uid.take(8), m.time, name, "", MeshFiles.LONG_TEXT, m.text.toByteArray())
@@ -906,14 +937,14 @@ class Messenger(
 
     /** Cuts a file, or a text too long for one message, into pieces. */
     private suspend fun prepare(s: MeshSession, m: ChatMessage) {
-        if (files[m.id]?.left?.isNotEmpty() == true) return
+        if (files[m.id]?.left?.isNotEmpty() == true || store.byId(m.id)?.mesh != Sent.WAITING) return
         paused.remove(m.id)?.let { files[m.id] = it; return }
         if (m.route == Route.AUTO.name && m.hub == Sent.CONFIRMED && !away(m.chat)) { store.setMesh(m.id, Sent.NO); return }
         if (!toChannel(m.chat) && keyOf(m.chat) == null) { noRadio(m); return }
         try {
             val pieces = MeshFiles.cut(mcmp, meshFile(m, prefs.get().name), if (toChannel(m.chat)) roomInFamily(s) else MeshFiles.TEXT_ROOM)
             files[m.id] = OutFile(pieces, TreeSet(pieces.indices.toList()), pieces.size)
-        } catch (e: IllegalArgumentException) { store.setMesh(m.id, Sent.FAILED, "Too large for MeshCore") } catch (e: IOException) { store.setMesh(m.id, Sent.FAILED, e.message.orEmpty()) }
+        } catch (e: IllegalArgumentException) { meshFailed(m, "Too large for MeshCore") } catch (e: IOException) { meshFailed(m, e.message.orEmpty()) }
     }
 
     private suspend fun sendPiece(s: MeshSession, m: ChatMessage) {
@@ -921,7 +952,7 @@ class Messenger(
         val i = f.left.first()
         if (toChannel(m.chat)) {
             val to = slotOf(s, m.chat)
-            if (to == null) { store.setMesh(m.id, Sent.FAILED, NO_CHANNEL); files.remove(m.id); return }
+            if (to == null) { meshFailed(m, NO_CHANNEL); files.remove(m.id); return }
             toFamily(s, f.pieces[i], to)
             f.left.remove(i)
             // Kept for a while, for whoever missed a piece.
@@ -929,10 +960,10 @@ class Messenger(
         } else {
             val key = keyOf(m.chat)
             if (key == null) { noRadio(m); files.remove(m.id); return }
-            val ok = try { s.addPerson(key, titleOf(m.chat)); s.sendDirect(key, MeshFiles.text(f.pieces[i]), newTime()) } catch (e: MeshRefused) { store.setMesh(m.id, Sent.FAILED, e.message.orEmpty()); files.remove(m.id); return }
+            val ok = try { s.addPerson(key, titleOf(m.chat)); s.sendDirect(key, MeshFiles.text(f.pieces[i]), newTime()) } catch (e: MeshRefused) { meshFailed(m, e.message.orEmpty()); files.remove(m.id); return }
             if (ok) { f.left.remove(i); if (f.left.isEmpty()) { store.setMesh(m.id, Sent.CONFIRMED); files.remove(m.id) } }
             // What was confirmed is not sent again at the next try, as long as the app runs.
-            else { store.setMesh(m.id, Sent.FAILED, UNCONFIRMED); paused[m.id] = f; files.remove(m.id) }
+            else { meshFailed(m, UNCONFIRMED); paused[m.id] = f; files.remove(m.id) }
         }
         showProgress(null)
     }
