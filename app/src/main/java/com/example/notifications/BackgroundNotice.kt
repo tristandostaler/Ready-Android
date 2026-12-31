@@ -39,7 +39,7 @@ object BackgroundNotice {
 
     const val ID = 4105
     const val CHANNEL_ID = "ready_background"
-    /** Each service had its own before 1.85. */
+    /** Each service had its own before 1.86. */
     private val OLD_CHANNELS = listOf("ready_position_sharing", "ready_nearby_phones", "ready_mesh_connection", "ready_hub_alert_connection", "ready_share_nearby", "ready_stand_in")
 
     private val parts = sortedMapOf<Kind, Part>()
