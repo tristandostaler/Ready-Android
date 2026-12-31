@@ -451,6 +451,62 @@ class NearbyTest {
         assertEquals(listOf(Sent.FAILED, Sent.NO), r.chat().map { it.near })
     }
 
+    /** Chosen after it was sent: what waits is taken back, what is out stays, and it is one message everywhere. */
+    @Test
+    fun aSentMessageCanGoAnotherWay() = runBlocking {
+        val h = FakeHub().also { hub = it }
+        val air = FakeAir()
+        val a = Phone("Alex", h.url, h.key, radio = FakeRadio(air, "Alex", 1)); val b = Phone("Zoé", key = h.key); val c = Phone("Sam", key = h.key, near = false, radio = FakeRadio(air, "Sam", 2))
+        fun Phone.last(chat: String = Chats.FAMILY) = chat(chat).last()
+        fun Phone.ways(chat: String = Chats.FAMILY) = last(chat).let { listOf(it.hub, it.mesh, it.near) }
+
+        // Nobody is near: by the Hub instead. Who comes later does not get it from this phone.
+        a.m.sendText(Chats.FAMILY, "Meet at the bridge", Route.NEARBY)
+        until("packed") { a.last().nearId != null }
+        val parcel = a.last().nearId!!
+        a.m.sendBy(a.last(), Route.HUB).getOrThrow()
+        until("on the Hub") { a.ways() == listOf(Sent.CONFIRMED, Sent.NO, Sent.NO) }
+        assertNull(a.m.nearby.parcels[parcel])
+        val ab = meet(a, b)
+        until("in reach") { b.m.nearby.peers.value.isNotEmpty() }
+        delay(500)
+        assertEquals(emptyList<String>(), b.texts())
+        // By nearby phones after all, beside the Hub.
+        a.m.sendBy(a.last(), Route.NEARBY).getOrThrow()
+        until("near") { b.texts() == listOf("Meet at the bridge") && a.ways() == listOf(Sent.CONFIRMED, Sent.NO, Sent.SENT) }
+        assertEquals(a.last().uid, b.last().uid)
+        // It is out: another way does not take it back.
+        a.m.sendBy(a.last(), Route.MESH).getOrThrow()
+        assertEquals(listOf(Sent.CONFIRMED, Sent.WAITING, Sent.SENT), a.ways())
+        ab()
+
+        // The radio is not there yet: what waits for it goes by the Hub, and is never on the air.
+        a.m.sendText(Chats.FAMILY, "Bring water", Route.MESH)
+        a.m.sendBy(a.last(), Route.HUB).getOrThrow()
+        for (p in listOf(a, c)) { scope.launch { p.m.runRadio(200) }; until("radio") { p.m.radio.value.status == RadioState.Status.ON } }
+        until("by radio") { c.texts() == listOf("Meet at the bridge") }
+        until("both on the Hub") { h.messages.size == 2 }
+        delay(1000)
+        assertEquals(listOf("Meet at the bridge"), c.texts())
+        assertEquals(1, b.chat().size)
+
+        // To one person whose phone nobody met: by radio.
+        val sam = Chats.person("Sam")
+        until("Sam's radio") { a.store["people"].orEmpty().contains("Sam") }
+        a.m.sendText(sam, "Only for you", Route.NEARBY)
+        delay(200)
+        assertEquals(listOf(Sent.NO, Sent.NO, Sent.WAITING), a.ways(sam))
+        a.m.sendBy(a.last(sam), Route.MESH).getOrThrow()
+        until("to Sam") { c.texts(Chats.person("Alex")) == listOf("Only for you") && a.ways(sam) == listOf(Sent.NO, Sent.CONFIRMED, Sent.NO) }
+
+        // Too large for the radio: said at once, and it stays as it was.
+        val big = File(folder.root, "big.bin").apply { writeBytes(ByteArray(30_000).also { java.util.Random(3).nextBytes(it) }) }
+        a.m.sendFile(Chats.FAMILY, Uri.fromFile(big), Route.NEARBY).getOrThrow()
+        assertTrue(a.m.sendBy(a.last(), Route.MESH).isFailure)
+        assertEquals(listOf(Sent.NO, Sent.NO, Sent.WAITING), a.ways())
+        assertEquals(Route.NEARBY.name, a.last().route)
+    }
+
     private suspend fun Phone.where(name: String) = m.positions.first().find { it.name == name }
 
     @Test

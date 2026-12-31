@@ -271,6 +271,26 @@ class MessagesScreenTest {
     }
 
     @Test
+    fun aSentMessageGoesAnotherWay() {
+        val m = phone(MutableStateFlow(MessagingSettings("Alex", "device-alex", nearBluetooth = true)), FakeRadio(air, "Alex radio", 1), hub = true)
+        runBlocking { m.sendText(Chats.FAMILY, "Meet at the bridge", Route.NEARBY) }
+        compose.setContent { FieldsteadTheme { MessagesScreen(m, true, emptyList(), MessagesActions(), {}) } }
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("chat_family").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("chat_family").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Meet at the bridge").fetchSemanticsNodes().isNotEmpty() }
+        // The list scrolls to it first.
+        Thread.sleep(300); compose.waitForIdle()
+        compose.onNodeWithText("Meet at the bridge").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("send_by_HUB").fetchSemanticsNodes().isNotEmpty() }
+        saveScreen(compose, "messages_send_by")
+        compose.onNodeWithTag("send_by_HUB").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("waiting for the Hub", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("send_by_HUB").assertDoesNotExist()
+        val sent = m.store.list(Chats.FAMILY, 10).single()
+        assertEquals(listOf(com.example.data.local.Sent.WAITING, com.example.data.local.Sent.NO, "HUB"), listOf(sent.hub, sent.near, sent.route))
+    }
+
+    @Test
     fun sendsPlacesAndReacts() {
         val mine = MutableStateFlow(MessagingSettings("Alex", "device-alex", "tcp:a:1", "", Route.MESH, Route.MESH))
         val a = phone(mine, FakeRadio(air, "Alex radio", 1), hub = false)
