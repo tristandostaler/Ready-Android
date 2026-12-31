@@ -332,6 +332,15 @@ class FieldsteadRepository(
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
+    /**
+     * Whether there is a network, asked again when there was none before. Android can say so for a moment, to an app in the background or between two networks,
+     * and does not always tell when that is over: without another look the app stayed offline until it was stopped.
+     */
+    private fun networkNow(): Boolean {
+        if (!_isNetworkOnline.value && checkCurrentNetwork()) _isNetworkOnline.value = true
+        return _isNetworkOnline.value
+    }
+
     /** On mobile data, or on a connection with a limit: large downloads ask first. */
     fun isMetered(): Boolean = runCatching { (appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered }.getOrDefault(false)
 
@@ -1260,7 +1269,7 @@ class FieldsteadRepository(
     // ---------------- Server Connection & Two-Way Sync Engine ----------------
 
     internal fun triggerAutoSyncIfOnline() {
-        if (!_isNetworkOnline.value) return
+        if (!networkNow()) return
         repoScope.launch {
             val cfg = themePreferences.getServerConfigSnapshot()
             if (cfg.isConfigured && cfg.autoSyncOnReconnect) {
@@ -1275,7 +1284,7 @@ class FieldsteadRepository(
 
     /** Asks the Hub whether it is there, and syncs when there is something to bring or get. */
     internal suspend fun reachHub(): Boolean {
-        if (!_isNetworkOnline.value || !themePreferences.getServerConfigSnapshot().isConfigured) return false
+        if (!networkNow() || !themePreferences.getServerConfigSnapshot().isConfigured) return false
         val rev = try {
             JSONObject(apiClient.getText(ensureFreshServerConfig(), saveCookie, "/api/changes")).optString("rev")
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { hubRev = ""; _hubAway.value = true; return false }
@@ -1295,7 +1304,8 @@ class FieldsteadRepository(
         while (true) {
             val cfg = themePreferences.getServerConfigSnapshot()
             var ok = true
-            if (cfg.isConfigured && cfg.autoSyncOnReconnect && _isNetworkOnline.value && !syncMutex.isLocked) {
+            val online = networkNow()
+            if (cfg.isConfigured && cfg.autoSyncOnReconnect && online && !syncMutex.isLocked) {
                 val rev = try {
                     val fresh = ensureFreshServerConfig()
                     JSONObject(apiClient.getText(fresh, { themePreferences.saveSessionCookie(it) }, "/api/changes")).optString("rev")
@@ -1850,7 +1860,7 @@ class FieldsteadRepository(
             if (!cfg.isConfigured) {
                 return@withContext Result.failure(IllegalStateException("No Ready server configured"))
             }
-            if (!_isNetworkOnline.value) {
+            if (!networkNow()) {
                 val pending = mutationDao.getAllOrdered().size
                 return@withContext Result.failure(
                     ReadyApiException(
@@ -3676,7 +3686,7 @@ class FieldsteadRepository(
     }
 
     private val hubAccess = object : HubVault.Hub {
-        override suspend fun reachable() = _isNetworkOnline.value && themePreferences.getServerConfigSnapshot().isConfigured
+        override suspend fun reachable() = networkNow() && themePreferences.getServerConfigSnapshot().isConfigured
         override suspend fun <T> call(request: suspend (ServerConfig) -> T): T = withHubSession(requireHub(), request)
         override suspend fun saveCookie(cookie: String) = themePreferences.saveSessionCookie(cookie)
     }

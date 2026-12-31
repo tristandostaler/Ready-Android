@@ -117,6 +117,23 @@ class SyncEditsTest {
         assertEquals("no conflicts", emptyList<Any>(), db.syncConflictDao().getAll())
     }
 
+    /** Android says for a moment that there is no network, as it does to an app in the background, and never that the same one is back. */
+    @Test
+    fun syncsAgainAfterAMomentWithoutNetwork() = runBlocking {
+        val cm = shadowOf(context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
+        val network = (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).activeNetwork!!
+        assertTrue(repo.syncNow().isSuccess)
+        cm.setDefaultNetworkActive(false)
+        cm.networkCallbacks.forEach { it.onLost(network) }
+        assertFalse(repo.isNetworkOnline.value)
+        assertTrue(repo.syncNow().isFailure)
+        // Robolectric would tell the callbacks.
+        cm.networkCallbacks.toList().forEach { (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it) }
+        cm.setDefaultNetworkActive(true)
+        assertTrue(repo.syncNow().isSuccess)
+        assertTrue(repo.isNetworkOnline.value)
+    }
+
     @Test
     fun `a change made while the hub takes a new record is kept and sent`() = runBlocking {
         val id = add("tasks", "title" to "Fill the tank", "notes" to "")

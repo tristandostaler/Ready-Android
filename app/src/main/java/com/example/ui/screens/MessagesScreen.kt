@@ -346,7 +346,7 @@ private fun ChatList(
         item(key = Chats.FAMILY) { ChatRow(family, "Family", "Everyone", Icons.Filled.Group, ReadyTone.ACCENT) { onOpen(Chats.FAMILY) } }
         val me = Chats.person(s.name)
         val persons = (people.map { Chats.person(it.name) to it.name } + chats.filter { it.chat.startsWith("p:") }.map { it.chat to it.title }).distinctBy { it.first }.filter { it.first != me }
-            .map { (c, n) -> (chats.find { it.chat == c } ?: ChatInfo(c, n, null, 0, true)) to n }.sortedWith(compareByDescending<Pair<ChatInfo, String>> { it.first.last?.time ?: 0 }.thenBy { it.second })
+            .map { (c, n) -> (chats.find { it.chat == c } ?: ChatInfo(c, n, null, 0, true)) to n }.sortedWith(compareByDescending<Pair<ChatInfo, String>> { it.first.last?.time ?: 0L }.thenBy { it.second })
         items(persons, key = { it.first.chat }) { (c, n) ->
             val p = people.find { Chats.person(it.name) == c.chat }
             ChatRow(c, n, if (peers.any { Chats.person(it.name) == c.chat }) "Nearby now" else if (p?.radio != null) "Has a MeshCore radio" else if (hubConfigured) "Through the Hub" else "Through nearby phones", Icons.Filled.Person, ReadyTone.BLUE) { onOpen(c.chat) }

@@ -257,6 +257,18 @@ class MessagesScreenTest {
         assertEquals(1, a.store.chats().sumOf { it.unread })
     }
 
+    /** One person was written to and the other never: 1.82 and before closed here. */
+    @Test
+    fun listsPeopleWithAndWithoutMessages() {
+        val m = phone(MutableStateFlow(MessagingSettings("Alex", "device-alex")), FakeRadio(air, "Alex radio", 1), hub = true)
+        m.store["people"] = """[{"name":"Mia"},{"name":"Sam"},{"name":"Zoé"}]"""
+        runBlocking { m.sendText(Chats.person("Sam"), "On my way", Route.HUB) }
+        compose.setContent { FieldsteadTheme { MessagesScreen(m, true, emptyList(), MessagesActions(), {}) } }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("You: On my way").fetchSemanticsNodes().isNotEmpty() }
+        val tops = listOf("Sam", "Mia", "Zoé").map { compose.onNodeWithTag("chat_${Chats.person(it)}").fetchSemanticsNode().positionInRoot.y }
+        assertEquals("the latest conversation first, then by name", tops.sorted(), tops)
+    }
+
     @Test
     fun sendsPlacesAndReacts() {
         val mine = MutableStateFlow(MessagingSettings("Alex", "device-alex", "tcp:a:1", "", Route.MESH, Route.MESH))

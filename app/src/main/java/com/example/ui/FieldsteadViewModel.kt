@@ -2411,7 +2411,7 @@ class FieldsteadViewModel(
     val messenger get() = repository.messenger
     /** Conversations with something unread, the latest first. Channels of strangers on the radio do not count. */
     val unreadChats: StateFlow<List<com.example.data.local.ChatInfo>> = repository.messenger.chats
-        .map { all -> all.filter { it.unread > 0 && !it.chat.startsWith("c:") }.sortedByDescending { it.last?.time ?: 0 } }
+        .map { all -> all.filter { it.unread > 0 && !it.chat.startsWith("c:") }.sortedByDescending { it.last?.time ?: 0L } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val messagesActions = com.example.ui.screens.MessagesActions(
         setName = { val old = themePreferences.getMessaging().name; themePreferences.setMessagingName(it); repository.messenger.renamed(old, it); repository.messenger.kick(); repository.messenger.refresh() },
