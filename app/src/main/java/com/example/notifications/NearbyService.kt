@@ -1,9 +1,5 @@
 package com.example.notifications
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -11,11 +7,6 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import androidx.core.app.NotificationCompat
-import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
-import com.example.MainActivity
-import com.example.R
 import com.example.data.local.ThemePreferences
 import com.example.data.repository.FieldsteadRepository
 import com.example.nearby.NearBluetooth
@@ -23,7 +14,6 @@ import com.example.nearby.NearPeer
 import com.example.nearby.NearSupport
 import com.example.nearby.NearWifi
 import com.example.nearby.Way
-import com.example.ui.ROUTE_MESSAGES
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,7 +44,7 @@ class NearbyService : Service() {
         val location = Build.VERSION.SDK_INT in Build.VERSION_CODES.Q..Build.VERSION_CODES.S_V2 && NearSupport.allowed(this, Way.WIFI)
         val type = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) 0 else ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or if (location) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
         // Refused when Android does not allow a start now; opening the app starts it again.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(SEARCHING), type) }.isFailure) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !BackgroundNotice.start(this, BackgroundNotice.Kind.NEARBY, type, SEARCHING)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -66,7 +56,7 @@ class NearbyService : Service() {
             nearby.onBusy = { wakeLock.acquire(10_000L) }
             launch {
                 nearby.peers.map(::text).distinctUntilChanged().collect { t ->
-                    runCatching { (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION_ID, notification(t)) }
+                    BackgroundNotice.update(this@NearbyService, BackgroundNotice.Kind.NEARBY, t)
                 }
             }
             // What the Hub has is for those around as well, and what they say for the Hub.
@@ -97,36 +87,11 @@ class NearbyService : Service() {
     override fun onDestroy() {
         scope.cancel()
         if (wakeLock.isHeld) wakeLock.release()
+        BackgroundNotice.stop(this, BackgroundNotice.Kind.NEARBY)
         super.onDestroy()
     }
 
-    private fun notification(text: String): Notification {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Nearby phones", NotificationManager.IMPORTANCE_MIN).apply {
-                    description = "Shown while Ready looks for your family's phones. You can hide it; messages have their own category."
-                    setShowBadge(false)
-                }
-            )
-        }
-        val open = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(ReadyReminderScheduler.EXTRA_START_ROUTE, ROUTE_MESSAGES)
-        }
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Nearby phones")
-            .setContentText(text)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(PendingIntent.getActivity(this, NOTIFICATION_ID, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-            .build()
-    }
-
     companion object {
-        private const val CHANNEL_ID = "ready_nearby_phones"
-        private const val NOTIFICATION_ID = 4107
         private const val SEARCHING = "Looking for your family's phones"
 
         /** Starts or stops the service to match the settings. */
@@ -134,7 +99,7 @@ class NearbyService : Service() {
             val app = context.applicationContext
             val intent = Intent(app, NearbyService::class.java)
             val s = ThemePreferences(app).getMessaging()
-            if (s.near && s.ready) runCatching { ContextCompat.startForegroundService(app, intent) } else runCatching { app.stopService(intent) }
+            if (s.near && s.ready) BackgroundNotice.launch(app, BackgroundNotice.Kind.NEARBY, intent) else runCatching { app.stopService(intent) }
         }
     }
 }

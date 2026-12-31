@@ -89,6 +89,10 @@
                 android:resource="@xml/usb_radios" />
         </activity-alias>
 
+        <receiver
+            android:name=".notifications.BackgroundNoticeSwiped"
+            android:exported="false" />
+
         <service
             android:name=".notifications.HubAlertService"
             android:exported="false"

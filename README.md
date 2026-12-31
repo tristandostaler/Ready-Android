@@ -100,6 +100,9 @@ This works through the Hub, by radio and from phone to phone, and the MeshCore O
 **Notifications** (version 1.71 or later): a phone tells you of new messages, also with the app closed and reminders off. By radio and nearby phones they come at once. Through the Hub, a closed app looks about every
 15 minutes; turn on **Settings → Reminders & notifications → Instant alerts** to get them within seconds. What you have not read is also on the dashboard, and a dot on **More** says that something waits.
 
+**One notification for what runs in the background** (version 1.85 or later): sharing your position, the radio, nearby phones, instant alerts, Share nearby and standing in for the Hub share a single notification; open it out to see each. On Android 14 or later you can
+swipe it away: it stays away until you turn on something else or Android restarts the app. To never see it, turn off **Running in the background** in Android's notification settings for Ready.
+
 **Radio settings** (version 1.68 or later): once the radio is connected, **Messages → Radio and family channel → Radio settings** shows its frequency and the like, and changes them.
 
 - **Off-grid 433, 869 and 918** are MeshCore's settings for places without repeaters: each radio passes on what it hears by itself, even without its phone. The radio needs recent

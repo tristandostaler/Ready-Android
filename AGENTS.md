@@ -147,6 +147,8 @@ Everything is under `app/src/main/java/com/example/`.
   Positions from the Hub (`fromHub`) and the radio are passed on there too, under an id made from the name. One from the Hub ends once a newer answer of the Hub lacks that person; `forHub` stays as the sender chose.
   "Where I am" in a message is separate: it is sent once, only when the user taps it and sends the message, as an ordinary place by the way chosen for messages.
   Never send a position by a way the user did not choose, also when the chosen one is not there (`Route.canShare`).
+- **One notification for all foreground services** (`BackgroundNotice`): they share its number, so never call `startForeground` or `notify` for one of them elsewhere, and start them through `BackgroundNotice.launch`. A new service gets a `Kind` there.
+  Android shows the notification again on every `startForeground` and `notify`, also after the user swiped it away: that is why a service that runs already does not repeat it.
 - **Family sharing off** (`FamilySharing`, `setFamilySharing` in the repository) is one switch over the position, the radio and nearby phones. The choices stay stored; `messaging` and `positionSharing` only hide them, so whatever
   connects or sends sees none. Show and plan with `MessagingSettings.chosen`, never connect with it. The radio and nearby phones stay a few seconds more (`LEAVING`) to tell that the position is no longer shared. Something new that shares with the family in the background belongs under this switch.
 - **From nearby phones to the radio** (`AirRelay`): under the name and time of who wrote it, so that it is the same message everywhere. Only what the writer allows (`NearBody.Position.radio`), after a random wait, and not when another radio was first.
