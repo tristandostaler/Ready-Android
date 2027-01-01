@@ -78,7 +78,7 @@ class ReadyPortsTest {
         val csv = ReadyChirp.export(listOf(ch))
         assertEquals(
             "Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq,cToneFreq,DtcsCode,DtcsPolarity,RxDtcsCode,CrossMode,Mode,TStep,Skip,Power,Comment,URCALL,RPT1CALL,RPT2CALL,DVCODE\r\n" +
-                "0,GMRS20,462.675000,,0.000000,TSQL,141.3,141.3,023,NN,023,Tone->Tone,NFM,5.00,,,family · check-in,,,,\r\n",
+                "1,GMRS20,462.675000,,0.000000,TSQL,141.3,141.3,023,NN,023,Tone->Tone,NFM,5.00,,,family · check-in,,,,\r\n",
             csv
         )
         val back = ReadyChirp.parse(csv)

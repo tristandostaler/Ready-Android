@@ -82,13 +82,13 @@ object ReadyChirp {
 
     private fun dcs(n: Int?): String = (n?.takeIf { it > 0 } ?: 23).toString().padStart(3, '0')
 
-    /** The channel plan as a CHIRP CSV file (CRLF line endings, as CHIRP writes them). */
+    /** The channel plan as a CHIRP CSV file (CRLF line endings, as CHIRP writes them). Channels are numbered from 1: many radios have no channel 0. */
     fun export(channels: List<ReadyRadioChannel>): String {
         val lines = mutableListOf(COLUMNS.joinToString(","))
         channels.forEachIndexed { i, c ->
             val tone = String.format(Locale.US, "%.1f", c.tone?.takeIf { it > 0 } ?: 88.5)
             val values = mapOf(
-                "Location" to i, "Name" to c.name.take(16), "Frequency" to String.format(Locale.US, "%.6f", c.mhz),
+                "Location" to i + 1, "Name" to c.name.take(16), "Frequency" to String.format(Locale.US, "%.6f", c.mhz),
                 "Duplex" to c.duplex.takeIf { it in DUPLEX }.orEmpty(), "Offset" to String.format(Locale.US, "%.6f", c.offsetMhz),
                 "Tone" to c.toneMode.takeIf { it in TONE_MODES }.orEmpty(), "rToneFreq" to tone, "cToneFreq" to tone,
                 "DtcsCode" to dcs(c.dtcs), "DtcsPolarity" to "NN", "RxDtcsCode" to dcs(c.dtcs), "CrossMode" to "Tone->Tone",
