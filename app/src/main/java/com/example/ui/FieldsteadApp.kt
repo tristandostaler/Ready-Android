@@ -92,6 +92,7 @@ import com.example.data.local.HouseholdSettings
 import com.example.data.model.InventoryStatus
 import com.example.data.model.ReadyDashboardMetrics
 import com.example.ui.components.ReadyBadge
+import com.example.ui.components.ReadyIconTile
 import com.example.ui.components.readyAmbientBackground
 import com.example.ui.components.ReadyTone
 import com.example.ui.components.SyncStatusBadge
@@ -1641,7 +1642,7 @@ private fun ReadyTabSlot(
  * More page ([readyMenuGroups]); the assistant has its own button at the bottom instead of a row.
  */
 @Composable
-private fun ReadyDesktopSidebar(
+internal fun ReadyDesktopSidebar(
     householdSettings: HouseholdSettings,
     customizeSettings: CustomizeSettings = CustomizeSettings(),
     currentRoute: String,
@@ -1730,15 +1731,16 @@ private fun ReadyDesktopSidebar(
                                     .background(if (active) statusColors.accentSoft else Color.Transparent)
                                     .selectable(selected = active) { onNavigate(link.route) }
                                     .testTag("sidebar_${link.route}")
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = link.icon,
-                                    contentDescription = null,
-                                    tint = if (active) MaterialTheme.colorScheme.primary else statusColors.textSecondary,
-                                    modifier = Modifier.size(18.dp)
+                                ReadyIconTile(
+                                    icon = link.icon,
+                                    tone = link.tone,
+                                    size = 28.dp,
+                                    iconSize = 16.dp,
+                                    cornerRadius = 8.dp
                                 )
                                 Text(
                                     text = link.label,

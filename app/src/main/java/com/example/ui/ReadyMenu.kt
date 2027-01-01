@@ -69,7 +69,8 @@ data class ReadyMenuItem(
 
 /**
  * The app's menu, in the Hub's order. The phone's More page and the tablet's sidebar both draw this list, so that they
- * always offer the same pages under the same names.
+ * always offer the same pages under the same names and colours. The Hub's menu (`NAV` in `client/src/App.tsx`) has the
+ * same tones: change both.
  */
 fun readyMenuGroups(
     customize: CustomizeSettings,
