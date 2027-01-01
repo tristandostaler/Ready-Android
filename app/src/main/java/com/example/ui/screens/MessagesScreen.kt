@@ -552,6 +552,10 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
                     reactions[m.id]?.groupBy { it.emoji }?.forEach { (e, who) -> Text("$e ${who.joinToString { it.from }}") }
                     if (canReact(m)) QuickEmojis(reactions[m.id]?.find { it.mine }?.emoji) { react(m, it) }
                     m.file?.let { Text("${it.name} · ${fileSize(it.size)}") }
+                    if (m.mine && onHub && routes.any { it.name != m.route } && (m.file == null || m.file.have > 0)) SendBy(m, routes) { r ->
+                        chosen = null
+                        scope.launch { messenger.sendBy(m, r).onFailure { actions.onToast(it.message ?: "It could not be sent that way") } }
+                    }
                 }
             },
             confirmButton = {
@@ -569,6 +573,15 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
             }
         }
     }
+}
+
+/** Another way for a message that was sent already. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SendBy(m: ChatMessage, routes: List<Route>, onPick: (Route) -> Unit) = Column {
+    Text("Send it by", style = MaterialTheme.typography.labelLarge)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { for (r in routes) FilterChip(m.route == r.name, { onPick(r) }, { Text(r.label) }, Modifier.testTag("send_by_${r.name}")) }
+    Text("Where it still waits, it is taken back. Nobody gets it twice.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable

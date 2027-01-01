@@ -1,10 +1,6 @@
 package com.example.notifications
 
 import android.annotation.SuppressLint
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -16,19 +12,13 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import androidx.core.app.NotificationCompat
-import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import androidx.core.location.LocationListenerCompat
-import com.example.MainActivity
-import com.example.R
 import com.example.data.local.PhonePosition
 import com.example.data.local.ThemePreferences
 import com.example.data.repository.FieldsteadRepository
 import com.example.data.repository.PeoplePositions
 import com.example.data.repository.PositionFix
 import com.example.data.repository.Route
-import com.example.ui.ROUTE_MAPS
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -63,7 +53,7 @@ class PositionShareService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
         // Refused when Android restarts the service without "all the time" access; opening the app starts it again.
-        if (runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(), type) }.isFailure) {
+        if (!BackgroundNotice.start(this, BackgroundNotice.Kind.POSITION, type, "Your family can see where this phone is. Tap to open the map and stop.")) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -120,37 +110,11 @@ class PositionShareService : Service() {
         runCatching { (getSystemService(Context.LOCATION_SERVICE) as? LocationManager)?.removeUpdates(listener) }
         scope.cancel()
         if (wakeLock.isHeld) wakeLock.release()
+        BackgroundNotice.stop(this, BackgroundNotice.Kind.POSITION)
         super.onDestroy()
     }
 
-    private fun notification(): Notification {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Sharing my position", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Shown while this phone shares its position with your family."
-                    setShowBadge(false)
-                }
-            )
-        }
-        val open = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(ReadyReminderScheduler.EXTRA_START_ROUTE, ROUTE_MAPS)
-        }
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Sharing your position")
-            .setContentText("Your family can see where this phone is. Tap to open the map and stop.")
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setOngoing(true)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setContentIntent(PendingIntent.getActivity(this, NOTIFICATION_ID, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-            .build()
-    }
-
     companion object {
-        private const val CHANNEL_ID = "ready_position_sharing"
-        private const val NOTIFICATION_ID = 4105
-
         /** On, and there is a way to send that the user allows: a Hub, a radio or nearby phones. */
         private suspend fun wanted(prefs: ThemePreferences) = prefs.getPositionSharing().on &&
             prefs.getMessaging().let { it.positions.canShare(prefs.getServerConfigSnapshot().isConfigured, it.radio.isNotEmpty(), it.near) }
@@ -162,7 +126,7 @@ class PositionShareService : Service() {
             val prefs = ThemePreferences(app)
             val wanted = wanted(prefs) && PhonePosition.allowed(app)
             if (!wanted) runCatching { app.stopService(intent) }
-            else if (onScreen || PhonePosition.allowedInBackground(app)) runCatching { ContextCompat.startForegroundService(app, intent) }
+            else if (onScreen || PhonePosition.allowedInBackground(app)) BackgroundNotice.launch(app, BackgroundNotice.Kind.POSITION, intent)
         }
     }
 }
