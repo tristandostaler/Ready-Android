@@ -4367,13 +4367,75 @@ class FieldsteadRepository(
         }
     }
 
-    /** Copies the Hub's tiles of an online map that are not on this phone yet. Returns how many came. */
-    suspend fun copyHubTiles(source: String, onProgress: (done: Int, total: Int) -> Unit): Int = withContext(Dispatchers.IO) {
-        refreshHubTiles()
-        val list = hubTileLists[source] ?: throw IllegalStateException("The Hub is out of reach, or has nothing saved of this map")
-        val wanted = list.missingIn(mapTileDir(source))
-        try { getHubTiles(source, wanted) { onProgress(it, wanted.size) } } finally { countHubTiles() }
+    private val _nearTiles = MutableStateFlow<Map<String, TileList.Status>>(emptyMap())
+    /** What phones nearby have saved of each online map, by its key, and this phone has not. */
+    val nearTiles: StateFlow<Map<String, TileList.Status>> = _nearTiles.asStateFlow()
+
+    /** What phones nearby have of an online map that is not here, and how large a tile is there. */
+    private suspend fun missingFromPhones(near: NearSources, source: String): Pair<List<Tile>, Long> {
+        val lists = near.lists(source)
+        val count = lists.sumOf { it.tiles.size.toLong() }
+        val missing = lists.flatMap { it.tiles }.distinct().filter { (z, x, y) -> !mapTileFile(source, z, x, y).exists() }
+        return missing to (if (count == 0L) 0 else lists.sumOf { it.bytes } / count)
     }
+
+    /** Asks the phones around what they have saved of the online maps. */
+    suspend fun refreshNearTiles(): Unit = withContext(Dispatchers.IO) {
+        val near = nearIfAny()
+        _nearTiles.value = if (near == null) emptyMap() else OnlineMaps.ALL.mapNotNull { m ->
+            val (missing, each) = missingFromPhones(near, m.key)
+            val only = missing.count { (z, x, y) -> hubTileLists[m.key]?.savedAt(z, x, y) == null }
+            if (missing.isEmpty()) null else m.key to TileList.Status(missing.size, missing.size * each, only, only * each)
+        }.toMap()
+    }
+
+    /** [near]: how many of the [saved] tiles phones nearby gave. */
+    data class CopiedTiles(val saved: Int, val near: Int)
+
+    /**
+     * Copies what the Hub and phones nearby have saved of an online map and this phone has not, from all of them at once. Nothing is asked of the map's service, by
+     * the other phones neither. Fails when something is still missing because one of them went away; what came stays.
+     */
+    suspend fun copySavedTiles(source: String, onProgress: (done: Int, total: Int) -> Unit): CopiedTiles = withContext(Dispatchers.IO) {
+        refreshHubTiles()
+        val near = nearIfAny()
+        val list = hubTileLists[source]
+        if (list == null && near == null) throw IllegalStateException("The Hub and the phones nearby are out of reach, or have nothing saved of this map")
+        fun isMissing(t: Tile) = !mapTileFile(source, t.first, t.second, t.third).exists()
+        val onHub = list?.missingIn(mapTileDir(source)).orEmpty()
+        val onPhones = near?.let { missingFromPhones(it, source).first }.orEmpty()
+        val wanted = (onHub + onPhones).distinct()
+        val fromPhones = java.util.concurrent.atomic.AtomicInteger()
+        val fromHub = java.util.concurrent.atomic.AtomicInteger()
+        fun tell() = onProgress(minOf(fromPhones.get() + fromHub.get(), wanted.size), wanted.size)
+        try {
+            val problem = kotlinx.coroutines.coroutineScope {
+                if (near != null && onPhones.isNotEmpty()) launch {
+                    for (part in onPhones.chunked(NEAR_TILES_AT_ONCE)) near.tiles(source, part.filter(::isMissing), far = false, many = true) { t, n ->
+                        if (isMissing(t)) { HubTiles.save(mapTileFile(source, t.first, t.second, t.third), n.bytes, n.savedAt); fromPhones.incrementAndGet(); tell() }
+                    }
+                }
+                // The Hub begins at the other end, so that they meet.
+                try {
+                    for (part in onHub.asReversed().chunked(HUB_TILES_AT_ONCE)) {
+                        val need = part.filter(::isMissing)
+                        if (need.isEmpty()) continue
+                        fromHub.addAndGet(getHubTiles(source, need) { })
+                        tell()
+                    }
+                    null
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { e }
+            }
+            val left = wanted.count(::isMissing)
+            if (left > 0 && problem != null) throw problem
+            if (left > 0 && onPhones.any(::isMissing)) throw IllegalStateException("A phone nearby went out of reach")
+            CopiedTiles(wanted.size - left, minOf(fromPhones.get(), wanted.size - left))
+        } finally {
+            countHubTiles()
+            repoScope.launch { refreshNearTiles() }
+        }
+    }
+    private val NEAR_TILES_AT_ONCE = 3_000
 
     /** Gets tiles from the Hub, many in one request. Those it no longer has are skipped. */
     private suspend fun getHubTiles(source: String, wanted: List<Triple<Int, Int, Int>>, onProgress: (Int) -> Unit): Int {
@@ -4544,8 +4606,8 @@ class FieldsteadRepository(
         }
     }
 
-    /** [saved]: how many tiles are on the phone. [refused]: stopped early, because the map service kept refusing. */
-    data class SavedTiles(val saved: Int, val refused: Boolean)
+    /** [saved]: how many tiles are on the phone. [refused]: stopped early, because the map service kept refusing. [near]: how many phones nearby gave. */
+    data class SavedTiles(val saved: Int, val refused: Boolean, val near: Int = 0)
 
     /**
      * Saves tiles for offline use, [SAVE_DOWNLOADS] at a time. Stops when the map service refuses [OnlineMaps.REFUSALS_LIMIT] in a row.
@@ -4559,11 +4621,12 @@ class FieldsteadRepository(
         val real = if (last == null) tiles else tiles.map { (z, x, y) -> (z - last).coerceAtLeast(0).let { up -> Triple(z - up, x shr up, y shr up) } }.distinct()
         val online = _isNetworkOnline.value
         val had = java.util.concurrent.atomic.AtomicInteger()
+        val gave = java.util.concurrent.atomic.AtomicInteger()
         fun tell() = onProgress((had.incrementAndGet() * (tiles.size.toLong()) / real.size).toInt())
         suspend fun fromPhones(which: List<Triple<Int, Int, Int>>, far: Boolean, most: Int) = withContext(Dispatchers.IO) {
             near.tiles(nearName(source), which, far, many = true, most = most) { (z, x, y), t ->
                 val f = mapTileFile(source, z, x, y)
-                if (!f.exists()) { HubTiles.save(f, t.bytes, t.savedAt); tell() }
+                if (!f.exists()) { HubTiles.save(f, t.bytes, t.savedAt); gave.incrementAndGet(); tell() }
             }
         }
         suspend fun missing() = withContext(Dispatchers.IO) { real.filter { (z, x, y) -> !mapTileFile(source, z, x, y).exists() } }
@@ -4582,7 +4645,7 @@ class FieldsteadRepository(
         }
         withContext(Dispatchers.IO) { countHubTiles() }
         onProgress(tiles.size)
-        return result.copy(saved = withContext(Dispatchers.IO) { tiles.count { (z, x, y) -> isMapTileCached(source, z, x, y) } })
+        return result.copy(saved = withContext(Dispatchers.IO) { tiles.count { (z, x, y) -> isMapTileCached(source, z, x, y) } }, near = gave.get())
     }
 
     /** From the Hub and the map's service. Those that came in between by another way are not asked for. */

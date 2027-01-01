@@ -2447,16 +2447,23 @@ class FieldsteadViewModel(
     val hubTiles: StateFlow<Map<String, com.example.data.repository.HubTiles.Status>> = repository.hubTiles
     fun hubHasTile(source: String, z: Int, x: Int, y: Int): Boolean = repository.hubHasTile(source, z, x, y)
 
-    /** Copies all the Hub has of an online map to this phone. */
+    /** What phones nearby have saved of each online map and this one has not. */
+    val nearTiles: StateFlow<Map<String, com.example.data.repository.TileList.Status>> = repository.nearTiles
+    fun refreshNearTiles() { viewModelScope.launch { repository.refreshNearTiles() } }
+
+    /** Copies all that the Hub and phones nearby have saved of an online map to this phone. */
     fun copyHubTiles(source: String, onProgress: (Int, Int) -> Unit) {
         viewModelScope.launch {
             var total = 0
-            runCatching { repository.copyHubTiles(source) { done, all -> total = all; onProgress(done, all) } }
-                .onSuccess { postToast(if (it == 0) "Everything the Hub has of this map is already on this phone" else "Copied $it map tiles from the Hub. They work offline.") }
+            runCatching { repository.copySavedTiles(source) { done, all -> total = all; onProgress(done, all) } }
+                .onSuccess { (saved, near) -> postToast(if (saved == 0) "All that is saved of this map elsewhere is already on this phone" else "Copied $saved map tiles${fromPhones(saved, near)}. They work offline.") }
                 .onFailure { postToast("${it.message ?: "The copy stopped"}. What came is kept: copy again to get the rest.") }
             onProgress(total, total)
         }
     }
+
+    /** Where [saved] tiles came from, when phones nearby gave some. */
+    private fun fromPhones(saved: Int, near: Int) = if (near == 0) "" else if (near >= saved) " from phones nearby" else ", $near of them from phones nearby"
 
     /** MBTiles files added on this phone. */
     val localMaps: StateFlow<List<FieldsteadRepository.HubMap>> = repository.localMaps
@@ -2497,14 +2504,14 @@ class FieldsteadViewModel(
     /** Saves every tile of an area for offline use (capped; the map services forbid bulk downloads). */
     fun downloadMapArea(source: String, tiles: List<Triple<Int, Int, Int>>, onProgress: (Int, Int) -> Unit) {
         viewModelScope.launch {
-            val (saved, refused) = repository.saveMapTiles(source, tiles) { done ->
+            val (saved, refused, near) = repository.saveMapTiles(source, tiles) { done ->
                 if (done % 10 == 0 || done == tiles.size) onProgress(done, tiles.size)
             }
             if (refused) onProgress(tiles.size, tiles.size) // stopped early: nothing more is coming
             val missing = tiles.size - saved
             postToast(
                 if (refused && missing > 0) "Saved $saved map tiles, then stopped: the map service is refusing more for now. Wait a few hours, then save the area again to get the rest."
-                else if (missing == 0) "Saved $saved map tiles for offline use"
+                else if (missing == 0) "Saved $saved map tiles for offline use${fromPhones(saved, near)}"
                 else "Saved $saved map tiles; $missing could not be downloaded. Save the area again to retry them."
             )
         }

@@ -21,6 +21,7 @@ import com.example.data.repository.PhoneLibrary
 import com.example.data.repository.Pieces
 import com.example.data.repository.Print
 import com.example.data.repository.Swarm
+import com.example.data.repository.TileList
 import com.example.data.repository.WebPieces
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
@@ -101,6 +102,7 @@ class NearSourcesTest {
             override suspend fun items() = books
             override suspend fun hasTile(map: String, z: Int, x: Int, y: Int) = tiles.containsKey("$map/$z/$x/$y")
             override suspend fun tile(map: String, z: Int, x: Int, y: Int) = tiles["$map/$z/$x/$y"]?.also { got.incrementAndGet() }
+            override suspend fun tileList(map: String) = tiles.keys.filter { it.startsWith("$map/") }.map { k -> k.split('/').drop(1).map(String::toInt).let { (z, x, y) -> Triple(z, x, y) } }.sortedWith(TileList.ORDER).let { TileList(it, it.size * 17L) }
             override suspend fun farTile(map: String, z: Int, x: Int, y: Int, many: Boolean) = farTiles["$map/$z/$x/$y"]?.also { fetched.incrementAndGet() }
         })
     }
@@ -328,6 +330,47 @@ class NearSourcesTest {
 
     // ---- With the library and the maps of the app ----
 
+    @Test
+    fun aListOfTilesIsSmallAndGivenInParts() = runBlocking {
+        val all = ((0 until 5).flatMap { x -> (0 until 1000).map { Triple(14, 100 + x, it) } } + (0 until 50).map { Triple(15, it, 7 * it) }).sortedWith(TileList.ORDER)
+        val (whole, end) = TileList.pack(all, 0, 1_000_000)
+        assertEquals(all.size, end)
+        assertEquals(55 * 11, whole.size)
+        assertEquals(all, TileList.unpack(whole, 1_000_000))
+        val (first, next) = TileList.pack(all, 0, 40)
+        assertEquals(3000, next)
+        assertEquals(all, TileList.unpack(first, 1_000_000) + TileList.unpack(TileList.pack(all, next, 1_000_000).first, 1_000_000))
+        // A few bytes that stand for more than is allowed, and a tile that can't be.
+        assertEquals(0, TileList.unpack(whole, 10).size)
+        assertTrue(runCatching { TileList.unpack(byteArrayOf(2, 0, 0, 0, 9, 0, 0, 0, 0, 0, 1), 10) }.isFailure)
+        // What is in a folder, without what is half there.
+        val dir = folder.newFolder()
+        fun put(path: String, size: Int) = File(dir, path).apply { parentFile!!.mkdirs(); writeBytes(ByteArray(size)) }
+        put("3/2/10.tile", 1); put("3/2/2.tile", 5); put("3/2/4.tile.x.part", 9); put("3/2/5.tile", 9); put("3/1/1.tile", 0)
+        // Only 8 rows at zoom 3.
+        assertEquals(listOf(Triple(3, 2, 2), Triple(3, 2, 5)), TileList.of(dir, gaps = false).tiles)
+        assertEquals(listOf(Triple(3, 1, 1), Triple(3, 2, 2), Triple(3, 2, 5)) to 14L, TileList.of(dir, gaps = true).let { it.tiles to it.bytes })
+        // From one that shares nothing, or nothing of the kind.
+        val me = Phone("me"); val a = Phone("a")
+        for (i in 0 until 30) a.tiles["osm/12/1/$i"] = picture(i)
+        together(me, a)
+        assertEquals(listOf(30), me.near.lists("osm").map { it.tiles.size })
+        assertTrue("only online maps", me.near.lists("hub1").isEmpty())
+    }
+
+    @Test
+    fun saysWhereADownloadComesFrom() = runBlocking {
+        val file = random(4_000_000)
+        val me = Phone("me"); val a = Phone("a"); val b = Phone("b")
+        for (p in listOf(a, b)) { p.has["lib:7"] = Bytes(file, waitMs = 60); together(me, p) }
+        val seen = java.util.Collections.synchronizedSet(LinkedHashSet<Pair<Boolean, Int>>())
+        assertTrue(me.near.fetch(listOf("lib:7"), part(), own = { Bytes(file, waitMs = 60) }, onSources = { own, n -> seen += own to n }))
+        assertTrue("$seen", (true to 2) in seen)
+        seen.clear()
+        assertTrue(me.near.fetch(listOf("lib:7"), part(), onSources = { own, n -> seen += own to n }))
+        assertTrue("$seen", (false to 2) in seen && seen.none { it.first })
+    }
+
     private val noHub = object : HubVault.Hub {
         override suspend fun reachable() = false
         override suspend fun <T> call(request: suspend (ServerConfig) -> T): T = throw IllegalStateException("No Hub")
@@ -429,6 +472,19 @@ class NearSourcesTest {
             val r = repo.saveMapTiles("osm", (0 until 90).map { Triple(12, 100, it) }) { steps += it }
             assertEquals(80 to false, r.saved to r.refused)
             assertEquals(90, steps.last())
+            assertEquals("60 that it had, and 20 by its internet, but for the two that were looked at", 78, r.near)
+
+            // All that it has saved of a map, without asking it to use its internet.
+            for (i in 0 until 400) a.tiles["opentopo/13/${500 + i / 50}/${i % 50}"] = picture(i)
+            a.farTiles["opentopo/13/600/1"] = picture(1)
+            repo.refreshNearTiles()
+            assertEquals(mapOf("opentopo" to TileList.Status(400, 400 * 17L)), repo.nearTiles.value)
+            val went = java.util.Collections.synchronizedList(ArrayList<Pair<Int, Int>>())
+            assertEquals(FieldsteadRepository.CopiedTiles(400, 400), repo.copySavedTiles("opentopo") { d, t -> went += d to t })
+            assertEquals(400 to 400, went.last())
+            assertArrayEquals(picture(51).bytes, repo.mapTile("opentopo", 13, 501, 1))
+            until("nothing left to copy") { repo.nearTiles.value.isEmpty() }
+            assertEquals(0, repo.copySavedTiles("opentopo") { _, _ -> }.saved)
             assertEquals(0, internet.get())
         } finally { ThemePreferences(context).setNearby(bluetooth = false, wifi = false); db.close() }
     }

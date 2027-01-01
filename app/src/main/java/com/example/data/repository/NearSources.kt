@@ -89,6 +89,8 @@ class NearSources(
         suspend fun apps(): List<AppOffer> = emptyList()
         suspend fun hasTile(map: String, z: Int, x: Int, y: Int): Boolean
         suspend fun tile(map: String, z: Int, x: Int, y: Int): NearTile?
+        /** All that is saved here of an online map. */
+        suspend fun tileList(map: String): TileList = TileList(emptyList(), 0)
         /** Gets it from the Hub or the internet. [many]: a whole area is being saved. */
         suspend fun farTile(map: String, z: Int, x: Int, y: Int, many: Boolean): NearTile?
     }
@@ -147,6 +149,13 @@ class NearSources(
                 val map = allowedMap(q.getString("map"), own) ?: return null
                 val tiles = tiles(q)
                 StandInMessage(JSONObject().put("has", buildString { for ((z, x, y) in tiles) append(if (shelf.hasTile(map, z, x, y)) '1' else '0') }))
+            }
+            // Only what this phone has itself. Versions before 1.88 do not answer it.
+            "index" -> {
+                val map = q.getString("map").takeIf { OnlineMaps.byKey(it) != null } ?: return null
+                val all = shelf.tileList(map)
+                val (b, next) = TileList.pack(all.tiles, q.optInt("from").coerceAtLeast(0), MOST)
+                StandInMessage(JSONObject().put("count", all.tiles.size).put("bytes", all.bytes).put("next", next), b)
             }
             "tiles" -> giveTiles(q, allowedMap(q.getString("map"), own) ?: return null, own, hops, seen)
             "shelf" -> {
@@ -252,7 +261,9 @@ class NearSources(
      */
     suspend fun fetch(
         keys: List<String>, part: File, own: (suspend () -> Pieces)? = null, known: Long? = null, print: String? = null,
-        check: () -> Unit = {}, onSize: (Long, Pieces?) -> Unit = { _, _ -> }, onBytes: (Long) -> Unit = {}
+        check: () -> Unit = {}, onSize: (Long, Pieces?) -> Unit = { _, _ -> }, onBytes: (Long) -> Unit = {},
+        /** Where it comes from now: whether [own] gives, and how many phones. */
+        onSources: (own: Boolean, phones: Int) -> Unit = { _, _ -> }
     ): Boolean = coroutineScope {
         if (around.value.isEmpty()) return@coroutineScope false
         suspend fun opened(): Pair<Pieces, Print>? = own?.let { o ->
@@ -283,7 +294,8 @@ class NearSources(
         var got = from
         FileOutputStream(part, true).use { out ->
             val swarm = Swarm(ref.size, from, scope) { b -> out.write(b); got += b.size; onBytes(got) }
-            swarm.run(listOfNotNull(mine?.first, first), check = check) { add ->
+            fun tell() = swarm.sources().let { s -> onSources(s.any { it !is NearPieces }, s.filterIsInstance<NearPieces>().distinctBy { it.dev }.size) }
+            swarm.run(listOfNotNull(mine?.first, first), check = { check(); tell() }) { add ->
                 for (p in found) if (p.print() == ref) add(p)
                 // Others come and go.
                 while (true) {
@@ -342,6 +354,24 @@ class NearSources(
             if (left.isNotEmpty() && hops > 0) tiles(map, own, left.toList(), true, q.optBoolean("many"), devices().filter { it !in seen }, hops - 1, seen + devices()) { t, n -> give(t, n) }
         }
         StandInMessage(JSONObject(), synchronized(lock) { out.toByteArray() })
+    }
+
+    /** What each phone in reach has saved of an online map. Those with an older version of Ready are not in it. */
+    suspend fun lists(map: String): List<TileList> = coroutineScope {
+        devices().map { dev -> async {
+            val tiles = ArrayList<Tile>()
+            var bytes = 0L
+            try {
+                while (tiles.size < MOST_LISTED) {
+                    val a = ask(dev, false, JSONObject().put("op", "index").put("map", map).put("from", tiles.size), 30_000) ?: return@async null
+                    val got = TileList.unpack(a.data, MOST_LISTED - tiles.size)
+                    tiles += got
+                    bytes = a.json.optLong("bytes").coerceAtLeast(0)
+                    if (got.isEmpty() || a.json.optInt("next") != tiles.size || tiles.size >= a.json.optInt("count")) break
+                }
+            } catch (_: IOException) { return@async null }
+            TileList(tiles, bytes)
+        } }.awaitAll().filterNotNull()
     }
 
     /**
@@ -512,6 +542,8 @@ class NearSources(
         private const val MOST_TILES = 3_000
         private const val MOST_BATCH = 64
         private const val MOST_ITEMS = 500
+        /** Tiles of one map that a phone is believed to have. */
+        private const val MOST_LISTED = 500_000
         private const val MOST_APPS = 10
         private const val FAR_MS = 15_000L
         private const val ROUTE_NS = 300_000_000_000L

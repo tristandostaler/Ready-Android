@@ -89,6 +89,23 @@ class LibraryScreenTest {
     }
 
     @Test
+    fun whatTheHubAndAPhoneNearbyHaveIsOneItemWithBoth() {
+        fun item(id: Long, title: String, size: Long, hub: Boolean = false) = com.example.data.model.LibraryItem(id, title, "zim", name = "$title.zim", size = size, onHub = hub)
+        fun near(title: String, size: Long, n: Int, phones: Set<String> = setOf("a")) = com.example.data.repository.NearItem("$size-" + "%032x".format(n), item(0, title, size), phones)
+        val large = near("Wikipedia, renamed", 5_000_000, 1, setOf("a", "b")); val small = near("Other", 900, 2); val sameSmall = near("Notes", 900, 3)
+        val of = com.example.ui.screens.ShelfEntry.of(listOf(item(1, "Mine", 7_000_000)), listOf(item(2, "Wikipedia", 5_000_000, true), item(3, "Notes", 900, true), item(4, "Alone", 8_000_000, true)), listOf(large, small, sameSmall, near("Mine", 7_000_000, 4)))
+        assertEquals(listOf("Mine" to null, "Wikipedia" to large, "Notes" to sameSmall, "Alone" to null), of.map { it.main.title to it.near })
+        val copy = item(5, "x", 9).copy(hubId = 2)
+        fun says(own: Boolean, phones: Int, i: com.example.data.model.LibraryItem = copy) = com.example.ui.screens.comingFrom(i, PhoneLibrary.From(5, own, phones))
+        assertEquals("Copying from the Hub", com.example.ui.screens.comingFrom(copy, null))
+        assertEquals("Copying from the Hub", com.example.ui.screens.comingFrom(copy, PhoneLibrary.From(6, true, 3)))
+        assertEquals("Copying from the Hub and a phone nearby", says(true, 1))
+        assertEquals("Copying from 2 phones nearby", says(false, 2))
+        assertEquals("Copying from the internet and a phone nearby", says(true, 1, copy.copy(hubId = null)))
+        assertEquals("Downloading", says(true, 0, copy.copy(hubId = null)))
+    }
+
+    @Test
     fun whatPhonesNearbyHaveIsListedOpenedAndCopied() {
         val theirs = PhoneLibrary(context, scope, ReadyApiClient(), noHub, File(context.cacheDir, "theirs"))
         runBlocking { for (f in listOf("sample.zim", "book.epub")) theirs.import(Uri.fromFile(File(javaClass.getResource("/library/$f")!!.toURI())), false) }

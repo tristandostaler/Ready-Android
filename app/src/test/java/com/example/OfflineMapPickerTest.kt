@@ -108,7 +108,7 @@ class OfflineMapPickerTest {
                     onSaveWaypoint = {}, onSaveMeetingPoint = { _, _, _, _, _, _, _ -> },
                     onDeleteWaypoint = {}, onDeleteMeetingPoint = {},
                     geocode = { Result.success(emptyList()) }, onSetHome = { _, _ -> }, onToast = { toasts += it },
-                    near = com.example.ui.screens.NearOnMap(setOf("a")) { saved = it }
+                    near = com.example.ui.screens.NearOnMap(setOf("a"), mapOf("esri-dark" to com.example.data.repository.TileList.Status(300, 6_000_000))) { saved = it }
                 )
             }
         }
@@ -121,6 +121,9 @@ class OfflineMapPickerTest {
         compose.onNodeWithContentDescription("Remove Province").assertDoesNotExist()
         compose.onNodeWithContentDescription("Open Province by default").assertDoesNotExist()
         saveScreen(compose, "map_nearby_picker")
+        compose.onNodeWithText("On phones nearby: ", substring = true).assertExists()
+        compose.onNodeWithTag("map_copy_esri-dark").assertExists()
+        compose.onNodeWithTag("map_copy_osm").assertDoesNotExist()
         compose.onNodeWithTag("map_copy_near123-abc").performClick()
         assertEquals("123-abc", saved)
         compose.waitForIdle()
@@ -140,6 +143,16 @@ class OfflineMapPickerTest {
         // An area can be saved through the other phone. Last, as the test cannot close that dialog.
         compose.onNodeWithContentDescription("Save this area offline").performClick()
         assertTrue(toasts.toString(), toasts.isEmpty())
+    }
+
+    @Test
+    fun whatIsSavedElsewhereIsCountedOnce() {
+        val near = com.example.ui.screens.NearOnMap(setOf("a"), mapOf("osm" to com.example.data.repository.TileList.Status(300, 3000, 100, 1000)))
+        fun of(key: String, hub: HubTiles.Status?) = near.elsewhere(key, hub)?.let { Triple(it.tiles, it.bytes, it.where) }
+        assertEquals(Triple(600, 11_000L, "the Hub and phones nearby"), of("osm", HubTiles.Status(1000, 20_000, 500)))
+        assertEquals(Triple(300, 3000L, "phones nearby"), of("osm", HubTiles.Status(1000, 20_000, 0)))
+        assertEquals(Triple(500, 10_000L, "the Hub"), of("opentopo", HubTiles.Status(1000, 20_000, 500)))
+        assertEquals(null, of("opentopo", null))
     }
 
     @Test

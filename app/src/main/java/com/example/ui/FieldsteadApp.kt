@@ -1185,6 +1185,9 @@ fun FieldsteadApp(
                             val nearMaps by viewModel.nearMaps.collectAsStateWithLifecycle()
                             val phones by viewModel.nearSources.around.collectAsStateWithLifecycle()
                             val hubTiles by viewModel.hubTiles.collectAsStateWithLifecycle()
+                            val nearTiles by viewModel.nearTiles.collectAsStateWithLifecycle()
+                            // The Hub's list first: what it has too is not counted twice.
+                            LaunchedEffect(phones, hubTiles) { viewModel.refreshNearTiles() }
                             val online by viewModel.isOnline.collectAsStateWithLifecycle()
                             val defaultMap by viewModel.defaultMap.collectAsStateWithLifecycle()
                             val routes by viewModel.routes.collectAsStateWithLifecycle()
@@ -1229,7 +1232,7 @@ fun FieldsteadApp(
                                 waypoints = waypoints,
                                 hubMaps = hubMaps,
                                 localMaps = remember(localMaps, nearMaps) { localMaps + nearMaps },
-                                near = remember(phones) { com.example.ui.screens.NearOnMap(phones.map { it.dev }.toSet(), viewModel::saveFromNear) },
+                                near = remember(phones, nearTiles) { com.example.ui.screens.NearOnMap(phones.map { it.dev }.toSet(), nearTiles, viewModel::saveFromNear) },
                                 onImportLocalMap = viewModel::importLocalMap,
                                 onDeleteLocalMap = viewModel::deleteLocalMap,
                                 isTileCached = viewModel::isMapTileCached,

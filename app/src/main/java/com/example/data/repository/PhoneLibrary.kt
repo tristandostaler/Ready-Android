@@ -362,10 +362,10 @@ class PhoneLibrary(
     }
 
     /** Copies an item of the Hub to this phone. */
-    fun saveFromHub(h: LibraryItem): LibraryItem {
+    fun saveFromHub(h: LibraryItem, /** The same file on a phone nearby, which then gives it too, also when the Hub is out of reach. */ near: NearItem? = null): LibraryItem {
         same(copyOf(h))?.let { return it }
         checkRoom(h.size ?: 0)
-        return add(h.copy(id = 0, onHub = false, hubId = h.id, status = QUEUED, received = 0, sourceUrl = "", fulltext = "", progress = null, error = "", kind = "", favorite = false, hubMap = h.hubMap.takeIf { h.kind == "pdf" })).also { start() }
+        return add(h.copy(id = 0, onHub = false, hubId = h.id, status = QUEUED, received = 0, sourceUrl = "", fulltext = "", progress = null, error = "", kind = "", favorite = false, hubMap = h.hubMap.takeIf { h.kind == "pdf" }, near = near?.print.orEmpty())).also { start() }
     }
 
     /** Gets an item from phones nearby, and from the site it is from beside them. */
@@ -511,8 +511,15 @@ class PhoneLibrary(
 
     private fun namesOf(item: LibraryItem) = listOfNotNull("p:${item.near}".takeIf { item.near.isNotEmpty() }, item.hubId?.let { "lib:$it" }, "url:${item.sourceUrl}".takeIf { item.sourceUrl.startsWith("https://") && '?' !in item.sourceUrl && '@' !in item.sourceUrl /* it can hold a login */ })
 
+    /** Where the item [id] is coming from now: [own], the Hub or a site, and so many [phones] nearby. */
+    data class From(val id: Long, val own: Boolean, val phones: Int)
+    private val _from = MutableStateFlow<From?>(null)
+    val from: StateFlow<From?> = _from
+
+    private suspend fun fetchOnce(item: LibraryItem) = try { fetchFrom(item) } finally { _from.value = null }
+
     /** One try: from the Hub or the site, from phones nearby, or from all of them at once. */
-    private suspend fun fetchOnce(item: LibraryItem) {
+    private suspend fun fetchFrom(item: LibraryItem) {
         val near = near
         val names = namesOf(item)
         if (near == null || names.isEmpty()) return fetchAlone(item)
@@ -545,6 +552,7 @@ class PhoneLibrary(
                 try { checkRoom(size - partOf(item.id).length()) } catch (e: LibraryException) { throw Final(e.message!!) }
                 set(item.id) { it.copy(size = size, etag = (own as? WebPieces)?.etag.orEmpty(), error = "") }
             },
+            onSources = { own, phones -> _from.value = From(item.id, own, phones) },
             onBytes = { got -> if (got - shown > 500_000 || got < shown) { shown = got; set(item.id, save = false) { it.copy(received = got) } } }
         )
     }
@@ -554,6 +562,7 @@ class PhoneLibrary(
 
     /** One connection: goes on from where the part file stops. [stop] throws when it is to be ended. */
     private suspend fun fetchAlone(item: LibraryItem, stop: () -> Unit = {}) {
+        _from.value = From(item.id, own = true, phones = 0)
         val part = partOf(item.id)
         dir.mkdirs()
         val at = part.length()

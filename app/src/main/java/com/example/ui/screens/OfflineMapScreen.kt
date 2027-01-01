@@ -117,6 +117,8 @@ import com.example.data.model.ReadyPlanSettings
 import com.example.data.model.ReadyRoute
 import com.example.data.model.ReadyWaypoint
 import com.example.data.repository.FieldsteadRepository
+import com.example.data.repository.HubTiles
+import com.example.data.repository.TileList
 import com.example.data.repository.PersonPosition
 import com.example.data.repository.SharedPlace
 import kotlinx.coroutines.CancellationException
@@ -457,8 +459,26 @@ private fun OpenPdfOnPosition(
     }
 }
 
-/** The [phones] around that can give maps, and how to copy one of theirs to this phone. */
-data class NearOnMap(val phones: Set<String> = emptySet(), val save: (print: String) -> Unit = {}) {
+/** The [phones] around that can give maps, what they have saved of the online maps ([tiles]), and how to copy a map file of theirs to this phone. */
+data class NearOnMap(val phones: Set<String> = emptySet(), val tiles: Map<String, TileList.Status> = emptyMap(), val save: (print: String) -> Unit = {}) {
+    /** What of an online map is saved elsewhere and not here: how many tiles, about how large, and [where]. */
+    internal class Elsewhere(val tiles: Int, val bytes: Long, val where: String)
+    internal fun elsewhere(key: String, hub: HubTiles.Status?): Elsewhere? {
+        val there = tiles[key]?.takeIf { it.missing > 0 }
+        val onHub = hub?.takeIf { it.count > 0 && it.missing > 0 }
+        return when {
+            onHub != null && there != null -> Elsewhere(onHub.missing + there.onlyThere, onHub.missingBytes + there.onlyThereBytes, "the Hub and phones nearby")
+            onHub != null -> Elsewhere(onHub.missing, onHub.missingBytes, "the Hub")
+            there != null -> Elsewhere(there.missing, there.missingBytes, "phones nearby")
+            else -> null
+        }
+    }
+    /** The same for the list of maps, one line for each place. */
+    internal fun about(key: String, hub: HubTiles.Status?): String = buildString {
+        if (hub != null && hub.count > 0) append(if (hub.missing == 0) "\nAll the Hub has of it is on this phone (${sizeLabel(hub.bytes)})" else "\nOn the Hub: ${sizeLabel(hub.missingBytes)} that is not on this phone")
+        tiles[key]?.takeIf { it.missing > 0 }?.let { append("\nOn phones nearby: ${sizeLabel(it.missingBytes)} that is not on this phone") }
+    }
+
     /** What to say over the map when it can't show everything. */
     internal fun notice(source: String, isOnline: Boolean, map: FieldsteadRepository.HubMap?): String? = when {
         source.startsWith("near") -> if (map == null) "The phone with this map is out of reach" else "From a phone nearby"
@@ -1281,16 +1301,10 @@ fun OfflineMapScreen(
     if (sheets.maps) {
         val choices = buildList {
             OnlineMaps.ALL.forEach { m ->
-                val hub = hubTiles[m.key]?.takeIf { it.count > 0 }
-                val onHub = when {
-                    hub == null -> ""
-                    hub.missing == 0 -> "\nAll the Hub has of it is on this phone (${sizeLabel(hub.bytes)})"
-                    else -> "\nOn the Hub: ${sizeLabel(hub.missingBytes)} that is not on this phone"
-                }
                 add(MapChoice(
-                    m.key, m.name, "${m.by} · ${m.about}$onHub",
+                    m.key, m.name, "${m.by} · ${m.about}${near.about(m.key, hubTiles[m.key])}",
                     onSelect = { source = m.key; sourcePicked = true; sheets.maps = false },
-                    onCopy = if (hub != null && hub.missing > 0 && progress?.let { (d, t) -> d < t } != true) ({ sheets.maps = false; sheets.copy = m.key }) else null
+                    onCopy = if (near.elsewhere(m.key, hubTiles[m.key]) != null && progress?.let { (d, t) -> d < t } != true) ({ sheets.maps = false; sheets.copy = m.key }) else null
                 ))
             }
             tileMaps.forEach { m ->
@@ -1375,15 +1389,16 @@ fun OfflineMapScreen(
     }
 
     sheets.copy?.let { key ->
-        val hub = hubTiles[key]
+        // What is offered may change or go while the question is open.
+        val there = remember(key) { near.elsewhere(key, hubTiles[key]) }
         ConfirmDialog(
-            title = "Copy \"${sourceLabel(key)}\" from the Hub?",
-            text = "Copies all the areas of this map that were saved in browsers and are not on this phone yet: about ${sizeLabel(hub?.missingBytes ?: 0L)}. They then work without internet and without the Hub. Keep the app open until it is done.",
+            title = "Copy \"${sourceLabel(key)}\" from ${there?.where}?",
+            text = "Copies all the areas of this map that are saved there and are not on this phone yet: about ${sizeLabel(there?.bytes ?: 0L)}. They then work without internet and without the Hub. Keep the app open until it is done.",
             button = "Copy",
             onDismiss = { sheets.copy = null }
         ) {
             sheets.copy = null
-            progress = 0 to (hub?.missing ?: 1)
+            progress = 0 to (there?.tiles ?: 1)
             onCopyHubTiles(key) { d, t ->
                 progress = d to t
                 if (d >= t) { missing.clear(); cacheVersion++ }

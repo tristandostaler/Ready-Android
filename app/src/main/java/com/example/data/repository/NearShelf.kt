@@ -124,6 +124,14 @@ internal class NearShelf(
         else here.tileFile(s, z, x, y).let { f -> try { NearTile(f.lastModified(), f.readBytes()).takeIf { f.isFile } } catch (_: java.io.IOException) { null } }
     }
 
+    private val lists = ConcurrentHashMap<String, Pair<Long, TileList>>()
+    private val listing = Mutex()
+    /** Kept for a minute: a long list is given in parts, and to several phones. */
+    override suspend fun tileList(map: String): TileList = listing.withLock {
+        lists[map]?.takeIf { System.nanoTime() - it.first < 60_000_000_000L }?.second
+            ?: withContext(Dispatchers.IO) { TileList.of(here.tileFile(map, 0, 0, 0).parentFile!!.parentFile!!.parentFile!!, OnlineMaps.byKey(map)?.hasGaps == true) }.also { lists[map] = System.nanoTime() to it }
+    }
+
     override suspend fun farTile(map: String, z: Int, x: Int, y: Int, many: Boolean): NearTile? {
         // Map files are here or not at all.
         if (map.startsWith("p:") || !here.isOnline() || many && here.isMetered()) return null

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
@@ -123,7 +124,7 @@ private val KIND_NAMES = mapOf("zim" to "Kiwix archive", "pdf" to "PDF", "epub" 
 private val LibraryItem.look: String get() = if (isMap) "map" else kind
 
 /** One line of the shelf: the same thing on this phone, on the Hub, or on both. */
-internal class ShelfEntry(val phone: LibraryItem?, val hub: LibraryItem?) {
+internal class ShelfEntry(val phone: LibraryItem?, val hub: LibraryItem?, /** The same file on phones nearby, while it is not complete on this one. */ val near: NearItem? = null) {
     val main: LibraryItem = phone ?: hub!!
     val key: String get() = main.key
     /** Complete on this phone. */
@@ -133,12 +134,17 @@ internal class ShelfEntry(val phone: LibraryItem?, val hub: LibraryItem?) {
     val canCopy: Boolean get() = phone == null && hub!!.isReady && hub.kind.isNotEmpty()
 
     companion object {
-        fun of(mine: List<LibraryItem>, hub: List<LibraryItem>): List<ShelfEntry> {
+        fun of(mine: List<LibraryItem>, hub: List<LibraryItem>, near: List<NearItem> = emptyList()): List<ShelfEntry> {
             val byId = hub.associateBy { it.id }
             val used = HashSet<Long>()
             val here = mine.map { p -> ShelfEntry(p, p.hubId?.let(byId::get)?.takeIf { (it.size == null || it.size == p.size) && used.add(it.id) }) }
-            return here + hub.filter { it.id !in used }.map { ShelfEntry(null, it) }
+            val all = here + hub.filter { it.id !in used }.map { ShelfEntry(null, it) }
+            return if (near.isEmpty()) all else all.map { e -> if (e.here) e else near.firstOrNull { same(e.main, it) }?.let { ShelfEntry(e.phone, e.hub, it) } ?: e }
         }
+
+        /** The Hub does not tell what is in a file. Two large ones of exactly the same size are the same; small ones need more. Copying compares them before it mixes them. */
+        private fun same(i: LibraryItem, n: NearItem): Boolean = i.near == n.print ||
+            i.size == n.size && (i.kind.isEmpty() || i.kind == n.about.kind) && (n.size > 1_000_000 || i.title == n.about.title || i.name.isNotEmpty() && i.name == n.about.name)
     }
 }
 
@@ -147,7 +153,8 @@ private enum class Where(val label: String, val has: (ShelfEntry) -> Boolean) {
     ALL("All", { true }),
     PHONE("Phone only", { !it.onHub }),
     BOTH("Both", { it.onHub && it.phone != null }),
-    HUB("Hub only", { it.phone == null })
+    HUB("Hub only", { it.phone == null }),
+    NEAR("Phones nearby", { it.near != null })
 }
 
 /** What is about to be deleted, and from where. */
@@ -213,9 +220,9 @@ fun LibraryScreen(
         if ((size ?: 0) > 50_000_000 && onMobileData()) asked = Asked(title, size!!, go) else go()
     }
     fun tryTo(action: () -> Unit) { try { action() } catch (e: Exception) { onToast(e.message ?: "That did not work") } }
-    fun copyToPhone(i: LibraryItem, open: Boolean, page: Int? = null) = large(i.title, i.size) { tryTo { val c = library.saveFromHub(i); if (open) { pageWhenReady = page; openWhenReady = c.id } } }
+    fun copyToPhone(i: LibraryItem, open: Boolean, page: Int? = null) = large(i.title, i.size) { tryTo { val c = library.saveFromHub(i, ShelfEntry.of(emptyList(), listOf(i), nearItems).first().near); if (open) { pageWhenReady = page; openWhenReady = c.id } } }
     fun nameOf(items: List<LibraryItem>) = items.singleOrNull()?.title ?: "${items.size} items"
-    fun copyAll(items: List<LibraryItem>) { if (items.isNotEmpty()) large(nameOf(items), items.sumOf { it.size ?: 0 }) { items.forEach { i -> tryTo { library.saveFromHub(i) } } } }
+    fun copyAll(items: List<LibraryItem>) { if (items.isNotEmpty()) large(nameOf(items), items.sumOf { it.size ?: 0 }) { ShelfEntry.of(emptyList(), items, nearItems).forEach { e -> tryTo { library.saveFromHub(e.hub!!, e.near) } } } }
     fun sendAll(items: List<LibraryItem>) { if (items.isNotEmpty()) large(nameOf(items), items.sumOf { it.size ?: 0 }) { library.send(items.map { it.id }) } }
 
     fun open(i: LibraryItem, hit: LibraryHit? = null) {
@@ -266,7 +273,7 @@ fun LibraryScreen(
                 if (tab == 0) MyLibrary(
                     library, mine, hubItems, hubConnected, hubConnected && isOnline, act, ::open,
                     onAdd = { picker.launch(arrayOf("*/*")) }, onMore = { tab = 1 }, onCopy = ::copyAll, onSend = ::sendAll, onToast = onToast,
-                    near = nearItems.filter { n -> mine.none { it.near == n.print } }, onNear = { n, save ->
+                    near = nearItems, onNear = { n, save ->
                         if (save) tryTo { library.saveFromNear(n) }
                         else if (n.about.map != null) onOpenNearMap(n)
                         else look = Look(n.about.title, { library.preview(n) }, near = true) { tryTo { library.saveFromNear(n) } }
@@ -415,17 +422,20 @@ private fun MyLibrary(
     var editing by remember { mutableStateOf<ShelfEntry?>(null) }
     var deleting by remember { mutableStateOf<Deleting?>(null) }
     val hubFree by library.hubFree.collectAsState()
-    val all = remember(mine, hubItems, bySize) {
-        ShelfEntry.of(mine, hubItems).sortedWith(if (bySize) compareByDescending { it.main.size ?: 0 } else compareBy({ !it.main.favorite }, { it.main.title.lowercase() }))
+    val all = remember(mine, hubItems, near, bySize) {
+        ShelfEntry.of(mine, hubItems, near).sortedWith(if (bySize) compareByDescending { it.main.size ?: 0 } else compareBy({ !it.main.favorite }, { it.main.title.lowercase() }))
     }
     // Places only matter with a Hub: without one, everything is on this phone.
     val places = hubConnected || hubItems.isNotEmpty()
-    val at = if (places) where else Where.ALL
+    // What only they have has its own part of the list.
+    val onlyNear = remember(all, near) { val known = all.mapNotNull { it.near?.print }.toSet() + all.mapNotNull { it.phone?.near }; near.filter { it.print !in known } }
+    val at = if (where == Where.NEAR) (if (near.isEmpty()) Where.ALL else where) else if (places) where else Where.ALL
     val categories = all.map { it.main.category }.filter { it.isNotBlank() }.distinct().sorted()
     val shown = all.filter { at.has(it) && (category.isEmpty() || it.main.category == category || category !in categories) }
     val chosen = shown.filter { it.key in ticked }
     fun leave() { selecting = false; ticked = emptySet() }
-    fun openEntry(e: ShelfEntry) = open(if (e.here) e.phone!! else e.hub?.takeIf { it.isReady } ?: e.main, null)
+    val nearHere = if (at == Where.ALL || at == Where.NEAR) onlyNear.filter { category.isEmpty() || category !in categories || it.about.category == category } else emptyList()
+    fun openEntry(e: ShelfEntry) = if (!e.here && e.near != null && !(hubReady && e.hub?.isReady == true)) onNear(e.near, false) else open(if (e.here) e.phone!! else e.hub?.takeIf { it.isReady } ?: e.main, null)
 
     BackHandler(selecting) { leave() }
     LaunchedEffect(query) {
@@ -473,10 +483,10 @@ private fun MyLibrary(
                     }
                 }
             }
-            if (all.isEmpty()) { nearShelf(near, onNear); return@LazyColumn }
-            if (places) item(key = "where") {
+            if (all.isEmpty()) { nearShelf(onlyNear, onNear); return@LazyColumn }
+            if (places || near.isNotEmpty()) item(key = "where") {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Where.entries.forEach { w -> FilterChip(at == w, { where = w }, label = { Text("${w.label} · ${all.count(w.has)}") }, modifier = Modifier.testTag("library_where_${w.name}")) }
+                    Where.entries.filter { if (it == Where.NEAR) near.isNotEmpty() else places || it == Where.ALL }.forEach { w -> FilterChip(at == w, { where = w }, label = { Text("${w.label} · ${all.count(w.has) + if (w == Where.ALL || w == Where.NEAR) onlyNear.size else 0}") }, modifier = Modifier.testTag("library_where_${w.name}")) }
                 }
             }
             if (categories.size > 1) item(key = "categories") {
@@ -500,13 +510,13 @@ private fun MyLibrary(
                     if (!selecting) TextButton(onClick = { selecting = true }, modifier = Modifier.testTag("library_select")) { Text("Select") }
                 }
             }
-            if (shown.isEmpty()) item(key = "none") {
+            if (shown.isEmpty() && nearHere.isEmpty()) item(key = "none") {
                 Text(
                     when (at) {
                         Where.PHONE -> "Nothing is only on this phone: the Hub has all of it."
                         Where.HUB -> "Nothing is only on the Hub: this phone has all of it."
                         Where.BOTH -> "Nothing is on both yet. Send something to the Hub, or copy something from it."
-                        Where.ALL -> "Nothing here."
+                        Where.ALL, Where.NEAR -> "Nothing here."
                     }, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -517,7 +527,7 @@ private fun MyLibrary(
                     onHold = { selecting = true; tick() }, onCopy = { onCopy(listOf(e.hub!!)) }, onSend = { onSend(listOf(e.phone!!)) }, onMore = { detail = e.key }
                 )
             }
-            if (!selecting) nearShelf(near, onNear)
+            if (!selecting) nearShelf(nearHere, onNear)
         }
     }
 
@@ -577,7 +587,7 @@ private fun MyLibrary(
     }
 }
 
-/** Books, guides and maps that phones nearby have and this one has not. */
+/** Books, guides and maps that only phones nearby have. */
 private fun LazyListScope.nearShelf(items: List<NearItem>, onItem: (NearItem, save: Boolean) -> Unit) {
     if (items.isEmpty()) return
     item(key = "near") {
@@ -630,6 +640,17 @@ private fun PhoneBadge(modifier: Modifier = Modifier) = ReadyBadge("On this phon
 @Composable
 private fun HubBadge(hubReady: Boolean, modifier: Modifier = Modifier) = ReadyBadge(if (hubReady) "On the Hub" else "On the Hub · not in reach", ReadyTone.BLUE, Icons.Filled.Dns, modifier)
 
+@Composable
+private fun NearBadge(near: NearItem, modifier: Modifier = Modifier) = ReadyBadge(if (near.phones.size > 1) "On ${near.phones.size} phones nearby" else "On a phone nearby", ReadyTone.ACCENT, Icons.Filled.Devices, modifier)
+
+/** What a download says of where it comes from. */
+internal fun comingFrom(i: LibraryItem, from: PhoneLibrary.From?): String {
+    val own = if (i.hubId != null) "the Hub" else "the internet"
+    val phones = from?.takeIf { it.id == i.id }?.phones ?: 0
+    val near = if (phones == 1) "a phone nearby" else "$phones phones nearby"
+    return if (phones == 0) (if (i.hubId != null) "Copying from the Hub" else "Downloading") else if (from!!.own) "Copying from $own and $near" else "Copying from $near"
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SelectionBar(
@@ -681,10 +702,11 @@ private fun ItemCard(
                 if (ticked == null) IconButton(onClick = onMore, modifier = Modifier.testTag("library_menu_${i.key}")) { Icon(Icons.Filled.MoreVert, "More for ${i.title}") } else Spacer(Modifier.width(12.dp))
             }
             // Where it is, and the way to the place where it is missing.
-            if (places) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (places || e.near != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val middle = Modifier.align(Alignment.CenterVertically)
                 if (e.here) PhoneBadge(middle)
                 if (e.onHub) HubBadge(hubReady, middle)
+                if (e.near != null) NearBadge(e.near, middle)
                 if (i.uri.isNotEmpty()) ReadyBadge("Read from where it is", ReadyTone.NEUTRAL, modifier = middle)
                 if (ticked == null && e.canSend && e.phone?.send != LibraryItem.ERROR) SmallAction("Send to the Hub", Icons.Filled.Upload, "library_send_${i.key}", onSend)
                 if (ticked == null && e.canCopy) SmallAction("Copy to this phone", Icons.Filled.Download, "library_copy_${i.key}", onCopy)
@@ -705,7 +727,8 @@ private fun ItemCard(
             }
             if (i.downloading || i.status == LibraryItem.PAUSED || i.status == LibraryItem.ERROR) {
                 val total = i.size ?: 0
-                val doing = if (i.onHub) "The Hub is downloading it" else if (i.hubId != null) "Copying from the Hub" else "Downloading"
+                val from by library.from.collectAsState()
+                val doing = if (i.onHub) "The Hub is downloading it" else comingFrom(i, from)
                 Text(
                     when (i.status) {
                         LibraryItem.QUEUED -> i.error.ifEmpty { if (i.hubId != null) "Waiting to be copied" else "Waiting to download" } + part(i.received, total)
@@ -755,7 +778,7 @@ private fun ItemSheet(
             Place(
                 "This phone", Icons.Filled.PhoneAndroid, e.here,
                 when {
-                    p == null -> "Not here: it can't be read without the Hub"
+                    p == null -> if (e.near != null) "Not here: it is read from the Hub or a phone nearby" else "Not here: it can't be read without the Hub"
                     !p.isReady -> if (p.downloading) "On its way" + part(p.received, p.size ?: 0) else if (p.status == LibraryItem.PAUSED) "Paused" + part(p.received, p.size ?: 0) else p.error.ifEmpty { "The download failed" }
                     p.uri.isNotEmpty() -> "Read from where its file is, without using more space"
                     else -> "Saved, works offline" + (p.size?.let { " · ${fileSize(it)}" } ?: "")
@@ -778,6 +801,7 @@ private fun ItemSheet(
                 if (p?.sending == true) TextButton(onClick = { library.stopSending(p.id) }) { Text("Stop sending") }
                 if (e.onHub) TextButton(enabled = hubReady, onClick = { onDelete(false, true) }, modifier = Modifier.testTag("sheet_delete_hub")) { Text("Delete from the Hub", color = if (hubReady) MaterialTheme.colorScheme.error else Color.Unspecified) }
             }
+            e.near?.let { n -> Place(if (n.phones.size > 1) "${n.phones.size} phones nearby" else "A phone nearby", Icons.Filled.Devices, true, "Saved there. A copy to this phone also comes from there, without internet") {} }
 
             HorizontalDivider()
             val change = p != null || hubReady

@@ -87,8 +87,9 @@ class HubTiles(val rev: Long, val bytes: Long, list: ByteArray) {
 
         fun save(to: File, bytes: ByteArray, savedAt: Long) {
             to.parentFile?.mkdirs()
-            val part = File(to.path + ".part")
-            part.writeBytes(bytes)
+            // The same tile can come from the Hub and a phone at the same time.
+            val part = File(to.path + "." + java.util.UUID.randomUUID() + ".part")
+            try { part.writeBytes(bytes) } catch (e: IOException) { part.delete(); throw e }
             if (!part.renameTo(to)) { part.delete(); throw IOException("This phone could not save the map") }
             to.setLastModified(minOf(savedAt, System.currentTimeMillis()))
         }
