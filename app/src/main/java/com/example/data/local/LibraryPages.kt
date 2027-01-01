@@ -7,6 +7,8 @@ object LibraryPages {
     private val IC = RegexOption.IGNORE_CASE
     private val VOID = Regex("^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$", IC)
     private val SVG = Regex("^(path|circle|rect|line|polygon|polyline|ellipse|use|image|stop)$", IC)
+    private val META_VIEWPORT = Regex("<meta\\b[^>]*name\\s*=\\s*[\"']?viewport[^>]*>", IC)
+    private val NO_ZOOM = Regex("[,;]?\\s*(?:user-scalable|minimum-scale|maximum-scale)\\s*=\\s*[\\w.-]+", IC)
     private val META_REFRESH = Regex("<meta\\b[^>]*http-equiv\\s*=\\s*[\"']?refresh[^>]*>", IC)
     private val HEAD_END = Regex("</head\\s*>", IC)
     private const val READER_CSS = "body{max-width:46rem;margin:0 auto!important;padding:1rem 1.1rem 4rem!important;line-height:1.55;overflow-wrap:break-word}img,svg,video{max-width:100%;height:auto}"
@@ -26,6 +28,8 @@ object LibraryPages {
     /** A stored page made fit to show. [book]: a page of an EPUB, which is XHTML without a layout of its own. */
     fun prepare(html: String, book: Boolean = false, dark: Boolean = false): String {
         var s = META_REFRESH.replace(html) { if (Regex("url\\s*=\\s*[\"']?\\s*(?:[a-z][a-z0-9+.-]*:|//)", IC).containsMatchIn(it.value)) "" else it.value }
+        // Some pages forbid zooming, which helps nobody on a phone.
+        s = META_VIEWPORT.replace(s) { NO_ZOOM.replace(it.value, "") }
         var extra = if (dark) "<style>$DARK_CSS</style>" else ""
         if (book) {
             s = s.replace(Regex("^\\s*<\\?xml[^>]*\\?>"), "").replaceFirst(Regex("<!DOCTYPE[^>]*>", IC), "")

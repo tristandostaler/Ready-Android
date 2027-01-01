@@ -141,6 +141,12 @@ class LibraryReadersTest {
     }
 
     @Test
+    fun everyPageCanBeZoomed() {
+        val s = LibraryPages.prepare("<head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no\"></head><p>maximum-scale=1 in a text</p>")
+        assertEquals("<head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"></head><p>maximum-scale=1 in a text</p>", s)
+    }
+
+    @Test
     fun showsThePartAroundTheWords() {
         val s = LibraryPages.excerpt("x ".repeat(200) + "Treating burns with cool water.", "burn water")
         assertTrue(s, s.startsWith("…") && s.contains("**burns**") && s.contains("**water**"))

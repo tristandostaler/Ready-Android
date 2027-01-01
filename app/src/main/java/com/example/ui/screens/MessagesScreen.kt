@@ -131,6 +131,7 @@ import com.example.nearby.NearSupport
 import com.example.nearby.ShareLink
 import com.example.nearby.Way
 import com.example.notifications.MessageNotifier
+import com.example.ui.components.ZoomPicture
 import com.example.ui.components.PhotoTrip
 import com.example.ui.components.ReadyBadge
 import com.example.ui.components.ReadyCard
@@ -568,8 +569,10 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
     }
     viewing?.file?.let { f ->
         Dialog({ viewing = null }, DialogProperties(usePlatformDefaultWidth = false)) {
-            Box(Modifier.fillMaxSize().background(Color.Black).clickable { viewing = null }, contentAlignment = Alignment.Center) {
-                rememberPicture(messenger.store.file(f.tag), f.have, 2000)?.let { Image(it.asImageBitmap(), f.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                val picture = rememberPicture(messenger.store.file(f.tag), f.have, 2000)
+                if (picture != null) ZoomPicture(picture, f.name, Modifier.fillMaxSize(), whole = true) { viewing = null }
+                else Box(Modifier.fillMaxSize().clickable { viewing = null })
             }
         }
     }
