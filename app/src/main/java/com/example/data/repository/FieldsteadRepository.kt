@@ -3246,7 +3246,7 @@ class FieldsteadRepository(
     }
 
     /**
-     * The one switch for the position, the radio and nearby phones. Off, nothing of them runs, but what was chosen stays, and [on] brings all of it back.
+     * The one switch for the position, the radio, Bitchat and nearby phones. Off, nothing of them runs, but what was chosen stays, and [on] brings all of it back.
      * Goes on when the screen that asked is closed.
      */
     fun setFamilySharing(on: Boolean): Job = repoScope.launch {
@@ -3263,6 +3263,7 @@ class FieldsteadRepository(
         // Not left to the screen: it may be closed by now.
         com.example.notifications.MeshService.sync(appContext)
         com.example.notifications.NearbyService.sync(appContext)
+        com.example.notifications.BitchatService.sync(appContext)
     }
 
     /** Has the Hub forget this phone's position once sharing is off. Asked again by [followHub] until it is done. */

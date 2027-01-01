@@ -54,6 +54,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -288,6 +289,37 @@ class MessagesScreenTest {
         compose.onNodeWithTag("send_by_HUB").assertDoesNotExist()
         val sent = m.store.list(Chats.FAMILY, 10).single()
         assertEquals(listOf(com.example.data.local.Sent.WAITING, com.example.data.local.Sent.NO, "HUB"), listOf(sent.hub, sent.near, sent.route))
+    }
+
+    /** The family and a stranger over Bitchat: what the page says, and that the stranger can be given a name. */
+    @Test
+    fun writesOverBitchat() {
+        val mine = MutableStateFlow(MessagingSettings("Alex", "device-alex", bitchat = true))
+        val a = phone(mine, FakeRadio(air, "Alex radio", 1), hub = false)
+        val b = phone(MutableStateFlow(MessagingSettings("Zoé", "device-zoe", bitchat = true)), FakeRadio(air, "Zoé radio", 2), hub = false)
+        val c = phone(MutableStateFlow(MessagingSettings("Someone", "device-c", bitchat = true, bitName = "grandma")), FakeRadio(air, "c", 3), hub = false).apply { store["channel"] = "cd".repeat(16) }
+        val around = com.example.bitchat.FakeAirwaves(scope)
+        for (m in listOf(a, b, c)) scope.launch { m.bitchat.run() }
+        around.connect(a.bitchat.mesh, b.bitchat.mesh); around.connect(a.bitchat.mesh, c.bitchat.mesh)
+        compose.setContent { FieldsteadTheme { MessagesScreen(a, false, emptyList(), MessagesActions(setBitchat = { mine.value = mine.value.copy(bitchat = it) }), {}) } }
+        fun shown(text: String, part: Boolean = false) = compose.waitUntil(10_000) { compose.onAllNodesWithText(text, substring = part).fetchSemanticsNodes().isNotEmpty() }
+        shown("2 IN REACH")
+        val stranger = Chats.bitchat(c.bitchat.mesh.me.fingerprint)
+        runBlocking { c.sendText(Chats.bitchat(a.bitchat.mesh.me.fingerprint), "It is me, from the cabin", Route.BITCHAT); b.sendText(Chats.FAMILY, "Nearly home", Route.BITCHAT); c.sendText(Chats.PUBLIC, "Is the road open?", Route.BITCHAT) }
+        shown("It is me, from the cabin"); shown("Nearly home", part = true); shown("Is the road open?", part = true)
+        compose.waitForIdle(); saveScreen(compose, "bitchat_list")
+        compose.onNodeWithTag("messages_bitchat").performClick()
+        shown("In reach now"); shown("Your family, with Ready", part = true)
+        compose.waitForIdle(); saveScreen(compose, "bitchat_sheet")
+        compose.onNodeWithTag("bitchat_write_${c.bitchat.mesh.me.id}").performScrollTo().performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("bitchat_link").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("message_text").performTextInput("Good to hear from you")
+        compose.onNodeWithTag("message_send").performClick()
+        shown("Bitchat, received", part = true)
+        compose.waitForIdle(); saveScreen(compose, "bitchat_stranger")
+        runBlocking { a.bitchat.link(c.bitchat.mesh.me.fingerprint, "Grandma") }
+        assertEquals(listOf("It is me, from the cabin", "Good to hear from you"), a.store.list(Chats.person("Grandma"), 10).map { it.text })
+        assertTrue(a.store.list(stranger, 10).isEmpty())
     }
 
     @Test

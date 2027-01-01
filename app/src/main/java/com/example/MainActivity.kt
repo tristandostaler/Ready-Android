@@ -19,6 +19,7 @@ import com.example.data.repository.FieldsteadRepository
 import com.example.notifications.AppUpdateWorker
 import com.example.notifications.HubAlertService
 import com.example.notifications.MeshService
+import com.example.notifications.BitchatService
 import com.example.notifications.NearbyService
 import com.example.notifications.MessageNotifier
 import com.example.notifications.PositionShareService
@@ -75,6 +76,11 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 themePreferences.messaging.map { it.near && it.ready }.distinctUntilChanged().collect { NearbyService.sync(applicationContext) }
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                themePreferences.messaging.map { it.bitchat && it.ready }.distinctUntilChanged().collect { BitchatService.sync(applicationContext) }
             }
         }
         lifecycleScope.launch {

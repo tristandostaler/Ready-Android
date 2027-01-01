@@ -22,7 +22,9 @@ data class ChatMessage(
     val id: Long, val chat: String, val uid: String, val mine: Boolean, val from: String, val time: Long, val text: String, val file: MessageFile?,
     val hub: Sent, val mesh: Sent, val route: String, val viaMesh: Boolean, val error: String,
     /** By nearby phones: SENT once another phone carries it. [nearId]: the parcel it travels in. */
-    val near: Sent = Sent.NO, val viaNear: Boolean = false, val nearId: String? = null
+    val near: Sent = Sent.NO, val viaNear: Boolean = false, val nearId: String? = null,
+    /** By Bitchat: to the family, SENT once one of its phones confirmed it, CONFIRMED when all that are known did. [bitId]: who sent it and its number there, when they wait for a sign that it was read. */
+    val bit: Sent = Sent.NO, val viaBit: Boolean = false, val bitId: String? = null
 )
 
 data class ChatInfo(val chat: String, val title: String, val last: ChatMessage?, val unread: Int, val compress: Boolean)
@@ -34,16 +36,17 @@ data class ChatInfo(val chat: String, val title: String, val last: ChatMessage?,
 class MessageStore(context: Context, val dir: File = File(context.noBackupFilesDir, "messages")) {
     private val filesDir = File(dir, "files").apply { mkdirs() }
 
-    private val helper = object : SQLiteOpenHelper(context, File(dir, "messages.db").path, null, 3) {
+    private val helper = object : SQLiteOpenHelper(context, File(dir, "messages.db").path, null, 4) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, uid TEXT NOT NULL, mine INTEGER NOT NULL, name TEXT NOT NULL, time INTEGER NOT NULL, " +
                     "text TEXT NOT NULL, file_name TEXT, file_mime TEXT, file_size INTEGER, file_tag TEXT, file_hub TEXT, have INTEGER NOT NULL DEFAULT 0, " +
-                    "hub INTEGER NOT NULL, mesh INTEGER NOT NULL, route TEXT NOT NULL, via_mesh INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '', $NEAR, $READS, UNIQUE(chat, uid, mine))"
+                    "hub INTEGER NOT NULL, mesh INTEGER NOT NULL, route TEXT NOT NULL, via_mesh INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '', $NEAR, $READS, $BIT, UNIQUE(chat, uid, mine))"
             )
             db.execSQL("CREATE INDEX messages_time ON messages(chat, time)")
             db.execSQL("CREATE TABLE chats(chat TEXT PRIMARY KEY, title TEXT NOT NULL, read_id INTEGER NOT NULL DEFAULT 0, compress INTEGER NOT NULL DEFAULT 1)")
             db.execSQL("CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.execSQL(BIT_GOT)
         }
         override fun onUpgrade(db: SQLiteDatabase, from: Int, to: Int) {
             if (from < 2) NEAR.split(", ").forEach { db.execSQL("ALTER TABLE messages ADD COLUMN $it") }
@@ -52,6 +55,7 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
                 // Where exactly these are on the Hub is not known, but not after the last one seen.
                 db.execSQL("UPDATE messages SET hub_rev = COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'rev'), 0) WHERE hub = ${Sent.CONFIRMED.ordinal} AND (chat = 'family' OR chat LIKE 'p:%')")
             }
+            if (from < 4) { BIT.split(", ").forEach { db.execSQL("ALTER TABLE messages ADD COLUMN $it") }; db.execSQL(BIT_GOT) }
         }
     }
     private val db get() = helper.writableDatabase
@@ -79,9 +83,17 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     fun waitingForMesh() = query("mesh = ${Sent.WAITING.ordinal}", order = "time, id")
     /** Messages that no parcel was made for yet: those of this phone, and what the family said since [since] by other ways. */
     fun toPack(since: Long) = query(
-        "near_id IS NULL AND (near = ${Sent.WAITING.ordinal} OR (near = ${Sent.NO.ordinal} AND chat = 'family' AND time > ? AND route NOT IN ('HUB', 'MESH'))) AND (file_tag IS NULL OR have > 0)", "$since", order = "time, id"
+        "near_id IS NULL AND (near = ${Sent.WAITING.ordinal} OR (near = ${Sent.NO.ordinal} AND chat = 'family' AND time > ? AND route NOT IN ('HUB', 'MESH', 'BITCHAT'))) AND (file_tag IS NULL OR have > 0)", "$since", order = "time, id"
     )
     fun waitingForNear() = query("near = ${Sent.WAITING.ordinal}")
+    fun waitingForBit() = query("bit = ${Sent.WAITING.ordinal} AND mine = 1", order = "time, id")
+    /** What this phone said to the family by Bitchat after [since]: whoever comes now gets it too. */
+    fun saidByBit(since: Long) = query("bit IN (${Sent.SENT.ordinal}, ${Sent.CONFIRMED.ordinal}) AND mine = 1 AND chat = 'family' AND time > ?", "$since", order = "time, id")
+    /** Messages not read yet whose senders wait for a sign. */
+    fun unreadByBit(chat: String): List<String> = query("chat = ? AND mine = 0 AND bit_id IS NOT NULL AND id > COALESCE((SELECT read_id FROM chats WHERE chat = messages.chat), 0)", chat).mapNotNull { it.bitId }
+    /** Who confirmed which part of message [id]. */
+    fun bitGot(id: Long): Set<Pair<String, Int>> = db.rawQuery("SELECT fp, part FROM bit_got WHERE id = ?", arrayOf("$id")).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0) to c.getInt(1)) } }
+    fun addBitGot(id: Long, fingerprint: String, part: Int) { db.execSQL("INSERT OR IGNORE INTO bit_got(id, fp, part) VALUES(?, ?, ?)", arrayOf<Any>(id, fingerprint, part)) }
     fun byTag(tag: String) = query("file_tag = ?", tag)
     /** What the family said after [time] and is whole on this phone. */
     fun familySince(time: Long) = query("chat = 'family' AND time > ? AND (file_tag IS NULL OR have > 0)", "$time")
@@ -100,7 +112,8 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
         return ChatMessage(
             l("id"), s("chat"), s("uid"), l("mine") == 1L, s("name"), l("time"), s("text"), file,
             Sent.entries[l("hub").toInt()], Sent.entries[l("mesh").toInt()], s("route"), l("via_mesh") == 1L, s("error"),
-            Sent.entries[l("near").toInt()], l("via_near") == 1L, s("near_id")
+            Sent.entries[l("near").toInt()], l("via_near") == 1L, s("near_id"),
+            Sent.entries[l("bit").toInt()], l("via_bit") == 1L, s("bit_id")
         )
     }
 
@@ -112,22 +125,31 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
             m.file?.let { put("file_name", it.name); put("file_mime", it.mime); put("file_size", it.size); put("file_tag", it.tag); put("file_hub", it.hubId); put("have", it.have) }
             put("hub", m.hub.ordinal); put("mesh", m.mesh.ordinal); put("route", m.route); put("via_mesh", if (m.viaMesh) 1 else 0); put("error", m.error)
             put("near", m.near.ordinal); put("via_near", if (m.viaNear) 1 else 0); put("near_id", m.nearId)
+            put("bit", m.bit.ordinal); put("via_bit", if (m.viaBit) 1 else 0); put("bit_id", m.bitId)
         }, SQLiteDatabase.CONFLICT_IGNORE)
         // Other channels of the radio can be busy: the latest are enough.
         if (id > 0 && m.chat.startsWith("c:") && id % 50 == 0L) db.execSQL("DELETE FROM messages WHERE chat = ? AND id NOT IN (SELECT id FROM messages WHERE chat = ? ORDER BY id DESC LIMIT 500)", arrayOf(m.chat, m.chat))
+        if (id > 0 && m.chat == PUBLIC && (m.file != null || id % 50 == 0L)) trimPublic()
         if (id > 0) changed()
         return id.takeIf { it > 0 }
+    }
+
+    /** Strangers fill it: the latest messages are enough, and fewer of their files. */
+    private fun trimPublic() {
+        val all = query("chat = ?", PUBLIC, order = "id DESC")
+        (all.drop(500) + all.filter { it.file != null }.drop(30)).distinctBy { it.id }.forEach(::delete)
     }
 
     private fun update(id: Long, values: ContentValues) { db.update("messages", values, "id = ?", arrayOf("$id")); changed() }
     fun setHub(id: Long, s: Sent, error: String = "") = update(id, ContentValues().apply { put("hub", s.ordinal); put("error", error) })
     fun setMesh(id: Long, s: Sent, error: String = "") = update(id, ContentValues().apply { put("mesh", s.ordinal); put("error", error) })
+    fun setBit(id: Long, s: Sent, error: String = "") = update(id, ContentValues().apply { put("bit", s.ordinal); if (error.isNotEmpty()) put("error", error) })
     fun setNear(id: Long, s: Sent, error: String = "") = update(id, ContentValues().apply { put("near", s.ordinal); if (error.isNotEmpty()) put("error", error) })
     /** Another way for a message of this phone. What has gone out already stays as it is; what waits or failed goes on by the chosen ways only. In one step, as it may be going out right now. */
-    fun setRoute(id: Long, route: String, hub: Boolean, mesh: Boolean, near: Boolean) {
+    fun setRoute(id: Long, route: String, hub: Boolean, mesh: Boolean, near: Boolean, bit: Boolean) {
         fun way(column: String, on: Boolean) = "$column = CASE WHEN $column IN (${Sent.SENT.ordinal}, ${Sent.CONFIRMED.ordinal}) THEN $column ELSE ${(if (on) Sent.WAITING else Sent.NO).ordinal} END"
         db.execSQL(
-            "UPDATE messages SET route = ?, error = '', ${way("hub", hub)}, ${way("mesh", mesh)}, ${way("near", near)}, near_id = CASE WHEN near IN (${Sent.SENT.ordinal}, ${Sent.CONFIRMED.ordinal}) THEN near_id END WHERE id = ?",
+            "UPDATE messages SET route = ?, error = '', ${way("hub", hub)}, ${way("mesh", mesh)}, ${way("near", near)}, ${way("bit", bit)}, near_id = CASE WHEN near IN (${Sent.SENT.ordinal}, ${Sent.CONFIRMED.ordinal}) THEN near_id END WHERE id = ?",
             arrayOf<Any>(route, id)
         )
         changed()
@@ -143,7 +165,12 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     fun forgetParcels() { db.execSQL("UPDATE messages SET near_id = NULL WHERE near != ${Sent.CONFIRMED.ordinal}"); changed() }
     /** Nearby phones were turned off. */
     fun forgetNear() {
-        db.execSQL("UPDATE messages SET near = CASE WHEN hub = ${Sent.NO.ordinal} AND mesh = ${Sent.NO.ordinal} THEN ${Sent.FAILED.ordinal} ELSE ${Sent.NO.ordinal} END WHERE near = ${Sent.WAITING.ordinal}")
+        db.execSQL("UPDATE messages SET near = CASE WHEN hub = ${Sent.NO.ordinal} AND mesh = ${Sent.NO.ordinal} AND bit = ${Sent.NO.ordinal} THEN ${Sent.FAILED.ordinal} ELSE ${Sent.NO.ordinal} END WHERE near = ${Sent.WAITING.ordinal}")
+        changed()
+    }
+    /** Bitchat was turned off. */
+    fun forgetBit() {
+        db.execSQL("UPDATE messages SET bit = CASE WHEN hub = ${Sent.NO.ordinal} AND mesh = ${Sent.NO.ordinal} AND near = ${Sent.NO.ordinal} THEN ${Sent.FAILED.ordinal} ELSE ${Sent.NO.ordinal} END WHERE bit = ${Sent.WAITING.ordinal}")
         changed()
     }
     fun setFile(id: Long, name: String, mime: String, size: Long, hubId: String?, have: Long) =
@@ -151,13 +178,14 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
 
     fun delete(m: ChatMessage) {
         db.delete("messages", "id = ?", arrayOf("${m.id}"))
+        db.delete("bit_got", "id = ?", arrayOf("${m.id}"))
         m.file?.let { if (byTag(it.tag).isEmpty()) { file(it.tag).delete(); smallFile(it.tag).delete() } }
         changed()
     }
 
     /** The Hub is gone: nothing waits for it any more. */
     fun forgetHub() {
-        db.execSQL("UPDATE messages SET mesh = ${Sent.FAILED.ordinal} WHERE hub = ${Sent.WAITING.ordinal} AND mesh = ${Sent.NO.ordinal} AND near = ${Sent.NO.ordinal} AND mine = 1")
+        db.execSQL("UPDATE messages SET mesh = ${Sent.FAILED.ordinal} WHERE hub = ${Sent.WAITING.ordinal} AND mesh = ${Sent.NO.ordinal} AND near = ${Sent.NO.ordinal} AND bit = ${Sent.NO.ordinal} AND mine = 1")
         db.execSQL("UPDATE messages SET hub = ${Sent.NO.ordinal} WHERE hub = ${Sent.WAITING.ordinal}")
         // Another Hub counts for itself.
         db.execSQL("UPDATE messages SET hub_rev = 0")
@@ -219,6 +247,13 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
         }
     }
 
+    /** A conversation with all that is in it. */
+    fun deleteChat(chat: String) {
+        query("chat = ?", chat).forEach(::delete)
+        db.delete("chats", "chat = ?", arrayOf(chat))
+        changed()
+    }
+
     /** The messages of [from] are those of [to]: the family's list says whose radio it is. */
     fun merge(from: String, to: String, title: String) {
         if (db.rawQuery("SELECT 1 FROM chats WHERE chat = ?", arrayOf(from)).use { !it.moveToFirst() }) return
@@ -240,7 +275,7 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
         .put("radio_presets", RadioPresets.write(radioPresets()))
         .put("messages", JSONArray(query("1").map { m ->
             JSONObject().put("chat", m.chat).put("uid", m.uid).put("mine", m.mine).put("from", m.from).put("time", m.time).put("text", m.text).put("via_mesh", m.viaMesh)
-                .put("hub", done(m.hub).name).put("mesh", done(m.mesh).name).put("near", done(m.near).name).put("via_near", m.viaNear)
+                .put("hub", done(m.hub).name).put("mesh", done(m.mesh).name).put("near", done(m.near).name).put("via_near", m.viaNear).put("bit", done(m.bit).name).put("via_bit", m.viaBit)
                 .apply { m.file?.let { put("file", JSONObject().put("name", it.name).put("mime", it.mime).put("size", it.size).put("tag", it.tag).put("have", it.have)) } }
         }))
     private fun done(s: Sent) = if (s == Sent.WAITING) Sent.FAILED else s
@@ -273,7 +308,8 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
                     ChatMessage(
                         0, m.getString("chat"), m.getString("uid"), m.getBoolean("mine"), m.getString("from"), m.getLong("time"), m.getString("text"), f,
                         Sent.valueOf(m.getString("hub")), Sent.valueOf(m.getString("mesh")), "", m.getBoolean("via_mesh"), "",
-                        Sent.valueOf(m.optString("near", "NO")), m.optBoolean("via_near")
+                        Sent.valueOf(m.optString("near", "NO")), m.optBoolean("via_near"),
+                        bit = Sent.valueOf(m.optString("bit", "NO")), viaBit = m.optBoolean("via_bit")
                     ), titles[m.getString("chat")] ?: m.getString("from")
                 )?.let { new++ }
             }
@@ -292,6 +328,9 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
         /** Not a reaction (`RichMessages`): those are neither unread nor the last word of a conversation. */
         private const val SAID = "(m.file_tag IS NOT NULL OR m.text NOT GLOB 'r:[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]')"
         private const val NEAR = "near INTEGER NOT NULL DEFAULT 0, via_near INTEGER NOT NULL DEFAULT 0, near_id TEXT"
+        private const val BIT = "bit INTEGER NOT NULL DEFAULT 0, via_bit INTEGER NOT NULL DEFAULT 0, bit_id TEXT"
+        private const val BIT_GOT = "CREATE TABLE bit_got(id INTEGER NOT NULL, fp TEXT NOT NULL, part INTEGER NOT NULL, PRIMARY KEY(id, fp, part))"
+        private const val PUBLIC = com.example.data.repository.Chats.PUBLIC
         /** [seen]: read on another device. What was read here is in `chats.read_id`. */
         private const val READS = "hub_rev INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0"
     }

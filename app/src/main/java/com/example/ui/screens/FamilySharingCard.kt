@@ -19,10 +19,10 @@ import com.example.ui.components.ReadyCard
 
 /** What the switch covers, as "your position, the MeshCore radio and nearby phones". */
 internal fun sharedThings(s: FamilySharing): String =
-    listOfNotNull("your position".takeIf { s.position }, "the MeshCore radio".takeIf { s.radio }, "nearby phones".takeIf { s.near })
+    listOfNotNull("your position".takeIf { s.position }, "the MeshCore radio".takeIf { s.radio }, "nearby phones".takeIf { s.near }, "Bitchat".takeIf { s.bitchat })
         .let { if (it.size < 2) it.joinToString() else it.dropLast(1).joinToString(", ") + " and " + it.last() }
 
-/** One switch for the position, the radio and nearby phones. What was chosen for each comes back with it. */
+/** One switch for the position, the radio, Bitchat and nearby phones. What was chosen for each comes back with it. */
 @Composable
 internal fun FamilySharingCard(sharing: FamilySharing, onChange: (Boolean) -> Unit) {
     val things = sharedThings(sharing)

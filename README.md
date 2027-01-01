@@ -16,7 +16,7 @@ planner (called the **Hub** in the app), to share one plan between devices.
 | **Stock** | Supplies with photos and expiry dates, go-bags and checklists, documents and cash, manuals and warranties (searched inside with no internet once saved on the phone; zoom in on any page with two fingers or a double tap), power and batteries (how long stored power, solar and generator fuel last), shopping list with everything missing for your goal |
 | **Library** | Books, guides and offline sites to read without internet: PDF, EPUB, web pages and Kiwix archives (`.zim`: Wikipedia, medical and repair sites), opened by Ready itself. Download suggestions, search the Kiwix catalogue, look inside an item before you download it, add your own files, search inside them (PDFs too, with no Hub). With a Hub: see what is on this phone, on the Hub or on both, copy anything either way (one item or several; a copy that is cut off goes on where it stopped), and delete from one side only or from both |
 | **Offline maps** | Choose between street (OpenStreetMap), topographic (OpenTopoMap), dark and satellite (Esri) maps, from the map's name at the top. Every tile you view is saved. Those saved in browsers are taken from the Hub (version 1.71 or later), also when the internet is down: tap the download button next to a map in the list to copy all that the Hub and, from version 1.88, [phones nearby](#nearby-phones-optional) have of it to the phone. Also opens maps downloaded in the Library, MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline. It opens on where you are when location is allowed, else on home. Turn the map with two fingers; the compass at the top left then puts north up again. **People** (needs a Hub, version 1.62 or later, a MeshCore radio, or nearby phones) shows where everyone who shares their position is, and shares yours if you turn it on, also while the app is closed. The magnifier goes to typed coordinates, offline too (`45.5017, -73.5673`, `42.36N 71.06W`, `45°30'06"N 73°34'02"W`, MGRS or UTM), or to an address. Long-press the coordinates of a place to copy them; its text can be selected too, to share all of it |
-| **Messages** | Texts, emojis, reactions, places on the map, pictures and files to the whole family or one person, through your Hub (version 1.67 or later) and, without internet, through a **MeshCore radio** connected with Bluetooth, a USB cable or Wi-Fi, or straight **from phone to phone** over Bluetooth and Wi-Fi Direct. **Auto** uses the Hub and nearby phones, and turns to the radio when the Hub is out of reach; you can also choose one way or all. Tap a message you sent to send it another way (version 1.85 or later). Your name can be changed at the top of the page. Works without a Hub |
+| **Messages** | Texts, emojis, reactions, places on the map, pictures and files to the whole family or one person, through your Hub (version 1.67 or later) and, without internet, through a **MeshCore radio** connected with Bluetooth, a USB cable or Wi-Fi, straight **from phone to phone** over Bluetooth and Wi-Fi Direct, or over [**Bitchat**](#bitchat-optional), also to people who have only the Bitchat app (version 1.92 or later). **Auto** uses the Hub, nearby phones and Bitchat, and turns to the radio when the Hub is out of reach; you can also choose one way or all. Tap a message you sent to send it another way (version 1.85 or later). Your name can be changed at the top of the page. Works without a Hub |
 | **Share nearby** | Give Ready itself, and anything you saved in it, to a phone next to you, with no internet: see [below](#share-ready-and-what-is-in-it) |
 | **Stand-in Hub** | When the Hub is down, one phone takes its place for the others: see [below](#when-the-hub-is-down) |
 | **Field tools** | Calculators, reference cards and guides that work offline |
@@ -128,7 +128,7 @@ after half an hour, and every half hour to three hours while nobody is heard, so
 
 ## Nearby phones (optional)
 
-Messages, pictures and files can go straight from phone to phone, with no internet, router, Hub or radio, as in apps like Bitchat. Everyone needs this app
+Messages, pictures and files can go straight from phone to phone, with no internet, router, Hub or radio. Everyone needs this app
 (Android 10 or later). On each phone, open **Messages**, tap **Use nearby phones**, and turn on:
 
 - **Bluetooth**: about 10 to 50 metres, and uses little battery;
@@ -168,18 +168,34 @@ A phone that reaches the Hub or the internet also gets things for one that does 
 different part at the same time, so it is there sooner. Before parts are mixed, Ready checks that it is the same file. Books, updates and whole areas never use another phone's mobile data; single map pieces and manuals can.
 Wi-Fi Direct is much faster for this than Bluetooth. **Only the app itself, maps, the library and equipment manuals are shared this way**, never the vault, receipts, warranties, photos or your plan. Do not put a private file in the Library if your family should not see it.
 
-**Relay with other families** (version 1.65 or later, off until you turn it on, under **Nearby phones**) makes a larger mesh, as in Bitchat: over Bluetooth, any phone with Ready that has it on
+**Relay with other families** (version 1.65 or later, off until you turn it on, under **Nearby phones**) makes a larger mesh: over Bluetooth, any phone with Ready that has it on
 carries your family's messages and positions farther, and yours carries theirs. They stay sealed with the family's key, so nobody can read what they carry or see whose it is. It is kept for two days at most, in up to
 50 MB, and nothing larger than 256 KB is passed on this way.
 
-It does not connect to Bitchat or other apps.
+This is between phones with Ready only. To write to people with the Bitchat app, see below.
+
+## Bitchat (optional)
+
+[Bitchat](https://github.com/permissionlesstech/bitchat) is a free app for iPhone and Android that sends messages over Bluetooth from phone to phone. From version 1.92 on, Ready can take part in its mesh, so you can
+write to someone who does not have Ready, and every phone with Bitchat around carries your messages farther, up to seven phones far. Open **Messages**, tap **Use Bitchat** and turn it on.
+
+- **Your family's phones with Ready** know each other by the family key; there is nothing more to set up. Messages to the family or one person, places, reactions, pictures and small files go this way with **Auto**, or when you choose **Bitchat**.
+- **Someone with the Bitchat app**: they show under **In reach now**, or write to you first. Tap **I know them** and say who it is. From then on they get what you write to the family, and what they write shows under that name.
+  Names in Bitchat are free to choose, so compare the key's fingerprint in their app first. They can write to each of you, not to the whole family at once. Places and reactions reach them as plain text.
+- **Everyone around** is Bitchat's public chat. Anyone near can read it and write in it; it makes no notification. **Block** someone who bothers you.
+
+Everyone else sees a made-up name such as `anon1234`, or one you choose; only your family's phones see your real one. Messages to the family or one person are encrypted for each phone. They wait for up to a week, and go once the other phone is in
+reach. Each goes straight to its receiver through the phones around at that moment: unlike **Nearby phones**, nobody keeps it for later. Files can have about 107 KB; pictures are made small enough. Your position is never shared over Bitchat.
+A new phone, or Ready installed again, is someone new for people with the Bitchat app.
+
+Ready uses only Bitchat's Bluetooth mesh: not its location channels and messages over the internet, nor groups, voice and video. It needs Bluetooth, and location turned on for Android 10 to 12.
 
 ## Turning all sharing off for a while
 
-**Family sharing**, on the **More** and **Messages** pages (version 1.82 or later), is one switch for **Share my position**, the MeshCore radio and nearby phones. It shows once one of them is set up.
+**Family sharing**, on the **More** and **Messages** pages (version 1.82 or later), is one switch for **Share my position**, the MeshCore radio, nearby phones and Bitchat. It shows once one of them is set up.
 Turn it off to save battery: nothing of them runs, and it stays off after a restart of the phone. Turn it on again and everything is back as you set it up.
 
-While it is off, your last position is taken back, and messages you send by radio or nearby phones wait. Messages through your Hub still come and go. Alerts and reminders are not affected,
+While it is off, your last position is taken back, and messages you send by radio, nearby phones or Bitchat wait. Messages through your Hub still come and go. Alerts and reminders are not affected,
 nor are **Share nearby** and a phone that stands in for the Hub, which have their own **Stop**.
 
 ## What leaves your phone
@@ -192,6 +208,8 @@ Your plan is stored on the phone. The app contacts:
 - **nearby phones**, if you turn them on. They exchange encrypted messages and, while **Share my position** is on, your exact position with phones that have your family's key, and pass on the positions of others. Others nearby can notice over Bluetooth that a phone uses Ready, and see the name of its Wi-Fi Direct network, but not whose it is or what it says.
   With **Share maps, documents and updates** on, phones with your family's key can also get the maps, library and equipment manuals on this one, and have it fetch such things from the Hub or the internet;
   With **Relay with other families** on, strangers' phones also carry these messages and positions, still encrypted. They can see when each was made and how large it is, and may recognise your phone by what it carries;
+- **phones with Bitchat around**, if you turn Bitchat on. They see a made-up name (or the one you choose) and a key that stays the same, so they can recognise your phone. They carry your messages, encrypted for the receiver, and can see to which phone each one goes.
+  What you write to **Everyone around** anyone can read. Your position is never sent, except in a place you put in a message;
 - **a phone you share with**, under **Share nearby**: the app, and what you ticked, encrypted for whoever has the code;
 - **a phone that stands in for the Hub**, and the phones that use it: your plan and its photos, encrypted, only between phones of the same Hub. Others on the network can see that a phone stands in, but not whose it is;
 - **OpenStreetMap**, for map tiles and address searches;
