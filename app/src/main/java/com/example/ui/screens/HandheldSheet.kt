@@ -153,8 +153,8 @@ internal fun HandheldSheet(messenger: Messenger, s: MessagingSettings, hubConfig
         LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("handheld_sheet"), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
             item { Text("Handheld radio", style = MaterialTheme.typography.titleLarge) }
             if (s.paused) item { SharingOffNote("Family sharing is off. The radio connects once you turn it on.", onResume) }
-            if (s.handheld.isEmpty()) item { HandheldHelp(s.frs) }
             item { ChannelKind(s.frs, actions) }
+            if (s.handheld.isEmpty()) item { HandheldHelp(s.frs) }
             if (!s.frs) item { CallSignField(s.callSign) { call -> actions.setCallSign(call) } }
             item { if (s.handheld.isEmpty()) FindHandheld(s.frs || s.callSign.isNotEmpty(), actions) else HandheldNow(messenger, s, actions) }
             if (s.handheldReady) {
@@ -183,12 +183,12 @@ private fun HandheldHelp(frs: Boolean) = Column(verticalArrangement = Arrangemen
     Text("On the radio", style = MaterialTheme.typography.titleSmall)
     Text(
         "1. Install the app APRS KISS or SOFT TNC on it, from the firmware's web page.\n2. Open it on the radio: MENU, BLUETOOTH (it is not under APPS). In SOFT TNC, turn Bluetooth on, and press 0 so that the phone may transmit.\n3. Choose the same ${if (frs) "channel" else "frequency"} on every radio of the family." +
-            if (frs) "\n4. At first the radio transmits only on amateur frequencies. Switch it on with = held to see the hidden menu, and set TX LOCK to GMRS. It is there when REGION is the US." else "",
+            if (frs) "\n4. At first the radio transmits only on amateur frequencies. Switch it on with = held to see the hidden menu, and set TX LOCK to GMRS. It is there when REGION is US, which is also the one for Canada." else "",
         style = MaterialTheme.typography.bodyMedium, color = muted
     )
     Text("Before you transmit", style = MaterialTheme.typography.titleSmall)
     if (frs) Text(
-        "These are the US rules; other countries differ. GMRS needs a licence (a fee, no exam), and you say its call sign by voice. FRS needs none, but allows only radios certified for it. As far as we know the UV-5R Mini is certified for neither, so using it there is your own decision.\n\n" +
+        "In Canada, FRS and GMRS need no licence and no call sign. Use low power: at most 2 W, and 0.5 W on channels 8 to 14.\n\nIn the US, FRS needs no licence, but GMRS does (a fee, no exam), and you say its call sign by voice.\n\nBoth countries allow only radios certified for these channels. As far as we know the UV-5R Mini is not, so using it there is your own decision. Other countries have other rules.\n\n" +
             "Ready keeps to the limits on data: a packet lasts at most one second, the next one waits 35 seconds, and each goes out once, only because you sent something. So nobody confirms by itself: ask for an answer, and send again if none comes. A packet holds about 40 letters, and a message at most 6 packets. Do not use it through a repeater.",
         style = MaterialTheme.typography.bodyMedium, color = muted
     ) else Text(

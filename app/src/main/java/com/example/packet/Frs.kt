@@ -1,7 +1,7 @@
 package com.example.packet
 
 /**
- * Packets for the FRS and GMRS channels. What the US rules ask of data there (47 CFR 95.1787): a person starts each transmission, it lasts at most one second, and there are 30 seconds
+ * Packets for the FRS and GMRS channels. What the rules ask of data there, in the US (47 CFR 95.1787) and Canada (RSS-210, annex E): a person starts each transmission, it lasts at most one second, and there are 30 seconds
  * between two. So packets are short and few, and nothing goes out by itself: no confirmations, no second tries, no position every few minutes. Only [SPACING] and [MAX_MS] keep that; do not widen them.
  */
 object Frs {

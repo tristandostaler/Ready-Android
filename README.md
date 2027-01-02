@@ -221,12 +221,13 @@ Ready never chooses this way by itself: **Auto** and **All** do not use it, and 
 
 From version 1.94, choose **FRS / GMRS** at the top of the handheld radio's page, on every phone of the family, to use those channels instead of amateur ones. No amateur call sign is needed.
 
-> **These are the US rules; other countries differ.** GMRS needs a licence (a fee, no exam), and you say its call sign by voice. FRS needs none, but allows only radios certified for it.
-> As far as we know the UV-5R Mini is certified for neither, so using it there is your own decision. What you send is not encrypted there either.
+> **Canada:** FRS and GMRS need no licence and no call sign. Use low power: at most 2 W, and 0.5 W on channels 8 to 14.
+> **United States:** FRS needs no licence, but GMRS does (a fee, no exam), and you say its call sign by voice.
+> Both allow only radios certified for these channels. As far as we know the UV-5R Mini is not, so using it there is your own decision. Other countries have other rules. What you send is not encrypted there either.
 
-At first the radio transmits only on amateur frequencies. Switch it on with **=** held to see the hidden menu, and set **TX LOCK** to GMRS (with **REGION** set to the US). Ready never changes the radio's channel or this lock.
+At first the radio transmits only on amateur frequencies. Switch it on with **=** held to see the hidden menu, and set **TX LOCK** to GMRS (with **REGION** set to US, also in Canada). Ready never changes the radio's channel or this lock.
 
-Ready keeps to the US limits on data, so some things work differently:
+Ready keeps to the limits on data, which are the same in Canada and the US, so some things work differently:
 
 | On FRS and GMRS | How |
 |---|---|

@@ -202,11 +202,14 @@ class MessagesScreenTest {
         }
         compose.waitUntil(5000) { compose.onAllNodesWithTag("handheld_frs").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("handheld_frs").performClick()
-        compose.waitUntil(5000) { compose.onAllNodesWithTag("call_sign").fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(5000) { settings.value.frs }
+        compose.onNodeWithTag("handheld_sheet").performScrollToNode(hasTestTag("handheld_search"))
         compose.onNodeWithTag("handheld_search").assertIsEnabled()
+        compose.onNodeWithTag("call_sign").assertDoesNotExist()
         saveScreen(compose, "handheld_sheet_frs_new")
         settings.value = settings.value.copy(handheld = "ble:AA", handheldName = "UV5RKISS")
-        compose.waitUntil(5000) { compose.onAllNodesWithTag("handheld_position_once").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("handheld_remove").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("handheld_sheet").performScrollToNode(hasTestTag("handheld_position_once"))
         for (gone in listOf("handheld_positions", "handheld_digipeat", "station_call")) compose.onNodeWithTag(gone).assertDoesNotExist()
         assertEquals("not by itself", 0, sent)
         saveScreen(compose, "handheld_sheet_frs")
