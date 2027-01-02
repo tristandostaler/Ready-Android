@@ -17,6 +17,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.Surface
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -255,7 +262,7 @@ fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<Str
                 if (Chats.onBitchat(c)) BitchatNote(messenger, c, title, (people.map { it.name } + names).distinct().filter { it != s.name }) { to -> if (to.isNotEmpty()) chat = to else if (startChat == null) chat = null else onBack() }
                 ChatPane(messenger, c, s, hubConfigured, chats.find { it.chat == c }, actions, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }, onBitchat = { bitSheet = true }, PlaceActions(place, ::setPlace, places, onChooseOnMap, onSaveWaypoint))
             }
-            else ChatList(place, { setPlace(null) }, s, chats, people, radio, hub, hubConfigured, names, peers, nearProblems, otherKey > 0, actions, sharing, onSharing, onOpen = { chat = it }, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }, onBitchat = { bitSheet = true }, bitRow = { BitchatRow(messenger, s) })
+            else ChatList(place, { setPlace(null) }, s, chats, people, radio, hub, hubConfigured, names, peers, nearProblems, otherKey > 0, actions, sharing, onSharing, onOpen = { chat = it }, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }, onBitchat = { bitSheet = true }, bitRow = { BitchatRow(messenger, s) }, messenger = messenger)
         }
     }
     if (radioSheet) RadioSheet(messenger, s, radio, hubConfigured, actions, { onSharing(true) }) { radioSheet = false }
@@ -272,7 +279,7 @@ private fun chatTitle(chat: String, chats: List<ChatInfo>, people: List<Person>,
 @Composable
 private fun ChatList(
     place: SharedPlace?, onDropPlace: () -> Unit, s: MessagingSettings, chats: List<ChatInfo>, people: List<Person>, radio: RadioState, hub: HubMessaging, hubConfigured: Boolean, names: List<String>,
-    peers: List<NearPeer>, nearProblems: Map<Way, String>, otherKey: Boolean, actions: MessagesActions, sharing: FamilySharing, onSharing: (Boolean) -> Unit, onOpen: (String) -> Unit, onRadio: () -> Unit, onNearby: () -> Unit, onBitchat: () -> Unit, bitRow: @Composable () -> Unit
+    peers: List<NearPeer>, nearProblems: Map<Way, String>, otherKey: Boolean, actions: MessagesActions, sharing: FamilySharing, onSharing: (Boolean) -> Unit, onOpen: (String) -> Unit, onRadio: () -> Unit, onNearby: () -> Unit, onBitchat: () -> Unit, bitRow: @Composable () -> Unit, messenger: Messenger
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -280,6 +287,7 @@ private fun ChatList(
     var notified by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
     LifecycleResumeEffect(Unit) { notified = NotificationManagerCompat.from(context).areNotificationsEnabled(); onPauseOrDispose { } }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notified = NotificationManagerCompat.from(context).areNotificationsEnabled() }
+    val closed by messenger.folded.collectAsState(null)
     LazyColumn(Modifier.fillMaxSize().widthIn(max = 840.dp).testTag("messages_list"), contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!s.ready) {
             item(key = "name") {
@@ -374,14 +382,41 @@ private fun ChatList(
         }
         val known = people.mapNotNull { it.radio }.toSet() + radio.key
         val others = (chats.filter { it.chat.startsWith("m:") && it.last != null }.map { it.chat to it.title } + radio.contacts.filter { it.isPerson && it.key !in known }.sortedByDescending { it.lastAdvert }.map { Chats.radio(it.key) to it.name }).distinctBy { it.first }
-        if (others.isNotEmpty()) item(key = "others") { Text("Other radio contacts", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
-        items(others, key = { it.first }) { (c, n) -> ChatRow(chats.find { it.chat == c } ?: ChatInfo(c, n, null, 0, true), n.ifBlank { "No name" }, "On your radio", Icons.Filled.CellTower, ReadyTone.GREEN) { onOpen(c) } }
+            .map { (c, n) -> (chats.find { it.chat == c } ?: ChatInfo(c, n, null, 0, true)) to n }
+        // Not known for a moment: better nothing than a long list that closes at once.
+        val folded = closed ?: return@LazyColumn
+        val fold = { part: String, close: Boolean -> scope.launch { messenger.fold(part, close) }; Unit }
+        part("meshcore", "MeshCore contacts", others.map { it.first }, folded, fold)
+        if ("meshcore" !in folded) items(others, key = { it.first.chat }) { (c, n) -> ChatRow(c, n.ifBlank { "No name" }, "On your radio", Icons.Filled.CellTower, ReadyTone.GREEN) { onOpen(c.chat) } }
         val strangers = chats.filter { Chats.onBitchat(it.chat) && (it.last != null || it.chat == Chats.PUBLIC) }.sortedWith(compareBy<ChatInfo> { it.chat != Chats.PUBLIC }.thenByDescending { it.last?.time ?: 0L })
-        if (strangers.isNotEmpty()) item(key = "strangers") { Text("Bitchat", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
-        items(strangers, key = { it.chat }) { c -> ChatRow(c, c.title, "", if (c.chat == Chats.PUBLIC) Icons.Filled.Tag else Icons.Filled.Person, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
+        part("bitchat", "Bitchat", strangers, folded, fold)
+        if ("bitchat" !in folded) items(strangers, key = { it.chat }) { c -> ChatRow(c, c.title, "", if (c.chat == Chats.PUBLIC) Icons.Filled.Tag else Icons.Filled.Person, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
         val channels = chats.filter { it.chat.startsWith("c:") && it.last != null }
-        if (channels.isNotEmpty()) item(key = "channels") { Text("Other channels", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
-        items(channels, key = { it.chat }) { c -> ChatRow(c, c.title, "", Icons.Filled.Tag, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
+        part("channels", "MeshCore channels", channels, folded, fold)
+        if ("channels" !in folded) items(channels, key = { it.chat }) { c -> ChatRow(c, c.title, "", Icons.Filled.Tag, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
+    }
+}
+
+/** The title of a part of the list, which opens and closes it. It stays in view while its conversations scroll, so that a long part can be closed from anywhere in it. */
+@OptIn(ExperimentalFoundationApi::class)
+private fun LazyListScope.part(id: String, title: String, chats: List<ChatInfo>, folded: Set<String>, onFold: (String, Boolean) -> Unit) {
+    if (chats.isEmpty()) return
+    stickyHeader(key = "part_$id") {
+        val open = id !in folded
+        val unread = chats.sumOf { it.unread }
+        Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.background, shape = RoundedCornerShape(8.dp)) {
+            Row(
+                Modifier.clickable(role = Role.Button, onClickLabel = if (open) "Close" else "Open") { onFold(id, open) }.semantics { stateDescription = if (open) "Open" else "Closed" }
+                    .testTag("part_$id").heightIn(min = 48.dp).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text("${chats.size}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Open, each conversation shows its own.
+                if (!open && unread > 0) Badge { Text("$unread") }
+                Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
+            }
+        }
     }
 }
 

@@ -67,6 +67,10 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
 
     // ---- small values ----
 
+    /** Parts of the list of conversations that the user closed. */
+    fun folded(): Set<String> = get("folded").orEmpty().split(',').filter { it.isNotEmpty() }.toSet()
+    fun setFolded(part: String, closed: Boolean) { set("folded", (if (closed) folded() + part else folded() - part).joinToString(",")) }
+
     operator fun get(key: String): String? = db.rawQuery("SELECT value FROM kv WHERE key = ?", arrayOf(key)).use { if (it.moveToFirst()) it.getString(0) else null }
     operator fun set(key: String, value: String?) {
         if (value == null) db.delete("kv", "key = ?", arrayOf(key))
@@ -273,6 +277,7 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     fun export(): JSONObject = JSONObject()
         .put("chats", JSONArray(chats().map { JSONObject().put("chat", it.chat).put("title", it.title).put("compress", it.compress) }))
         .put("radio_presets", RadioPresets.write(radioPresets()))
+        .put("folded", JSONArray(folded()))
         .put("messages", JSONArray(query("1").map { m ->
             JSONObject().put("chat", m.chat).put("uid", m.uid).put("mine", m.mine).put("from", m.from).put("time", m.time).put("text", m.text).put("via_mesh", m.viaMesh)
                 .put("hub", done(m.hub).name).put("mesh", done(m.mesh).name).put("near", done(m.near).name).put("via_near", m.viaNear).put("bit", done(m.bit).name).put("via_bit", m.viaBit)
@@ -291,6 +296,7 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     /** Adds what is not here yet. All of it counts as read. Gives how many were new. */
     fun import(o: JSONObject): Int {
         o.optJSONArray("radio_presets")?.let { a -> runCatching { RadioPresets.read(a) }.getOrNull()?.filter { p -> radioPresets().none { it.name == p.name } }?.forEach(::saveRadioPreset) }
+        o.optJSONArray("folded")?.let { a -> for (i in 0 until a.length()) setFolded(a.getString(i), true) }
         val waiting = chats().filter { it.unread > 0 }.mapTo(HashSet()) { it.chat }
         var new = 0
         fun list(a: JSONArray?) = (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }

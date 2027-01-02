@@ -116,6 +116,9 @@ class Messenger(
 
     val settings: Flow<MessagingSettings> = prefs.settings
     val chats: Flow<List<ChatInfo>> = store.changes.map { store.chats() }.flowOn(Dispatchers.IO)
+    /** Parts of the list of conversations that the user closed. */
+    val folded: Flow<Set<String>> = store.changes.map { store.folded() }.flowOn(Dispatchers.IO)
+    suspend fun fold(part: String, closed: Boolean) = withContext(Dispatchers.IO) { store.setFolded(part, closed) }
     val people: Flow<List<Person>> = store.changes.map { everyone() }.flowOn(Dispatchers.IO)
     fun messages(chat: String, limit: Int = 500): Flow<List<ChatMessage>> = store.changes.map { store.list(chat, limit) }.flowOn(Dispatchers.IO)
 

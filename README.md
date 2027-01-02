@@ -97,6 +97,8 @@ This works through the Hub, by radio and from phone to phone, and the MeshCore O
 
 **Read on one, read on all** (version 1.72 or later, with a Hub 1.72 or later): what you read on this phone is also read on your other phones and in browsers with your name, and the other way round. Notifications of what you read elsewhere go away once the phone hears of it from the Hub.
 
+**MeshCore contacts**, **Bitchat** and **MeshCore channels** in the list of conversations open and close with a tap on their title (version 1.92 or later). Closed, they show how many conversations they have and what is unread, and Ready remembers it.
+
 **Notifications** (version 1.71 or later): a phone tells you of new messages, also with the app closed and reminders off. By radio and nearby phones they come at once. Through the Hub, a closed app looks about every
 15 minutes; turn on **Settings → Reminders & notifications → Instant alerts** to get them within seconds. What you have not read is also on the dashboard, and a dot on **More** says that something waits.
 
