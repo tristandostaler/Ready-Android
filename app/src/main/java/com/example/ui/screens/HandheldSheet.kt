@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -40,6 +41,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.example.data.local.MessagingSettings
+import com.example.data.local.PhonePosition
 import com.example.data.repository.Chats
 import com.example.data.repository.HandheldState
 import com.example.data.repository.Messenger
@@ -47,6 +49,7 @@ import com.example.data.repository.RadioState
 import com.example.mesh.BleLink
 import com.example.packet.Aprs
 import com.example.packet.CallSign
+import com.example.packet.Frs
 import com.example.packet.KissRadio
 import com.example.ui.components.ReadyBadge
 import com.example.ui.components.ReadyCard
@@ -73,7 +76,7 @@ internal fun HandheldWay(messenger: Messenger, s: MessagingSettings, onOpen: () 
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f)) {
             Text("Handheld radio", style = MaterialTheme.typography.titleSmall)
-            if (s.handheld.isNotEmpty()) Text(listOf(s.handheldName, s.callSign).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (s.handheld.isNotEmpty()) Text(listOf(s.handheldName, if (s.frs) "FRS / GMRS" else s.callSign).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         HandheldBadge(s, h)
     }
@@ -83,10 +86,19 @@ internal fun HandheldWay(messenger: Messenger, s: MessagingSettings, onOpen: () 
 
 /** Above the text, while it would go by the handheld radio. */
 @Composable
-internal fun HandheldNote(ready: Boolean, station: Boolean, text: String, onOpen: () -> Unit) = Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("handheld_note"), verticalAlignment = Alignment.CenterVertically) {
-    val parts = if (station) com.example.data.repository.MeshRules.split(Aprs.clean(text), Aprs.MAX_TEXT).size else 1
+internal fun HandheldNote(messenger: Messenger, s: MessagingSettings, chat: String, ready: Boolean, text: String, onOpen: () -> Unit) = Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("handheld_note"), verticalAlignment = Alignment.CenterVertically) {
+    val station = chat.startsWith(Chats.APRS)
+    val to = remember(chat) { if (chat == Chats.FAMILY || station) null else messenger.titleOf(chat) }
+    val parts = if (s.frs) remember(s.name, to, text) { Frs.parts(s.name, to, text) } else if (station) com.example.data.repository.MeshRules.split(Aprs.clean(text), Aprs.MAX_TEXT).size else 1
     Text(
-        if (!ready) "Connect a handheld radio and give your call sign to send." else "Not encrypted: anyone who listens can read it." + if (parts > 1) " It goes as $parts messages." else "",
+        if (!ready && s.frs && station) "Messages to a call sign are for amateur radio. Yours is set to FRS / GMRS."
+        else if (!ready) "Connect a handheld radio and give your call sign to send."
+        else "Not encrypted: anyone who listens can read it." + when {
+            parts == null -> " This is too long for FRS and GMRS."
+            parts < 2 -> ""
+            s.frs -> " It goes as $parts packets and takes about ${Math.ceil((parts - 1) * Frs.SPACING / 60_000.0).toInt()} min."
+            else -> " It goes as $parts messages."
+        },
         Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
     )
     if (!ready) TextButton(onOpen) { Text("Connect") }
@@ -105,6 +117,34 @@ internal fun HandheldPositionRow(on: Boolean, onChange: (Boolean) -> Unit) = Row
     Switch(on, onChange, Modifier.testTag("handheld_positions"))
 }
 
+/** On FRS and GMRS the position goes out only when the user taps for it. [sent]: when it last did. */
+@Composable
+internal fun HandheldPositionOnce(sent: String?, onSend: () -> Unit) {
+    val context = LocalContext.current
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (PhonePosition.allowed(context)) onSend() }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Position by handheld radio", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "On FRS and GMRS it goes out once each time you tap, never by itself. Your family sees you on the map. It is not encrypted: anyone who listens sees your name and exact position." + if (sent != null) " Last sent: $sent." else "",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedButton({ if (PhonePosition.allowed(context)) onSend() else ask.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }, Modifier.testTag("handheld_position_once")) { Text("Send my position once") }
+    }
+}
+
+@Composable
+private fun ChannelKind(frs: Boolean, actions: MessagesActions) {
+    val scope = rememberCoroutineScope()
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("The radio is used on", style = MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!frs, { scope.launch { actions.setFrs(false) } }, { Text("Amateur radio") }, Modifier.testTag("handheld_amateur"))
+            FilterChip(frs, { scope.launch { actions.setFrs(true) } }, { Text("FRS / GMRS") }, Modifier.testTag("handheld_frs"))
+        }
+        Text("Choose the same on every phone of the family. The channel itself is set on the radio.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 /** A handheld radio with a packet modem: the call sign, finding it, and how it is doing. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -113,36 +153,45 @@ internal fun HandheldSheet(messenger: Messenger, s: MessagingSettings, hubConfig
         LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("handheld_sheet"), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
             item { Text("Handheld radio", style = MaterialTheme.typography.titleLarge) }
             if (s.paused) item { SharingOffNote("Family sharing is off. The radio connects once you turn it on.", onResume) }
-            if (s.handheld.isEmpty()) item { HandheldHelp() }
-            item { CallSignField(s.callSign) { call -> actions.setCallSign(call) } }
-            item { if (s.handheld.isEmpty()) FindHandheld(s.callSign.isNotEmpty(), actions) else HandheldNow(messenger, s, actions) }
-            if (s.handheld.isNotEmpty() && s.callSign.isNotEmpty()) {
+            if (s.handheld.isEmpty()) item { HandheldHelp(s.frs) }
+            item { ChannelKind(s.frs, actions) }
+            if (!s.frs) item { CallSignField(s.callSign) { call -> actions.setCallSign(call) } }
+            item { if (s.handheld.isEmpty()) FindHandheld(s.frs || s.callSign.isNotEmpty(), actions) else HandheldNow(messenger, s, actions) }
+            if (s.handheldReady) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Phones take only what is signed with the same family key as theirs. Without a Hub that gives it to all, copy it from one phone to the others.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         FamilyKey(messenger, s, hubConfigured, actions)
                     }
                 }
-                item { HandheldPositionRow(s.handheldPositions, actions.setHandheldPositions) }
-                item { DigipeatRow(s.digipeat, actions) }
-                item { WriteToStation(onChat) }
-                item { HandheldHelp() }
+                if (s.frs) item { HandheldPositionOnce(null, actions.sendPositionByHandheld) }
+                else {
+                    item { HandheldPositionRow(s.handheldPositions, actions.setHandheldPositions) }
+                    item { DigipeatRow(s.digipeat, actions) }
+                    item { WriteToStation(onChat) }
+                }
+                item { HandheldHelp(s.frs) }
             }
         }
     }
 }
 
 @Composable
-private fun HandheldHelp() = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+private fun HandheldHelp(frs: Boolean) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Text("For a Baofeng UV-5R Mini with the Open-UV5R-Mini firmware, or another radio with a Bluetooth KISS modem. It carries texts, places and positions, without internet or phone network, as far as the radio reaches.", style = MaterialTheme.typography.bodyMedium, color = muted)
     Text("On the radio", style = MaterialTheme.typography.titleSmall)
     Text(
-        "1. Install the app APRS KISS or SOFT TNC on it, from the firmware's web page.\n2. Open it on the radio: MENU, BLUETOOTH (it is not under APPS). In SOFT TNC, turn Bluetooth on, and press 0 so that the phone may transmit.\n3. Choose the same frequency on every radio of the family.",
+        "1. Install the app APRS KISS or SOFT TNC on it, from the firmware's web page.\n2. Open it on the radio: MENU, BLUETOOTH (it is not under APPS). In SOFT TNC, turn Bluetooth on, and press 0 so that the phone may transmit.\n3. Choose the same ${if (frs) "channel" else "frequency"} on every radio of the family." +
+            if (frs) "\n4. At first the radio transmits only on amateur frequencies. Switch it on with = held to see the hidden menu, and set TX LOCK to GMRS. It is there when REGION is the US." else "",
         style = MaterialTheme.typography.bodyMedium, color = muted
     )
     Text("Before you transmit", style = MaterialTheme.typography.titleSmall)
-    Text(
+    if (frs) Text(
+        "These are the US rules; other countries differ. GMRS needs a licence (a fee, no exam), and you say its call sign by voice. FRS needs none, but allows only radios certified for it. As far as we know the UV-5R Mini is certified for neither, so using it there is your own decision.\n\n" +
+            "Ready keeps to the limits on data: a packet lasts at most one second, the next one waits 35 seconds, and each goes out once, only because you sent something. So nobody confirms by itself: ask for an answer, and send again if none comes. A packet holds about 40 letters, and a message at most 6 packets. Do not use it through a repeater.",
+        style = MaterialTheme.typography.bodyMedium, color = muted
+    ) else Text(
         "On amateur frequencies each person who transmits needs a licence, and uses their own call sign. Encryption is not allowed there, so everyone who listens can read what you send. Your family's key only proves who wrote it. Use a frequency where packet data is allowed, and not the public APRS one for long talks.",
         style = MaterialTheme.typography.bodyMedium, color = muted
     )

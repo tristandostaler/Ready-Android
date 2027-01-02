@@ -168,6 +168,9 @@ class MessagesActions(
     val setCallSign: suspend (String) -> Unit = {},
     val setDigipeat: suspend (Boolean) -> Unit = {},
     val setHandheldPositions: (Boolean) -> Unit = {},
+    /** FRS or GMRS instead of amateur radio. */
+    val setFrs: suspend (Boolean) -> Unit = {},
+    val sendPositionByHandheld: () -> Unit = {},
     val setNearRelay: suspend (Boolean) -> Unit = {},
     val setNearFiles: suspend (Boolean) -> Unit = {},
     val setBitchat: suspend (Boolean) -> Unit = {},
@@ -215,6 +218,7 @@ internal fun sentText(m: ChatMessage): String {
             // In the family, the first one who has it says so.
             Sent.CONFIRMED -> if (m.chat == Chats.FAMILY) "Handheld, someone received it" else "Handheld, received"
             Sent.SENT -> "Handheld, waiting for confirmation"
+            Sent.ONCE -> "Handheld, sent once"
             Sent.WAITING -> "waiting for the handheld radio"
             Sent.FAILED -> "not confirmed by handheld"
             else -> null
@@ -392,7 +396,7 @@ private fun ChatList(
             .map { (c, n) -> (chats.find { it.chat == c } ?: ChatInfo(c, n, null, 0, true)) to n }.sortedWith(compareByDescending<Pair<ChatInfo, String>> { it.first.last?.time ?: 0L }.thenBy { it.second })
         items(persons, key = { it.first.chat }) { (c, n) ->
             val p = people.find { Chats.person(it.name) == c.chat }
-            ChatRow(c, n, if (peers.any { Chats.person(it.name) == c.chat }) "Nearby now" else if (p?.radio != null) "Has a MeshCore radio" else if (p?.call != null && !hubConfigured) "By handheld, ${p.call}" else if (hubConfigured) "Through the Hub" else if (s.near || !s.bitchat) "Through nearby phones" else "Over Bitchat", Icons.Filled.Person, ReadyTone.BLUE) { onOpen(c.chat) }
+            ChatRow(c, n, if (peers.any { Chats.person(it.name) == c.chat }) "Nearby now" else if (p?.radio != null) "Has a MeshCore radio" else if (p?.call != null && !hubConfigured) if (p.call.isEmpty()) "By handheld" else "By handheld, ${p.call}" else if (hubConfigured) "Through the Hub" else if (s.near || !s.bitchat) "Through nearby phones" else "Over Bitchat", Icons.Filled.Person, ReadyTone.BLUE) { onOpen(c.chat) }
         }
         if (persons.isEmpty()) item(key = "nobody") {
             Text("The others appear here once they open Messages, in this app or in your Hub's web app, once their radio has said hello in the family channel, or once their phone was nearby.", style = MaterialTheme.typography.bodySmall, color = muted)
@@ -509,7 +513,7 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
     var saving by remember { mutableStateOf<ChatMessage?>(null) }
     val onHub = Chats.onHub(chat)
     val hasRadio = s.radio.isNotEmpty()
-    val hasHandheld = s.handheld.isNotEmpty() && s.callSign.isNotEmpty()
+    val hasHandheld = s.handheldReady && !(s.frs && chat.startsWith(Chats.APRS))
     // Another station, known by its call sign.
     val station = chat.startsWith(Chats.APRS)
     // Only MeshCore can reach a radio contact, and only Bitchat its strangers.
@@ -567,13 +571,13 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
                 item { TextButton(onRadio) { Text("Connect a MeshCore radio to send") } }
                 if (onHub) item { TextButton(onNearby) { Text("Use nearby phones") } }
                 if (onHub) item { TextButton(onBitchat) { Text("Use Bitchat") } }
-            } else if (!canSend) {
+            } else if (!canSend && route == Route.BITCHAT) {
                 item { TextButton(onBitchat) { Text("Turn on Bitchat to send") } }
             } else if (routes.size > 1) items(routes) { r ->
                 FilterChip(route == r, { scope.launch { actions.setRoute(r) } }, { Text(r.label) }, Modifier.testTag("route_${r.name}"))
             }
         }
-        if (route == Route.PACKET) HandheldNote(hasHandheld, station, text.text, onHandheld)
+        if (route == Route.PACKET) HandheldNote(messenger, s, chat, hasHandheld, text.text, onHandheld)
         places.place?.let { p ->
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp).testTag("message_place"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.Place, null, tint = MaterialTheme.colorScheme.primary)
@@ -641,7 +645,7 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
                 }
             },
             confirmButton = {
-                if (m.mine && (m.hub == Sent.FAILED || m.mesh == Sent.FAILED || m.near == Sent.FAILED || m.bit == Sent.FAILED || m.packet == Sent.FAILED)) TextButton({ chosen = null; scope.launch { messenger.retry(m) } }) { Text("Send again") }
+                if (m.mine && (m.hub == Sent.FAILED || m.mesh == Sent.FAILED || m.near == Sent.FAILED || m.bit == Sent.FAILED || m.packet == Sent.FAILED || m.packet == Sent.ONCE)) TextButton({ chosen = null; scope.launch { messenger.retry(m) } }) { Text("Send again") }
                 else if (m.file != null && m.file.have > 0) TextButton({ chosen = null; saving = m; PhotoTrip.start(); saver.launch(m.file.name) }) { Text("Save") }
                 else TextButton({ chosen = null }) { Text("Close") }
             },

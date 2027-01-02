@@ -6,6 +6,8 @@ import java.util.Locale
 /** How a phone and a packet modem talk (KISS): frames between 0xC0 bytes, each with its kind first. A frame may be spread over several Bluetooth packets. */
 object Kiss {
     const val DATA = 0
+    /** How long to key the radio before the data, in steps of 10 ms. */
+    const val TX_DELAY = 1
     /** "SetHardware": what one modem can do and others pass over. */
     const val HARDWARE = 6
     private const val END = 0xC0

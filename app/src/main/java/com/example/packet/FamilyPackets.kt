@@ -36,15 +36,19 @@ sealed class FamilyPacket {
         private fun unname(s: String) = s.replace("%7C", "|").replace("%25", "%")
         private fun Long.short() = toString(36)
 
-        /** A message in as many packets as it needs. */
-        fun message(key: String, from: String, to: String?, time: Long, text: String): List<ByteArray> {
+        /** A message in as many packets as it needs. [short]: as [Frs] wants them. */
+        fun message(key: String, from: String, to: String?, time: Long, text: String, short: Boolean = false): List<ByteArray> {
             val tail = ",${to?.let(::name).orEmpty()}|${name(from)}|"
-            val room = MAX_INFO - START.length - 1 - MARK - time.short().length - 4 - tail.toByteArray().size
-            if (room < 40) throw IOException("The names are too long for a handheld radio")
+            val room = (if (short) Frs.MAX_INFO else MAX_INFO) - START.length - 1 - MARK - time.short().length - 4 - tail.toByteArray().size
+            val least = if (short) 16 else 40
+            fun next(rest: String): ByteArray {
+                for (most in room downTo least) fitUtf8(rest, most).let { b -> if (!short || Frs.fits(sign(key, 'M', "${time.short()},9/9$tail".toByteArray() + b))) return b }
+                throw IOException("The names are too long for a handheld radio")
+            }
             val parts = mutableListOf<ByteArray>()
             var rest = text
-            do { val b = fitUtf8(rest, room); parts += b; rest = rest.substring(b.toString(Charsets.UTF_8).length) } while (rest.isNotEmpty())
-            if (parts.size > MAX_PARTS) throw IOException("Too long for a handheld radio, which can carry about ${MAX_PARTS * room} letters")
+            do { val b = next(rest); parts += b; rest = rest.substring(b.toString(Charsets.UTF_8).length) } while (rest.isNotEmpty())
+            if (parts.size > MAX_PARTS) throw IOException("Too long for a handheld radio, which can carry about ${MAX_PARTS * parts[0].size} letters${if (short) " on FRS and GMRS" else ""}")
             return parts.mapIndexed { i, b -> sign(key, 'M', "${time.short()},${i + 1}/${parts.size}$tail".toByteArray() + b) }
         }
         fun got(key: String, uid: String, parts: Int, by: String) = sign(key, 'K', "$uid,${parts.toString(36)}|${name(by)}".toByteArray())

@@ -80,6 +80,9 @@ data class SharingState(
     val byHandheld: Boolean = false,
     val onHandheld: (Boolean) -> Unit = {},
     val handheldSentAt: Long = 0,
+    /** The handheld radio is on FRS or GMRS: the position only goes that way when the user taps for it. */
+    val frs: Boolean = false,
+    val onHandheldOnce: () -> Unit = {},
     /** Turns family sharing on again. */
     val onResume: () -> Unit = {}
 ) {
@@ -227,7 +230,8 @@ internal fun PeopleSheet(
                     if (Route.MESH in used) OutlinedButton(sharing.onSendNow, Modifier.testTag("position_send_now")) { Text("Send now by MeshCore") }
                 }
             }
-            if (on && sharing.handheld) item {
+            if (sharing.handheld && sharing.frs && !sharing.saved.paused) item { HandheldPositionOnce(sharing.handheldSentAt.takeIf { it > 0 }?.let { timeAgo(it, now) }, sharing.onHandheldOnce) }
+            if (on && sharing.handheld && !sharing.frs) item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     HandheldPositionRow(sharing.byHandheld, sharing.onHandheld)
                     if (sharing.byHandheld && !sharing.radio) OutlinedButton(sharing.onSendNow, Modifier.testTag("position_send_handheld")) { Text("Send now by handheld") }

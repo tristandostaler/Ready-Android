@@ -61,9 +61,10 @@ class HandheldTest {
     private class Air {
         val modems = Collections.synchronizedList(mutableListOf<Modem>())
         val said = Collections.synchronizedList(mutableListOf<Ax25Frame>())
+        val times = Collections.synchronizedList(mutableListOf<Long>())
         @Volatile var loses: (n: Int, to: Modem) -> Boolean = { _, _ -> false }
         fun say(from: Modem?, frame: ByteArray) {
-            said += Ax25Frame.read(frame)!!
+            times += System.nanoTime() / 1_000_000; said += Ax25Frame.read(frame)!!
             val n = said.size
             for (m in modems.toList()) if (m !== from && !loses(n, m)) m.hear(frame)
         }
@@ -74,11 +75,13 @@ class HandheldTest {
         override var frames = Channel<ByteArray>(Channel.UNLIMITED)
         private val reader = Kiss.Reader { kind, data ->
             if (kind == Kiss.DATA) { assertTrue("${data.size} bytes", data.size in 15..330); air.say(this, data) }
+            else if (kind == Kiss.TX_DELAY) keying = data.single() * 10
             else if (data.toString(Charsets.US_ASCII) == "AGE") { kept.forEach { give(Kiss.HARDWARE, "AGE".toByteArray() + byteArrayOf(1, 0)); give(Kiss.DATA, it) }; kept.clear(); give(Kiss.HARDWARE, "END".toByteArray()) }
             else if (data.toString(Charsets.US_ASCII) == "TEL") give(Kiss.HARDWARE, "TEL".toByteArray() + byteArrayOf(0x1F, 0x40, 77, 0, 0, 0, 0, 0, 0))
         }
         val kept = mutableListOf<ByteArray>()
         @Volatile var open = false
+        @Volatile var keying = 300
         private fun give(kind: Int, data: ByteArray) = Kiss.frame(kind, data).toList().chunked(20).forEach { frames.trySend(it.toByteArray()) }
         fun hear(frame: ByteArray) { assertTrue("${frame.size} bytes", frame.size <= 254); if (open) give(Kiss.DATA, frame) else kept += frame }
         override suspend fun open() { frames = Channel(Channel.UNLIMITED); open = true }
@@ -86,9 +89,9 @@ class HandheldTest {
         override fun close() { open = false; frames.close() }
     }
 
-    private inner class Phone(val name: String, call: String, key: String = this@HandheldTest.key, positions: Boolean = false) {
+    private inner class Phone(val name: String, call: String, key: String = this@HandheldTest.key, positions: Boolean = false, frs: Boolean = false) {
         val modem = Modem().also { air.modems += it }
-        val choices = MutableStateFlow(MessagingSettings(name, MessageIds.hash(name).repeat(2), handheld = "ble:$call", handheldName = "UV5RKISS", callSign = call, handheldPositions = positions))
+        val choices = MutableStateFlow(MessagingSettings(name, MessageIds.hash(name).repeat(2), handheld = "ble:$name", handheldName = "UV5RKISS", callSign = call, handheldPositions = positions, frs = frs))
         val store = MessageStore(context, folder.newFolder()).apply { this["channel"] = key }
         val m = Messenger(
             context, scope, ReadyApiClient(),
@@ -104,7 +107,7 @@ class HandheldTest {
                 override suspend fun setRadio(address: String, name: String) = Unit
             },
             link = { error("no MeshCore radio") }, store = store, handheldLink = { modem },
-            handheldPace = HandheldMessages.Pace(gap = 5, perByte = 0.0, confirm = 10L..60L, again = 300, listen = 80)
+            handheldPace = HandheldMessages.Pace(gap = 5, perByte = 0.0, confirm = 10L..60L, again = 300, listen = 80, spacing = 400)
         )
         suspend fun on() = apply { scope.launch { m.runHandheld(200) }; until("radio of $name") { m.handheldState.value.status == RadioState.Status.ON } }
         fun chat(c: String = Chats.FAMILY) = store.list(c, 100)
@@ -269,6 +272,89 @@ class HandheldTest {
         a.m.stopTold()
         until("gone") { b.m.positions.first().isEmpty() }
         assertTrue(a.store["packet_stop"] != null || air.said.size > n)
+    }
+
+    @Test
+    fun shortPacketsForFrs() {
+        // 1200 bits a second: 250 ms to key, 50 to switch, and 20 zeros and flags at the end of an empty frame.
+        assertEquals(300 + 37, Frs.millis(ByteArray(0)))
+        // A zero goes in after each five ones: 16 ones are 19 bits.
+        assertEquals(Math.ceil((44 + 19) / 1.2).toInt() + 300, Frs.millis(byteArrayOf(-1, -1)))
+        for (text in listOf("On my way", "Écris-moi 💧 ".repeat(8), "?".repeat(150), "~".repeat(150), "word ".repeat(40))) {
+            val parts = FamilyPacket.message(key, "Alexandra", "Zoé", 1790000000, text, short = true)
+            assertEquals(parts.size, Frs.parts("Alexandra", "Zoé", text))
+            assertTrue("$text: ${parts.map { Frs.millis(Frs.frame(it)) }}", parts.all { Frs.fits(it) })
+            assertEquals(text, parts.map { FamilyPacket.read(listOf(key), it) as FamilyPacket.Part }.fold(ByteArray(0)) { a, p -> a + p.text }.toString(Charsets.UTF_8))
+        }
+        assertEquals(1, Frs.parts("Alex", null, "x".repeat(40)))
+        assertNull(Frs.parts("Alex", null, "x".repeat(400)))
+        assertNull(Frs.parts("A name that is much too long for a second of sound on the air", null, "x"))
+        assertTrue(Frs.fits(FamilyPacket.position(key, FamilyPacket.Position(-45.501689, -173.567256, 12.0, 1790000000, true, "Alexandra Roy"))))
+        assertNull("not a call sign", CallSign.of(Frs.FROM))
+    }
+
+    @Test
+    fun onFrsEachPacketGoesOnceAndNothingByItself() = runBlocking {
+        val a = Phone("Alex", "", positions = true, frs = true).on(); val b = Phone("Zoé", "VA2BBB", frs = true).on()
+        until("short keying") { a.modem.keying == 250 }
+        val long = (1..20).joinToString(" ") { "word$it" }
+        a.m.sendText(Chats.FAMILY, long, Route.PACKET)
+        until("all of it") { b.texts() == listOf(long) && a.chat().single().packet == Sent.ONCE }
+        val n = air.said.size
+        assertTrue("$n", n in 3..4)
+        assertTrue(air.said.all { it.from == Frs.FROM && it.path.isEmpty() && Frs.fits(it.info) })
+        assertTrue("${air.times}", air.times.zipWithNext { x, y -> y - x }.all { it >= 390 })
+        // No position by itself, and an APRS message gets no answer.
+        assertFalse(a.m.offerHandheld(PositionFix(45.5, -73.5, 5.0, System.currentTimeMillis())))
+        air.say(null, Ax25Frame("N0CALL", "APDR16", emptyList(), ":VA2BBB   :Hello{5".toByteArray()).bytes())
+        b.modem.close()
+        until("connected again") { b.modem.open }
+        a.modem.close()
+        until("connected again") { a.modem.open }
+        delay(900)
+        assertEquals("nothing confirmed or repeated", n + 1, air.said.size)
+        assertTrue(b.chat(Chats.APRS + "N0CALL").isEmpty())
+        assertEquals(listOf("Alex"), b.m.people.first().filter { it.call == "" }.map { it.name })
+
+        // The user can send it again; the others have it once.
+        a.m.retry(a.chat().single())
+        until("again") { air.said.size == 2 * n + 1 && a.chat().single().packet == Sent.ONCE }
+        delay(100)
+        assertEquals(1, b.chat().size)
+
+        a.m.sendHandheldOnce(PositionFix(45.501689, -73.567256, 7.0, System.currentTimeMillis()))
+        until("on the map") { b.m.positions.first().singleOrNull()?.name == "Alex" }
+        a.m.stopPosition()
+        until("gone") { b.m.positions.first().isEmpty() }
+        val all = air.said.size
+        delay(900)
+        assertEquals("said once", all, air.said.size)
+        a.m.sendText(Chats.APRS + "N0CALL", "Hi", Route.AUTO)
+        until("refused") { a.chat(Chats.APRS + "N0CALL").single().packet == Sent.FAILED }
+    }
+
+    @Test
+    fun fromAmateurRadioToFrsAndBack() = runBlocking {
+        val a = Phone("Alex", "VA2AAA").on(); val b = Phone("Zoé", "VA2BBB").on()
+        air.loses = { _, _ -> true }
+        a.m.sendText(Chats.FAMILY, "Anyone?", Route.PACKET)
+        until("sent") { a.chat().single().packet == Sent.SENT }
+        for (p in listOf(a, b)) { p.choices.value = p.choices.value.copy(frs = true); p.m.handheldChanged() }
+        until("given up there") { a.chat().single().packet == Sent.FAILED }
+        val n = air.said.size
+        air.loses = { _, _ -> false }
+        delay(700)
+        assertEquals("not on the other channel", n, air.said.size)
+        a.m.sendText(Chats.FAMILY, "Here now", Route.PACKET)
+        until("heard") { b.texts() == listOf("Here now") }
+        for (p in listOf(a, b)) { p.choices.value = p.choices.value.copy(frs = false); p.m.handheldChanged() }
+        until("usual keying") { a.modem.keying == 300 && b.modem.keying == 300 }
+        a.m.sendText(Chats.FAMILY, "And back", Route.PACKET)
+        until("confirmed") { a.chat().last().packet == Sent.CONFIRMED }
+        assertEquals("VA2AAA", air.said.first { it.info.toString(Charsets.UTF_8).endsWith("And back") }.from)
+        assertEquals(Sent.ONCE, a.chat()[1].packet)
+        val other = MessageStore(context, folder.newFolder()).apply { import(a.store.export()) }
+        assertEquals(Sent.ONCE, other.list(Chats.FAMILY, 10)[1].packet)
     }
 
     @Test

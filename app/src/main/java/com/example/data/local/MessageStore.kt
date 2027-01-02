@@ -14,7 +14,8 @@ import org.json.JSONObject
 import java.io.File
 
 /** How far a message is on one of its ways. */
-enum class Sent { NO, WAITING, SENT, CONFIRMED, FAILED }
+/** ONCE: it went out by the handheld radio on FRS or GMRS, where nobody confirms by itself. The database has their numbers: add new ones at the end. */
+enum class Sent { NO, WAITING, SENT, CONFIRMED, FAILED, ONCE }
 
 data class MessageFile(val name: String, val mime: String, val size: Long, val tag: String, val hubId: String?, /** Bytes on this phone; 0 when it is not here. */ val have: Long)
 
@@ -92,8 +93,8 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     fun toPack(since: Long) = query(
         "near_id IS NULL AND (near = ${Sent.WAITING.ordinal} OR (near = ${Sent.NO.ordinal} AND chat = 'family' AND time > ? AND route NOT IN ('HUB', 'MESH', 'BITCHAT', 'PACKET'))) AND (file_tag IS NULL OR have > 0)", "$since", order = "time, id"
     )
-    /** Messages of this phone for the handheld radio that are not confirmed. [failed]: also those given up. */
-    fun packetsOut(failed: Boolean = false) = query("mine = 1 AND packet IN (${Sent.WAITING.ordinal}, ${Sent.SENT.ordinal}${if (failed) ", ${Sent.FAILED.ordinal}" else ""})", order = "time, id")
+    /** Messages of this phone for the handheld radio that are not confirmed. [failed]: also those given up, or that went out once. */
+    fun packetsOut(failed: Boolean = false) = query("mine = 1 AND packet IN (${Sent.WAITING.ordinal}, ${Sent.SENT.ordinal}${if (failed) ", ${Sent.FAILED.ordinal}, ${Sent.ONCE.ordinal}" else ""})", order = "time, id")
     fun waitingForNear() = query("near = ${Sent.WAITING.ordinal}")
     fun waitingForBit() = query("bit = ${Sent.WAITING.ordinal} AND mine = 1", order = "time, id")
     /** What this phone said to the family by Bitchat after [since]: whoever comes now gets it too. */
@@ -159,7 +160,7 @@ class MessageStore(context: Context, val dir: File = File(context.noBackupFilesD
     fun setPacket(id: Long, s: Sent, error: String = "") = update(id, ContentValues().apply { put("packet", s.ordinal); put("error", error) })
     /** Another way for a message of this phone. What has gone out already stays as it is; what waits or failed goes on by the chosen ways only. In one step, as it may be going out right now. */
     fun setRoute(id: Long, route: String, hub: Boolean, mesh: Boolean, near: Boolean, bit: Boolean, packet: Boolean) {
-        fun way(column: String, on: Boolean) = "$column = CASE WHEN $column IN (${Sent.SENT.ordinal}, ${Sent.CONFIRMED.ordinal}) THEN $column ELSE ${(if (on) Sent.WAITING else Sent.NO).ordinal} END"
+        fun way(column: String, on: Boolean) = "$column = CASE WHEN $column IN (${Sent.SENT.ordinal}, ${Sent.CONFIRMED.ordinal}, ${Sent.ONCE.ordinal}) THEN $column ELSE ${(if (on) Sent.WAITING else Sent.NO).ordinal} END"
         db.execSQL(
             "UPDATE messages SET route = ?, error = '', ${way("hub", hub)}, ${way("mesh", mesh)}, ${way("near", near)}, ${way("bit", bit)}, ${way("packet", packet)}, near_id = CASE WHEN near IN (${Sent.SENT.ordinal}, ${Sent.CONFIRMED.ordinal}) THEN near_id END WHERE id = ?",
             arrayOf<Any>(route, id)

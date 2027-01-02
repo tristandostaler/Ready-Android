@@ -217,6 +217,24 @@ From version 1.93, Ready sends messages and positions as packets through a handh
 
 Ready never chooses this way by itself: **Auto** and **All** do not use it, and nothing from your Hub, MeshCore, Bitchat or nearby phones is passed on to it. A packet takes one to three seconds, and only one radio can talk at a time.
 
+### On FRS and GMRS channels
+
+From version 1.94, choose **FRS / GMRS** at the top of the handheld radio's page, on every phone of the family, to use those channels instead of amateur ones. No amateur call sign is needed.
+
+> **These are the US rules; other countries differ.** GMRS needs a licence (a fee, no exam), and you say its call sign by voice. FRS needs none, but allows only radios certified for it.
+> As far as we know the UV-5R Mini is certified for neither, so using it there is your own decision. What you send is not encrypted there either.
+
+At first the radio transmits only on amateur frequencies. Switch it on with **=** held to see the hidden menu, and set **TX LOCK** to GMRS (with **REGION** set to the US). Ready never changes the radio's channel or this lock.
+
+Ready keeps to the US limits on data, so some things work differently:
+
+| On FRS and GMRS | How |
+|---|---|
+| Messages | In packets of at most one second, about 40 letters each, with 35 seconds between two. A message has at most 6 packets, so a long one takes about 3 minutes |
+| Confirmations | None by themselves, and nothing goes again by itself: ask for an answer. Tap a message and **Send again** if none comes |
+| Positions | Only when you tap **Send my position once**, there or under **People** on the map. It works without **Share my position** |
+| People without Ready, repeaters | Not by this way |
+
 ## Turning all sharing off for a while
 
 **Family sharing**, on the **More** and **Messages** pages (version 1.82 or later), is one switch for **Share my position**, the MeshCore radio, the handheld radio, nearby phones and Bitchat. It shows once one of them is set up.
@@ -232,7 +250,7 @@ Your plan is stored on the phone. The app contacts:
 - **your Hub**, if you connect one. It receives your exact position only while **Share my position** is on (off by default), and the messages you send through it, with the places in them;
 - **your MeshCore radio**, if you connect one. It sends your messages and, while **Share my position** is on, your exact position, encrypted for the family's
   channel or for one person. Whoever has the channel's key can read them;
-- **your handheld radio**, if you connect one. It sends only the messages for which you choose **Handheld** and, with **Also by handheld radio** on while you share your position, your exact position. None of it is encrypted: anyone
+- **your handheld radio**, if you connect one. It sends only the messages for which you choose **Handheld** and, with **Also by handheld radio** on while you share your position, your exact position; on FRS and GMRS only when you tap **Send my position once**. None of it is encrypted: anyone
   who listens can read it, with your name and call sign, and APRS stations may put it on public maps on the internet;
 - **nearby phones**, if you turn them on. They exchange encrypted messages and, while **Share my position** is on, your exact position with phones that have your family's key, and pass on the positions of others. Others nearby can notice over Bluetooth that a phone uses Ready, and see the name of its Wi-Fi Direct network, but not whose it is or what it says.
   With **Share maps, documents and updates** on, phones with your family's key can also get the maps, library and equipment manuals on this one, and have it fetch such things from the Hub or the internet;

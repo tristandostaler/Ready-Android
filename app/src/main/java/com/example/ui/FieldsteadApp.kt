@@ -1216,7 +1216,7 @@ fun FieldsteadApp(
                                     onStart = viewModel::startPositionSharing, onRename = viewModel::setMyName, onStop = viewModel::stopPositionSharing,
                                     radio = messaging.chosen.radio.isNotEmpty(), route = messaging.positions, onRoute = viewModel::setPositionRoute, onSendNow = viewModel::sendPositionNow, radioSentAt = radioSentAt,
                                     near = messaging.chosen.near, nearSentAt = nearSentAt, onResume = { viewModel.setFamilySharing(true) },
-                                    handheld = messaging.chosen.let { it.handheld.isNotEmpty() && it.callSign.isNotEmpty() }, byHandheld = messaging.chosen.packetPositions, onHandheld = viewModel::setHandheldPositions, handheldSentAt = handheldSentAt
+                                    handheld = messaging.chosen.handheldReady, frs = messaging.chosen.frs, onHandheldOnce = viewModel::sendPositionByHandheld, byHandheld = messaging.chosen.packetPositions, onHandheld = viewModel::setHandheldPositions, handheldSentAt = handheldSentAt
                                 ),
                                 defaultMapPref = defaultMap,
                                 onSetDefaultMap = { key, label ->

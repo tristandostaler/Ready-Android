@@ -198,6 +198,8 @@ data class MessagingSettings(
     val digipeat: Boolean = false,
     /** Whether the position goes by the handheld radio too, while it is shared. */
     val handheldPositions: Boolean = false,
+    /** The handheld radio is on an FRS or GMRS channel, which has other rules ([com.example.packet.Frs]) and needs no amateur call sign. */
+    val frs: Boolean = false,
     /** Family sharing is off ([FamilySharing]): there is no radio, no handheld, no Bitchat and no nearby phones here, whatever the user chose, which is in [chosen]. */
     val paused: Boolean = false, private val kept: MessagingSettings? = null
 ) {
@@ -207,8 +209,10 @@ data class MessagingSettings(
     val sharesFiles get() = near && nearFiles
     /** Strangers' phones only meet over Bluetooth: the Wi-Fi network is the family's. */
     val relays get() = nearRelay && nearBluetooth
-    /** Whether the position may go out by the handheld radio. */
-    val packetPositions get() = handheld.isNotEmpty() && callSign.isNotEmpty() && handheldPositions
+    /** Whether the position goes out by the handheld radio every few minutes. */
+    val packetPositions get() = handheldReady && !frs && handheldPositions
+    /** Whether something can be sent by the handheld radio. */
+    val handheldReady get() = handheld.isNotEmpty() && (frs || callSign.isNotEmpty())
     /** Whether this phone's user has said who they are. */
     val ready get() = name.isNotBlank() && deviceId.isNotBlank()
 }
@@ -419,6 +423,7 @@ class ThemePreferences(private val context: Context) {
     private val keyCallSign = stringPreferencesKey("ready_call_sign")
     private val keyDigipeat = booleanPreferencesKey("ready_handheld_digipeat")
     private val keyHandheldPositions = booleanPreferencesKey("ready_handheld_positions")
+    private val keyHandheldFrs = booleanPreferencesKey("ready_handheld_frs")
     private val keyBitchat = booleanPreferencesKey("ready_bitchat")
     private val keyBitName = stringPreferencesKey("ready_bitchat_name")
     private val keyMessageRoute = stringPreferencesKey("ready_message_route")
@@ -439,7 +444,7 @@ class ThemePreferences(private val context: Context) {
         keyDarkMode, keyCompactMode, keyShowAssistant, keyShowDashKpis, keyShowDashAreas, keyShowDashScenarios, keyShowDashAlerts,
         keyLargeReaderText, keyRemindersEnabled, keyRemindExpiring, keyRemindTasks, keyRemindGenerators, keyRemindHubAlerts,
         keyRemindSensors, keyRemindMedications, keyRemindPowerStations, keyRemindKits, keyRemindWarranties, keyRemindVehicles,
-        keyRemindLowStock, keyInstantAlerts, keyPositionAlerts, keyUpdateChecks
+        keyRemindLowStock, keyInstantAlerts, keyPositionAlerts, keyUpdateChecks, keyHandheldFrs
     )
     private val phoneLocks = listOf(keyVaultLockEnabled, keyVaultLockFullApp)
     private val phoneInts = listOf(keyKcalPerPerson, keyExpiryWarnDays, keyRemindIntervalHours)
@@ -456,7 +461,7 @@ class ThemePreferences(private val context: Context) {
 
     /** [from] without what is about its user: for the phone of someone else. That phone chooses by itself who it is and what it says about where it is. */
     fun forSomeoneElse(from: JSONObject): JSONObject = JSONObject(from.toString()).apply {
-        (listOf(keyShareName, keyCallSign, keyMessageRoute, keyPositionRoute, keyPositionAlerts, keyInstantAlerts, keyRemindersEnabled, keyUpdateChecks) + phoneLocks).forEach { remove(it.name) }
+        (listOf(keyShareName, keyCallSign, keyHandheldFrs, keyMessageRoute, keyPositionRoute, keyPositionAlerts, keyInstantAlerts, keyRemindersEnabled, keyUpdateChecks) + phoneLocks).forEach { remove(it.name) }
     }
 
     /** [canLock]: false on a phone without a screen lock, where turning on the app lock would shut the user out. */
@@ -714,7 +719,7 @@ class ThemePreferences(private val context: Context) {
             it[keyShareName].orEmpty(), it[keyShareDevice].orEmpty(), it[keyRadio].orEmpty(), it[keyRadioName].orEmpty(),
             com.example.data.repository.Route.of(it[keyMessageRoute]), com.example.data.repository.Route.of(it[keyPositionRoute]),
             it[keyNearBluetooth] == true, it[keyNearWifi] == true, it[keyNearRelay] == true, it[keyNearFiles] != false, it[keyBitchat] == true, it[keyBitName].orEmpty(), 
-            it[keyHandheld].orEmpty(), it[keyHandheldName].orEmpty(), it[keyCallSign].orEmpty(), it[keyDigipeat] == true, it[keyHandheldPositions] == true, paused = it[keySharingOff] != null
+            it[keyHandheld].orEmpty(), it[keyHandheldName].orEmpty(), it[keyCallSign].orEmpty(), it[keyDigipeat] == true, it[keyHandheldPositions] == true, it[keyHandheldFrs] == true, paused = it[keySharingOff] != null
         )
         if (it[keySharingOff] == OFF) all.copy(radio = "", radioName = "", nearBluetooth = false, nearWifi = false, nearRelay = false, bitchat = false, handheld = "", handheldName = "", kept = all) else all
     }
@@ -739,6 +744,7 @@ class ThemePreferences(private val context: Context) {
     }
     suspend fun setCallSign(call: String) { context.dataStore.edit { it[keyCallSign] = call } }
     suspend fun setDigipeat(on: Boolean) { context.dataStore.edit { it[keyDigipeat] = on } }
+    suspend fun setFrs(on: Boolean) { context.dataStore.edit { it[keyHandheldFrs] = on; if (on) it[keyHandheldPositions] = false } }
     suspend fun setHandheldPositions(on: Boolean) { context.dataStore.edit { it[keyHandheldPositions] = on } }
 
     suspend fun setNearRelay(on: Boolean) { context.dataStore.edit { it[keyNearRelay] = on } }

@@ -345,7 +345,7 @@ class Messenger internal constructor(
     suspend fun retry(m: ChatMessage) = withContext(Dispatchers.IO) {
         if (m.hub == Sent.FAILED) store.setHub(m.id, Sent.WAITING)
         if (m.mesh == Sent.FAILED) store.setMesh(m.id, Sent.WAITING)
-        if (m.packet == Sent.FAILED) store.setPacket(m.id, Sent.WAITING)
+        if (m.packet == Sent.FAILED || m.packet == Sent.ONCE && Sent.FAILED !in listOf(m.hub, m.mesh, m.near, m.bit)) store.setPacket(m.id, Sent.WAITING)
         if (m.near == Sent.FAILED) { store.setParcel(m.id, null); store.setNear(m.id, Sent.WAITING) }
         if (m.bit == Sent.FAILED) store.setBit(m.id, Sent.WAITING)
         kick()
@@ -1221,7 +1221,14 @@ class Messenger internal constructor(
     /** Sends where this phone is by the handheld radio, if the user turned that on and it is time to. True when it is on its way. */
     suspend fun offerHandheld(fix: PositionFix, now: Boolean = false): Boolean {
         val s = prefs.get()
-        return s.packetPositions && s.ready && handheld.offerPosition(fix, s.name, forHub = s.positions != Route.MESH && s.positions != Route.NEARBY || !hasHub(), now)
+        return s.packetPositions && s.ready && handheld.offerPosition(fix, s.name, forHub(s), now)
+    }
+    private suspend fun forHub(s: MessagingSettings) = s.positions != Route.MESH && s.positions != Route.NEARBY || !hasHub()
+    /** The user tapped to send where this phone is by the handheld radio, once. The position need not be shared otherwise. */
+    suspend fun sendHandheldOnce(fix: PositionFix) {
+        val s = prefs.get()
+        if (!s.ready) throw IOException("Choose the name that others see first")
+        if (!s.handheldReady || !handheld.offerPosition(fix, s.name, forHub(s), true)) throw IOException("The handheld radio is not connected")
     }
     /** When this phone's position was last given to nearby phones; 0 when it has not been. */
     val nearPositionAt: StateFlow<Long> get() = near.positionAt

@@ -2,12 +2,14 @@ package com.example.data.repository
 
 import com.example.data.local.ChatMessage
 import com.example.data.local.MessageStore
+import com.example.data.local.MessagingSettings
 import com.example.data.local.Sent
 import com.example.mesh.MeshLink
 import com.example.packet.Aprs
 import com.example.packet.Ax25Frame
 import com.example.packet.CallSign
 import com.example.packet.FamilyPacket
+import com.example.packet.Frs
 import com.example.packet.Kiss
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +34,7 @@ data class HandheldState(val status: RadioState.Status = RadioState.Status.OFF, 
  * Messages and positions by a handheld radio with a packet modem (`packet/`). The air is slow (1200 baud), shared and loses packets, so each message is confirmed by who got it, with the
  * parts that arrived, and what is missing goes again a few times. It is public too: only what the user sends this way goes out, nothing is passed on to it from elsewhere.
  * With people who do not have Ready, it exchanges ordinary APRS messages by call sign.
+ * On FRS and GMRS channels ([MessagingSettings.frs]) the rules are others ([Frs]): each message goes out once, in short packets far apart, and nothing is said by itself.
  */
 internal class HandheldMessages(
     private val store: MessageStore, private val prefs: Messenger.Choices,
@@ -52,7 +55,9 @@ internal class HandheldMessages(
         /** Without a confirmation, it goes again after this, and each time later. */
         val again: Long = 15_000,
         /** After a message, the others get a chance to answer. */
-        val listen: Long = 6000
+        val listen: Long = 6000,
+        /** Between two packets on FRS and GMRS. */
+        val spacing: Long = Frs.SPACING
     ) {
         fun airtime(bytes: Int) = gap + (bytes * perByte).toLong()
     }
@@ -94,7 +99,7 @@ internal class HandheldMessages(
             for (what in listOf("AGE", "TEL")) write(l, Kiss.frame(Kiss.HARDWARE, what.toByteArray()))
             _state.value = HandheldState(RadioState.Status.ON)
             // Whether these arrived is not known any more.
-            for (m in store.packetsOut()) if (m.packet == Sent.SENT && !outs.containsKey(m.id)) store.setPacket(m.id, Sent.WAITING)
+            for (m in store.packetsOut()) if (m.packet == Sent.SENT && !outs.containsKey(m.id)) { if (prefs.get().frs) store.setPacket(m.id, Sent.FAILED, UNCONFIRMED) else store.setPacket(m.id, Sent.WAITING) }
             coroutineScope {
                 launch {
                     val whole = ArrayDeque<Pair<Int, ByteArray>>()
@@ -128,22 +133,67 @@ internal class HandheldMessages(
     private val answers = LinkedHashMap<String, Answer>()
     @Volatile private var quietUntil = 0L
 
+    /** The rules of FRS and GMRS hold; null before the first look at the settings. */
+    @Volatile private var frs: Boolean? = null
+
     private suspend fun send(l: MeshLink) {
+        var delaySet = false
         while (true) {
             val s = prefs.get()
-            val call = CallSign.of(s.callSign)
-            val info = if (call == null) null else next()
+            if (frs != s.frs) { delaySet = false; if (frs != null) changeRules(s.frs); frs = s.frs }
+            if (!delaySet) {
+                if (s.frs) { store[DELAY] = "1"; write(l, Kiss.frame(Kiss.TX_DELAY, byteArrayOf(Frs.TX_DELAY.toByte()))) }
+                else if (store[DELAY] != null) { write(l, Kiss.frame(Kiss.TX_DELAY, byteArrayOf(Frs.TX_DELAY_USUAL.toByte()))); store[DELAY] = null }
+                delaySet = true
+            }
+            val call = if (s.frs) Frs.FROM else CallSign.of(s.callSign)
+            val info = if (call == null) null else if (s.frs) nextOnce() else next()
             if (info == null) {
-                withTimeoutOrNull(pause()) { wake.receive() }
+                withTimeoutOrNull(if (s.frs) pauseOnce() else pause()) { wake.receive() }
                 continue
             }
+            // Too long for the rules, such as a position with a very long name.
+            if (s.frs && !Frs.fits(info.first)) { info.second(); continue }
             onBusy()
-            val frame = Ax25Frame(call!!, FamilyPacket.TO, if (s.digipeat) listOf("WIDE1-1", "WIDE2-1") else emptyList(), info.first).bytes()
+            val frame = if (s.frs) Frs.frame(info.first) else Ax25Frame(call!!, FamilyPacket.TO, if (s.digipeat) listOf("WIDE1-1", "WIDE2-1") else emptyList(), info.first).bytes()
+            if (s.frs) store[SAID_AT] = "${now()}"
             write(l, Kiss.frame(Kiss.DATA, frame))
             info.second()
             delay(pace.airtime(frame.size))
         }
     }
+
+    /** The radio is used on other channels now: what was under way does not go on there. */
+    private fun changeRules(frs: Boolean) {
+        synchronized(lock) { answers.clear(); outs.clear() }
+        quietUntil = 0
+        if (frs) for (m in store.packetsOut()) if (m.packet == Sent.SENT) store.setPacket(m.id, Sent.FAILED, UNCONFIRMED)
+    }
+
+    /** When the next packet may go out on FRS and GMRS, also after Ready was closed in between. */
+    private fun freeIn(): Long = store[SAID_AT]?.toLongOrNull()?.let { (it + pace.spacing - now()).coerceIn(0, pace.spacing) } ?: 0
+
+    /** As [next], on FRS and GMRS: only what the user sent, each packet once. */
+    private fun nextOnce(): Pair<ByteArray, () -> Unit>? {
+        load()
+        if (freeIn() > 0) return null
+        store[STOP]?.split("\n")?.let { (name, left) ->
+            if (left == "2") return FamilyPacket.stopped(keys()[0], now() / 1000, name) to { store[STOP] = null }
+            store[STOP] = null
+        }
+        positionDue?.let { p -> return FamilyPacket.position(keys()[0], p) to { if (positionDue === p) positionDue = null; store[SHARED] = "1" } }
+        for (o in outs.values.sortedWith(compareBy({ it.m.time }, { it.m.id }))) {
+            val part = o.left.firstOrNull()
+            // Deleted, another way was chosen, or someone has it.
+            if (part == null || store.byId(o.m.id)?.packet != Sent.WAITING) { outs.remove(o.m.id); continue }
+            return o.parts[part] to {
+                o.left.remove(part)
+                if (o.left.isEmpty()) { outs.remove(o.m.id); if (store.byId(o.m.id)?.packet == Sent.WAITING) store.setPacket(o.m.id, Sent.ONCE) }
+            }
+        }
+        return null
+    }
+    private fun pauseOnce() = if (outs.isNotEmpty() || positionDue != null || store[STOP] != null) freeIn().coerceIn(20, 30_000) else 30_000
 
     /** What goes out now, and what to do once it did. */
     private suspend fun next(): Pair<ByteArray, () -> Unit>? {
@@ -194,12 +244,13 @@ internal class HandheldMessages(
             if (now() / 1000 - m.time > DAY_S) { store.setPacket(m.id, Sent.FAILED, "The radio was not connected for a day."); continue }
             try {
                 if (m.file != null) throw IOException(NO_FILES)
+                if (frs == true && m.chat.startsWith(Chats.APRS)) throw IOException(NO_STATIONS)
                 outs[m.id] = if (m.chat.startsWith(Chats.APRS)) newNumber().let { n -> Out(m, listOf(Aprs.message(m.chat.removePrefix(Chats.APRS), m.text, n)), n) }
                 else Out(m, packets(m), idOf(m.from, m.time))
             } catch (e: IOException) { store.setPacket(m.id, Sent.FAILED, e.message.orEmpty()) }
         }
     }
-    private fun packets(m: ChatMessage) = FamilyPacket.message(keys()[0], m.from, if (m.chat == Chats.FAMILY) null else titleOf(m.chat), m.time, m.text)
+    private fun packets(m: ChatMessage) = FamilyPacket.message(keys()[0], m.from, if (m.chat == Chats.FAMILY) null else titleOf(m.chat), m.time, m.text, short = frs == true)
     /** Of a message, known from any of its parts. */
     private fun idOf(from: String, time: Long) = MessageIds.hash("${MessageIds.personKey(from)}\n$time")
     private fun newNumber() = (((store["packet_number"]?.toIntOrNull() ?: 0) + 1) % 1296).let { n -> store["packet_number"] = "$n"; n.toString(36).padStart(2, '0') }
@@ -233,15 +284,16 @@ internal class HandheldMessages(
         if (!s.ready) return
         onBusy()
         when (val p = FamilyPacket.read(keys(), f.info)) {
-            is FamilyPacket.Part -> part(p, s.name, f.from)
+            is FamilyPacket.Part -> part(p, s, f.from)
             is FamilyPacket.Got -> { met(p.by, f.from); got(p) }
             is FamilyPacket.Stopped -> place(p.name, null, true, p.time * 1000)
             is FamilyPacket.Position -> { met(p.name, f.from); place(p.name, Messenger.HeardPosition(p.name, p.lat, p.lon, p.acc, minOf(p.time * 1000, now())), p.forHub, Long.MAX_VALUE) }
-            null -> if (call != null) aprs(f, call, ago)
+            null -> if (call != null && !s.frs) aprs(f, call, ago)
         }
     }
 
-    private suspend fun part(p: FamilyPacket.Part, me: String, call: String) {
+    private suspend fun part(p: FamilyPacket.Part, s: MessagingSettings, call: String) {
+        val me = s.name
         val mine = MessageIds.personKey(p.from) == MessageIds.personKey(me)
         if (p.to != null && !mine && MessageIds.personKey(p.to) != MessageIds.personKey(me)) return
         if (!mine) met(p.from, call)
@@ -260,7 +312,7 @@ internal class HandheldMessages(
             ByteArrayOutputStream().apply { m.parts.forEach { write(it!!) } }.toString("UTF-8"), p.time
         )
         // Another phone of the same person is not who it was for.
-        if (mine) return
+        if (mine || s.frs) return
         // Not while the rest is still coming.
         val rest = if (whole) 0 else p.total - 1 - p.index
         answer(id, rest * pace.airtime(FamilyPacket.MAX_INFO + 30) + pace.confirm.random()) { FamilyPacket.got(keys()[0], id, m.mask, me) }
@@ -277,7 +329,8 @@ internal class HandheldMessages(
         val missing = o.all.filter { p.parts shr it and 1 == 0 }
         synchronized(lock) {
             if (missing.isEmpty()) { if (o.done == 0L) { o.done = now(); o.left.clear() } }
-            else if (o.tries < TRIES) { o.tries++; if (o.left.size == o.parts.size) o.left.clear(); o.left.addAll(missing); o.lacking = missing; o.at = now() + pace.confirm.first }
+            // On FRS and GMRS nothing goes out again by itself.
+            else if (frs != true && o.tries < TRIES) { o.tries++; if (o.left.size == o.parts.size) o.left.clear(); o.left.addAll(missing); o.lacking = missing; o.at = now() + pace.confirm.first }
         }
         if (missing.isEmpty()) { quietUntil = 0; store.setPacket(m.id, Sent.CONFIRMED) }
         kick()
@@ -308,13 +361,15 @@ internal class HandheldMessages(
         val a = JSONArray(store["packet_people"] ?: "[]")
         (0 until a.length()).map { i -> a.getJSONObject(i).let { Triple(it.getString("name"), it.getString("call"), it.getLong("day")) } }
     }.getOrDefault(emptyList())
-    /** Names and call signs of the family's people whom the radio heard within weeks. */
+    /** Names and call signs (empty when unknown) of the family's people whom the radio heard within weeks. */
     fun people(): List<Pair<String, String>> = known().map { it.first to it.second }
     @Synchronized private fun met(name: String, call: String) {
         if (name.isBlank()) return
         val day = now() / 86_400_000
         val all = known()
-        val new = all.filter { MessageIds.personKey(it.first) != MessageIds.personKey(name) && day - it.third < 30 } + Triple(name, call, day)
+        // On FRS and GMRS nobody tells a call sign.
+        val sign = CallSign.of(call) ?: all.find { MessageIds.personKey(it.first) == MessageIds.personKey(name) }?.second.orEmpty()
+        val new = all.filter { MessageIds.personKey(it.first) != MessageIds.personKey(name) && day - it.third < 30 } + Triple(name, sign, day)
         if (new.toSet() != all.toSet()) store["packet_people"] = JSONArray(new.map { JSONObject().put("name", it.first).put("call", it.second).put("day", it.third) }).toString()
     }
 
@@ -357,6 +412,11 @@ internal class HandheldMessages(
         private const val SAID_MS = 30 * 60_000L
         private const val DAY_S = 86_400L
         private const val STOP = "packet_stop"
+        private const val NO_STATIONS = "Messages to a call sign are for amateur radio, and the handheld radio is set to FRS / GMRS."
+        /** When the last packet went out on FRS or GMRS. */
+        private const val SAID_AT = "packet_said_at"
+        /** The modem was told to key the radio for a shorter time. */
+        private const val DELAY = "packet_delay"
         private const val SHARED = "packet_shared"
     }
 }

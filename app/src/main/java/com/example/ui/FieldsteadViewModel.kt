@@ -2406,6 +2406,10 @@ class FieldsteadViewModel(
         viewModelScope.launch { themePreferences.setHandheldPositions(on); if (!on) repository.messenger.stopHandheldPosition() }
     }
 
+    fun sendPositionByHandheld() {
+        viewModelScope.launch { repository.sendPositionByHandheld().onSuccess { postToast("Your position is on its way by handheld radio") }.onFailure { postToast(it.message ?: "Your position was not sent") } }
+    }
+
     fun sendPositionNow() {
         viewModelScope.launch { repository.sendPositionNow().onSuccess { postToast("Your position is on its way by radio") }.onFailure { postToast(it.message ?: "Your position was not sent") } }
     }
@@ -2425,6 +2429,9 @@ class FieldsteadViewModel(
         setCallSign = { themePreferences.setCallSign(it); repository.messenger.handheldChanged() },
         setDigipeat = { themePreferences.setDigipeat(it) },
         setHandheldPositions = { setHandheldPositions(it) },
+        // Those who heard the position on the channel used until now are told first.
+        setFrs = { if (it && themePreferences.getMessaging().packetPositions) repository.messenger.stopHandheldPosition(); themePreferences.setFrs(it); repository.messenger.handheldChanged() },
+        sendPositionByHandheld = ::sendPositionByHandheld,
         setNearRelay = { themePreferences.setNearRelay(it) },
         setNearFiles = { themePreferences.setNearFiles(it) },
         setNearby = { bluetooth, wifi -> themePreferences.setNearby(bluetooth, wifi); repository.messenger.nearbyChanged() },

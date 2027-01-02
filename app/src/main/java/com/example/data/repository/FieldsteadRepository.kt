@@ -3224,6 +3224,13 @@ class FieldsteadRepository(
         val byHandheld = withContext(Dispatchers.IO) { messenger.offerHandheld(at, now = true) }
         return if (messenger.offerPosition(at, byHub = false, now = true) || byHandheld) Result.success(Unit) else Result.failure(java.io.IOException("The radio is not connected"))
     }
+    /** Once, by the handheld radio, because the user tapped for it; also while the position is not shared. */
+    suspend fun sendPositionByHandheld(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val at = lastFix?.takeIf { System.currentTimeMillis() - it.at < 2 * 60_000L } ?: com.example.data.local.PhonePosition.current(appContext)?.takeIf { System.currentTimeMillis() - it.at < 10 * 60_000L }?.let { PositionFix(it.lat, it.lon, null, it.at) } ?: throw java.io.IOException("Your position is not known yet")
+            messenger.sendHandheldOnce(at)
+        }
+    }
     @Volatile private var lastFix: PositionFix? = null
 
     private suspend fun hubPosition(s: com.example.data.local.PositionSharing, fix: PositionFix): Result<Unit> {

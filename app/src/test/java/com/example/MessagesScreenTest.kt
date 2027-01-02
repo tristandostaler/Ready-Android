@@ -187,6 +187,33 @@ class MessagesScreenTest {
         saveScreen(compose, "handheld_sheet")
     }
 
+    @Test
+    fun frsNeedsNoCallSign() {
+        val settings = MutableStateFlow(MessagingSettings("Alex", "alex-1"))
+        val m = phone(settings, FakeRadio(air, "x", 9), true)
+        var sent = 0
+        val sheet = mutableStateOf(true)
+        compose.setContent {
+            FieldsteadTheme {
+                val s = settings.collectAsState().value
+                if (sheet.value) com.example.ui.screens.HandheldSheet(m, s, false, MessagesActions(setFrs = { settings.value = settings.value.copy(frs = it) }, sendPositionByHandheld = { sent++ }), {}, {}) {}
+                else com.example.ui.screens.HandheldNote(m, s, Chats.FAMILY, true, "word ".repeat(20)) {}
+            }
+        }
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("handheld_frs").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("handheld_frs").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("call_sign").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithTag("handheld_search").assertIsEnabled()
+        saveScreen(compose, "handheld_sheet_frs_new")
+        settings.value = settings.value.copy(handheld = "ble:AA", handheldName = "UV5RKISS")
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("handheld_position_once").fetchSemanticsNodes().isNotEmpty() }
+        for (gone in listOf("handheld_positions", "handheld_digipeat", "station_call")) compose.onNodeWithTag(gone).assertDoesNotExist()
+        assertEquals("not by itself", 0, sent)
+        saveScreen(compose, "handheld_sheet_frs")
+        sheet.value = false
+        compose.waitUntil(5000) { compose.onAllNodesWithText("It goes as 2 packets and takes about 1 min.", substring = true).fetchSemanticsNodes().isNotEmpty() }
+    }
+
     // A text field in a dialog never goes idle under Robolectric on the tall screen used above.
     @Test
     @Config(qualifiers = "w320dp-h470dp")
