@@ -18,6 +18,7 @@ import com.example.data.local.ThemePreferences
 import com.example.data.repository.FieldsteadRepository
 import com.example.notifications.AppUpdateWorker
 import com.example.notifications.HubAlertService
+import com.example.notifications.HandheldService
 import com.example.notifications.MeshService
 import com.example.notifications.NearbyService
 import com.example.notifications.MessageNotifier
@@ -63,13 +64,18 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             // Also each time the app comes back on screen: Android may have ended it.
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(themePreferences.positionSharing.map { it.on }, themePreferences.serverConfig.map { it.isConfigured }, themePreferences.messaging.map { Triple(it.radio, it.positions, it.near) }) { on, hub, mesh -> Triple(on, hub, mesh) }
+                combine(themePreferences.positionSharing.map { it.on }, themePreferences.serverConfig.map { it.isConfigured }, themePreferences.messaging.map { listOf(it.radio, it.positions, it.near, it.packetPositions) }) { on, hub, mesh -> Triple(on, hub, mesh) }
                     .distinctUntilChanged().collect { PositionShareService.sync(applicationContext, onScreen = true) }
             }
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 themePreferences.messaging.map { it.radio }.distinctUntilChanged().collect { MeshService.sync(applicationContext) }
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                themePreferences.messaging.map { it.handheld }.distinctUntilChanged().collect { HandheldService.sync(applicationContext) }
             }
         }
         lifecycleScope.launch {

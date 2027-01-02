@@ -156,6 +156,11 @@ class MessagesActions(
     val setRoute: suspend (Route) -> Unit = {},
     /** Bluetooth, Wi-Fi Direct. */
     val setNearby: suspend (Boolean, Boolean) -> Unit = { _, _ -> },
+    /** Address and name; empty for none. */
+    val setHandheld: suspend (String, String) -> Unit = { _, _ -> },
+    val setCallSign: suspend (String) -> Unit = {},
+    val setDigipeat: suspend (Boolean) -> Unit = {},
+    val setHandheldPositions: (Boolean) -> Unit = {},
     val setNearRelay: suspend (Boolean) -> Unit = {},
     val setNearFiles: suspend (Boolean) -> Unit = {},
     val onToast: (String) -> Unit = {}
@@ -169,7 +174,7 @@ private fun clock(time: Long): String {
     return (if (day.format(d) == day.format(Date())) "" else day.format(d) + " ") + DateFormat.getTimeInstance(DateFormat.SHORT).format(d)
 }
 
-private fun failed(m: ChatMessage) = m.mine && listOf(m.hub, m.mesh, m.near).let { all -> Sent.FAILED in all && Sent.CONFIRMED !in all }
+private fun failed(m: ChatMessage) = m.mine && listOf(m.hub, m.mesh, m.near, m.packet).let { all -> Sent.FAILED in all && Sent.CONFIRMED !in all }
 
 /** Android's page of the app's notifications; it also works after the question was refused, when Android no longer asks. */
 private fun notificationSettings(context: Context) =
@@ -188,12 +193,20 @@ internal fun sentText(m: ChatMessage): String {
             Sent.WAITING -> if (m.hub == Sent.CONFIRMED || m.mesh == Sent.CONFIRMED || m.mesh == Sent.SENT) null else "waiting for a phone nearby"
             Sent.FAILED -> "no phone came near"
             else -> null
+        },
+        when (m.packet) {
+            // In the family, the first one who has it says so.
+            Sent.CONFIRMED -> if (m.chat == Chats.FAMILY) "Handheld, someone received it" else "Handheld, received"
+            Sent.SENT -> "Handheld, waiting for confirmation"
+            Sent.WAITING -> "waiting for the handheld radio"
+            Sent.FAILED -> "not confirmed by handheld"
+            else -> null
         }
     )
     return parts.joinToString(" · ")
 }
 
-/** Messages with the family, one person or a radio contact, by the Hub, by MeshCore and from phone to phone. */
+/** Messages with the family, one person or a radio contact, by the Hub, by MeshCore, by handheld radio and from phone to phone. */
 @Composable
 fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<String>, actions: MessagesActions, onBack: () -> Unit, startChat: String? = null, modifier: Modifier = Modifier,
     sharing: FamilySharing = FamilySharing(), onSharing: (Boolean) -> Unit = {},
@@ -217,6 +230,7 @@ fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<Str
     LaunchedEffect(toSend) { if (toSend != null) { setPlace(toSend); onTaken() } }
     var radioSheet by rememberSaveable { mutableStateOf(false) }
     var nearSheet by rememberSaveable { mutableStateOf(false) }
+    var handheldSheet by rememberSaveable { mutableStateOf(false) }
     val peers by messenger.nearby.peers.collectAsState()
     val nearProblems by messenger.nearby.problems.collectAsState()
     val otherKey by messenger.nearby.otherKey.collectAsState()
@@ -240,25 +254,27 @@ fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<Str
         Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
             val c = chat
             if (c != null && s.ready) Column {
-                if (s.paused && (s.radio.isNotEmpty() || s.near)) SharingOffNote("Family sharing is off. What goes by radio or nearby phones waits until you turn it on.", { onSharing(true) }, Modifier.padding(horizontal = 12.dp))
-                ChatPane(messenger, c, s, hubConfigured, chats.find { it.chat == c }, actions, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }, PlaceActions(place, ::setPlace, places, onChooseOnMap, onSaveWaypoint))
+                if (s.paused && (s.radio.isNotEmpty() || s.near || s.handheld.isNotEmpty())) SharingOffNote("Family sharing is off. What goes by radio or nearby phones waits until you turn it on.", { onSharing(true) }, Modifier.padding(horizontal = 12.dp))
+                ChatPane(messenger, c, s, hubConfigured, chats.find { it.chat == c }, actions, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }, onHandheld = { handheldSheet = true }, PlaceActions(place, ::setPlace, places, onChooseOnMap, onSaveWaypoint))
             }
-            else ChatList(place, { setPlace(null) }, s, chats, people, radio, hub, hubConfigured, names, peers, nearProblems, otherKey > 0, actions, sharing, onSharing, onOpen = { chat = it }, onRadio = { radioSheet = true }, onNearby = { nearSheet = true })
+            else ChatList(place, { setPlace(null) }, s, chats, people, radio, hub, hubConfigured, names, peers, nearProblems, otherKey > 0, actions, sharing, onSharing, onOpen = { chat = it }, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }) { HandheldWay(messenger, s) { handheldSheet = true } }
         }
     }
     if (radioSheet) RadioSheet(messenger, s, radio, hubConfigured, actions, { onSharing(true) }) { radioSheet = false }
     if (nearSheet) NearbySheet(messenger, s, peers, nearProblems, hubConfigured, actions, { onSharing(true) }) { nearSheet = false }
+    if (handheldSheet) HandheldSheet(messenger, s, hubConfigured, actions, { onSharing(true) }, { handheldSheet = false; chat = it }) { handheldSheet = false }
 }
 
 private fun chatTitle(chat: String, chats: List<ChatInfo>, people: List<Person>, radio: RadioState) = when {
     chat == Chats.FAMILY -> "Family"
+    chat.startsWith(Chats.APRS) -> chat.removePrefix(Chats.APRS)
     else -> people.find { Chats.person(it.name) == chat }?.name ?: radio.contacts.find { Chats.radio(it.key) == chat }?.name ?: chats.find { it.chat == chat }?.title ?: "Messages"
 }
 
 @Composable
 private fun ChatList(
     place: SharedPlace?, onDropPlace: () -> Unit, s: MessagingSettings, chats: List<ChatInfo>, people: List<Person>, radio: RadioState, hub: HubMessaging, hubConfigured: Boolean, names: List<String>,
-    peers: List<NearPeer>, nearProblems: Map<Way, String>, otherKey: Boolean, actions: MessagesActions, sharing: FamilySharing, onSharing: (Boolean) -> Unit, onOpen: (String) -> Unit, onRadio: () -> Unit, onNearby: () -> Unit
+    peers: List<NearPeer>, nearProblems: Map<Way, String>, otherKey: Boolean, actions: MessagesActions, sharing: FamilySharing, onSharing: (Boolean) -> Unit, onOpen: (String) -> Unit, onRadio: () -> Unit, onNearby: () -> Unit, handheld: @Composable () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -273,7 +289,7 @@ private fun ChatList(
                 ReadyCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Write to your family", style = MaterialTheme.typography.titleMedium)
-                        Text("Messages go through your Hub, or without internet through a MeshCore radio or from phone to phone. Choose the name the others see.", color = muted)
+                        Text("Messages go through your Hub, or without internet through a MeshCore radio, a handheld radio or from phone to phone. Choose the name the others see.", color = muted)
                         OutlinedTextField(name, { name = it.take(60) }, singleLine = true, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth().testTag("messages_name"))
                         if (names.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(names) { n -> FilterChip(name == n, { name = n }, { Text(n) }) } }
                         Button({
@@ -341,6 +357,7 @@ private fun ChatList(
                     if (s.near && !s.paused && peers.isEmpty() && otherKey) Text(OTHER_KEY, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     if (s.near && !s.paused) nearProblems.values.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                     OutlinedButton(onNearby, Modifier.testTag("messages_nearby")) { Text(if (s.near) "Nearby phones" else "Use nearby phones") }
+                    handheld()
                 }
             }
         }
@@ -351,7 +368,7 @@ private fun ChatList(
             .map { (c, n) -> (chats.find { it.chat == c } ?: ChatInfo(c, n, null, 0, true)) to n }.sortedWith(compareByDescending<Pair<ChatInfo, String>> { it.first.last?.time ?: 0L }.thenBy { it.second })
         items(persons, key = { it.first.chat }) { (c, n) ->
             val p = people.find { Chats.person(it.name) == c.chat }
-            ChatRow(c, n, if (peers.any { Chats.person(it.name) == c.chat }) "Nearby now" else if (p?.radio != null) "Has a MeshCore radio" else if (hubConfigured) "Through the Hub" else "Through nearby phones", Icons.Filled.Person, ReadyTone.BLUE) { onOpen(c.chat) }
+            ChatRow(c, n, if (peers.any { Chats.person(it.name) == c.chat }) "Nearby now" else if (p?.radio != null) "Has a MeshCore radio" else if (p?.call != null && !hubConfigured) "By handheld, ${p.call}" else if (hubConfigured) "Through the Hub" else "Through nearby phones", Icons.Filled.Person, ReadyTone.BLUE) { onOpen(c.chat) }
         }
         if (persons.isEmpty()) item(key = "nobody") {
             Text("The others appear here once they open Messages, in this app or in your Hub's web app, once their radio has said hello in the family channel, or once their phone was nearby.", style = MaterialTheme.typography.bodySmall, color = muted)
@@ -360,6 +377,9 @@ private fun ChatList(
         val others = (chats.filter { it.chat.startsWith("m:") && it.last != null }.map { it.chat to it.title } + radio.contacts.filter { it.isPerson && it.key !in known }.sortedByDescending { it.lastAdvert }.map { Chats.radio(it.key) to it.name }).distinctBy { it.first }
         if (others.isNotEmpty()) item(key = "others") { Text("Other radio contacts", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
         items(others, key = { it.first }) { (c, n) -> ChatRow(chats.find { it.chat == c } ?: ChatInfo(c, n, null, 0, true), n.ifBlank { "No name" }, "On your radio", Icons.Filled.CellTower, ReadyTone.GREEN) { onOpen(c) } }
+        val stations = chats.filter { it.chat.startsWith(Chats.APRS) && it.last != null }
+        if (stations.isNotEmpty()) item(key = "stations") { Text("By call sign", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
+        items(stations, key = { it.chat }) { c -> ChatRow(c, c.title, "", Icons.Filled.CellTower, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
         val channels = chats.filter { it.chat.startsWith("c:") && it.last != null }
         if (channels.isNotEmpty()) item(key = "channels") { Text("Other channels", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
         items(channels, key = { it.chat }) { c -> ChatRow(c, c.title, "", Icons.Filled.Tag, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
@@ -417,7 +437,7 @@ private fun ChatRow(c: ChatInfo, title: String, about: String, icon: androidx.co
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, hubConfigured: Boolean, info: ChatInfo?, actions: MessagesActions, onRadio: () -> Unit, onNearby: () -> Unit, places: PlaceActions) {
+private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, hubConfigured: Boolean, info: ChatInfo?, actions: MessagesActions, onRadio: () -> Unit, onNearby: () -> Unit, onHandheld: () -> Unit, places: PlaceActions) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val conversation by remember(chat) { messenger.conversation(chat) }.collectAsState(null as Conversation?)
@@ -435,18 +455,21 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
     var saving by remember { mutableStateOf<ChatMessage?>(null) }
     val onHub = Chats.onHub(chat)
     val hasRadio = s.radio.isNotEmpty()
+    val hasHandheld = s.handheld.isNotEmpty() && s.callSign.isNotEmpty()
+    // Another station, known by its call sign.
+    val station = chat.startsWith(Chats.APRS)
     // Only MeshCore can reach a radio contact.
-    val single = if (!onHub) listOf(Route.MESH) else listOfNotNull(Route.HUB.takeIf { hubConfigured }, Route.MESH.takeIf { hasRadio }, Route.NEARBY.takeIf { s.near })
+    val single = if (station) listOf(Route.PACKET) else if (!onHub) listOf(Route.MESH) else listOfNotNull(Route.HUB.takeIf { hubConfigured }, Route.MESH.takeIf { hasRadio }, Route.NEARBY.takeIf { s.near })
     // "All" differs from "Auto" only in using the radio when the Hub would do.
-    val routes = if (single.size < 2) single else listOf(Route.AUTO) + single + listOfNotNull(Route.BOTH.takeIf { hubConfigured && hasRadio })
+    val routes = (if (single.size < 2) single else listOf(Route.AUTO) + single + listOfNotNull(Route.BOTH.takeIf { hubConfigured && hasRadio })).let { if (hasHandheld && onHub) it + Route.PACKET else it }
     val route = s.messages.takeIf { it in routes } ?: routes.firstOrNull() ?: Route.MESH
     val list = rememberLazyListState()
     val shown = messages.orEmpty().asReversed()
     LaunchedEffect(shown.firstOrNull()?.id) { if (shown.isNotEmpty()) { messenger.markRead(chat); if (shown.first().mine || list.firstVisibleItemIndex < 3) list.animateScrollToItem(0) } }
 
-    val canSend = route != Route.MESH || hasRadio
+    val canSend = if (route == Route.PACKET) hasHandheld else route != Route.MESH || hasRadio
     /** Between two people, one reacts to what the other wrote. In the radio's other channels, one's own may be known by another name. */
-    fun canReact(m: ChatMessage) = canSend && (chat == Chats.FAMILY || !m.mine)
+    fun canReact(m: ChatMessage) = canSend && !station && (chat == Chats.FAMILY || !m.mine)
     fun react(m: ChatMessage, emoji: String) {
         reacting = null; chosen = null
         val own = reactions[m.id]?.find { it.mine }
@@ -493,6 +516,7 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
                 FilterChip(route == r, { scope.launch { actions.setRoute(r) } }, { Text(r.label) }, Modifier.testTag("route_${r.name}"))
             }
         }
+        if (route == Route.PACKET) HandheldNote(hasHandheld, station, text.text, onHandheld)
         places.place?.let { p ->
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp).testTag("message_place"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.Place, null, tint = MaterialTheme.colorScheme.primary)
@@ -505,9 +529,9 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
             Box {
                 IconButton({ attach = true }, Modifier.testTag("message_attach"), enabled = !busy) { Icon(Icons.Filled.AttachFile, "Attach") }
                 DropdownMenu(attach, { attach = false }) {
-                    DropdownMenuItem({ Text("Picture") }, { attach = false; PhotoTrip.start(); picture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                    if (route != Route.PACKET) DropdownMenuItem({ Text("Picture") }, { attach = false; PhotoTrip.start(); picture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
                     DropdownMenuItem({ Text("Place") }, { attach = false; choosing = true }, Modifier.testTag("attach_place"))
-                    DropdownMenuItem({ Text("File") }, { attach = false; PhotoTrip.start(); file.launch(arrayOf("*/*")) })
+                    if (route != Route.PACKET) DropdownMenuItem({ Text("File") }, { attach = false; PhotoTrip.start(); file.launch(arrayOf("*/*")) })
                     if (hasRadio) DropdownMenuItem(
                         { Text(if (info?.compress != false) "Compression over MeshCore: on" else "Compression over MeshCore: off") },
                         {
@@ -544,7 +568,7 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
             { chosen = null }, title = { Text(if (m.mine) "Your message" else m.from) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(clock(m.time) + if (m.mine) "" else if (m.viaMesh) " · heard over MeshCore" else if (m.viaNear) " · from a nearby phone" else " · from the Hub")
+                    Text(clock(m.time) + if (m.mine) "" else if (m.viaMesh) " · heard over MeshCore" else if (m.viaNear) " · from a nearby phone" else if (m.viaPacket) " · heard by handheld" else " · from the Hub")
                     if (m.mine) Text(sentText(m))
                     if (m.error.isNotEmpty()) Text(m.error, color = MaterialTheme.colorScheme.error)
                     val (said, at) = RichMessages.splitPlace(m.text)
@@ -553,14 +577,14 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
                     reactions[m.id]?.groupBy { it.emoji }?.forEach { (e, who) -> Text("$e ${who.joinToString { it.from }}") }
                     if (canReact(m)) QuickEmojis(reactions[m.id]?.find { it.mine }?.emoji) { react(m, it) }
                     m.file?.let { Text("${it.name} · ${fileSize(it.size)}") }
-                    if (m.mine && onHub && routes.any { it.name != m.route } && (m.file == null || m.file.have > 0)) SendBy(m, routes) { r ->
+                    if (m.mine && onHub && routes.any { it.name != m.route } && (m.file == null || m.file.have > 0)) SendBy(m, if (m.file == null) routes else routes - Route.PACKET) { r ->
                         chosen = null
                         scope.launch { messenger.sendBy(m, r).onFailure { actions.onToast(it.message ?: "It could not be sent that way") } }
                     }
                 }
             },
             confirmButton = {
-                if (m.mine && (m.hub == Sent.FAILED || m.mesh == Sent.FAILED || m.near == Sent.FAILED)) TextButton({ chosen = null; scope.launch { messenger.retry(m) } }) { Text("Send again") }
+                if (m.mine && (m.hub == Sent.FAILED || m.mesh == Sent.FAILED || m.near == Sent.FAILED || m.packet == Sent.FAILED)) TextButton({ chosen = null; scope.launch { messenger.retry(m) } }) { Text("Send again") }
                 else if (m.file != null && m.file.have > 0) TextButton({ chosen = null; saving = m; PhotoTrip.start(); saver.launch(m.file.name) }) { Text("Save") }
                 else TextButton({ chosen = null }) { Text("Close") }
             },
@@ -647,7 +671,7 @@ private fun Bubble(messenger: Messenger, m: ChatMessage, group: Boolean, progres
             val failed = failed(m)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                listOf(clock(m.time), if (m.mine) sentText(m) else if (m.viaMesh) "MeshCore" else if (m.viaNear) "Nearby" else "").filter { it.isNotEmpty() }.joinToString(" · "),
+                listOf(clock(m.time), if (m.mine) sentText(m) else if (m.viaMesh) "MeshCore" else if (m.viaNear) "Nearby" else if (m.viaPacket) "Handheld" else "").filter { it.isNotEmpty() }.joinToString(" · "),
                 Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelSmall, color = if (failed) MaterialTheme.colorScheme.error else muted
             )
             if (onReact != null) Icon(Icons.Outlined.AddReaction, "React", Modifier.clip(CircleShape).clickable { onReact(null) }.padding(4.dp).size(18.dp), tint = muted)

@@ -97,6 +97,7 @@ class HubAlertRestartReceiver : BroadcastReceiver() {
                 PositionShareService.sync(context, onScreen = false)
                 MeshService.sync(context)
                 NearbyService.sync(context)
+                HandheldService.sync(context)
             } finally {
                 pending.finish()
             }

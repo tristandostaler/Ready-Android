@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
@@ -136,6 +137,47 @@ class MessagesScreenTest {
         saveScreen(compose, "chat_sharing_off")
         compose.onNodeWithTag("family_sharing_resume").performClick()
         assertEquals(listOf(true, true), asked)
+    }
+
+    /** Chosen by hand, with a word that it is public; not offered without a radio of this kind. */
+    @Test
+    fun sendsByHandheldRadioOnlyWhenChosen() {
+        val settings = MutableStateFlow(MessagingSettings("Alex", "alex-1", handheld = "ble:AA", handheldName = "UV5RKISS", callSign = "VA2ABC"))
+        val m = phone(settings, FakeRadio(air, "x", 9), true)
+        runBlocking { m.sendText(Chats.FAMILY, "By the Hub", Route.AUTO) }
+        compose.setContent { FieldsteadTheme { MessagesScreen(m, true, emptyList(), MessagesActions(setRoute = { settings.value = settings.value.copy(messages = it) }), {}) } }
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("chat_family").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("messages_handheld").performScrollTo()
+        compose.onNodeWithText("UV5RKISS · VA2ABC").assertExists()
+        saveScreen(compose, "messages_handheld")
+        compose.onNodeWithTag("chat_family").performScrollTo().performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("By the Hub").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("handheld_note").assertDoesNotExist()
+        compose.onNodeWithTag("route_PACKET").performScrollTo().performClick()
+        compose.onNodeWithText("Not encrypted: anyone who listens can read it.").assertExists()
+        compose.onNodeWithTag("message_text").performTextInput("By radio")
+        compose.onNodeWithTag("message_send").performClick()
+        compose.waitUntil(5000) { m.store.list(Chats.FAMILY, 10).size == 2 }
+        val (hub, radio) = m.store.list(Chats.FAMILY, 10)
+        assertEquals(listOf(com.example.data.local.Sent.NO, com.example.data.local.Sent.WAITING), listOf(hub.packet, radio.packet))
+        assertEquals(listOf(com.example.data.local.Sent.NO, com.example.data.local.Sent.NO, com.example.data.local.Sent.NO), listOf(radio.hub, radio.mesh, radio.near))
+        compose.waitUntil(5000) { compose.onAllNodesWithText("By radio").fetchSemanticsNodes().isNotEmpty() }
+        saveScreen(compose, "chat_handheld")
+    }
+
+    /** Without a call sign nothing can be searched for, so nothing can be sent. */
+    @Test
+    fun asksForTheCallSignFirst() {
+        val settings = MutableStateFlow(MessagingSettings("Alex", "alex-1"))
+        val m = phone(settings, FakeRadio(air, "x", 9), true)
+        compose.setContent { FieldsteadTheme { com.example.ui.screens.HandheldSheet(m, settings.collectAsState().value, false, MessagesActions(), {}, {}) {} } }
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("handheld_search").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("handheld_search").assertIsNotEnabled()
+        saveScreen(compose, "handheld_sheet_new")
+        settings.value = settings.value.copy(handheld = "ble:AA", handheldName = "UV5RKISS", callSign = "VA2ABC")
+        compose.waitUntil(5000) { compose.onAllNodesWithText("same family key", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("handheld_remove").assertExists()
+        saveScreen(compose, "handheld_sheet")
     }
 
     // A text field in a dialog never goes idle under Robolectric on the tall screen used above.

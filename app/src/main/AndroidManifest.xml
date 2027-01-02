@@ -113,6 +113,11 @@
             android:foregroundServiceType="connectedDevice" />
 
         <service
+            android:name=".notifications.HandheldService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <service
             android:name=".notifications.NearbyService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|location" />

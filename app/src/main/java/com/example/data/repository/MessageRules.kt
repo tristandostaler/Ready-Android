@@ -7,10 +7,12 @@ import java.util.Locale
 /** How messages and positions travel. */
 enum class Route(val label: String) {
     /** The Hub and nearby phones; MeshCore when the Hub cannot be reached, or when someone with a radio has been away from it. */
-    AUTO("Auto"), HUB("Hub"), MESH("MeshCore"), /** Phone to phone. */ NEARBY("Nearby"), /** Every way there is. */ BOTH("All");
+    AUTO("Auto"), HUB("Hub"), MESH("MeshCore"), /** Phone to phone. */ NEARBY("Nearby"), /** Every way there is, except [PACKET]. */ BOTH("All"),
+    /** A handheld radio with a packet modem. Everyone can read it, so only when it is chosen. Not for [canShare]: positions have a switch of their own. */
+    PACKET("Handheld");
 
     /** Whether positions can go this way. A way that was chosen alone and is not there is not replaced by one that was not. Without a [hub], "Hub" means nothing. */
-    fun canShare(hub: Boolean, radio: Boolean, near: Boolean) = when (this) { MESH -> radio; NEARBY -> near; else -> hub || radio || near }
+    fun canShare(hub: Boolean, radio: Boolean, near: Boolean) = when (this) { MESH -> radio; NEARBY -> near; PACKET -> false; else -> hub || radio || near }
 
     companion object { fun of(s: String?) = entries.find { it.name == s } ?: AUTO }
 }
@@ -32,6 +34,8 @@ object Chats {
     fun person(name: String) = "p:" + MessageIds.personKey(name)
     fun radio(key: String) = "m:$key"
     fun channel(key: String) = "c:$key"
+    /** What the conversations with other stations by call sign start with. Only a handheld radio reaches them. */
+    const val APRS = "a:"
     /** Whether the Hub can carry it. */
     fun onHub(chat: String) = chat == FAMILY || chat.startsWith("p:")
     /** Between two people only. */

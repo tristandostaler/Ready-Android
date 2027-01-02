@@ -3210,8 +3210,9 @@ class FieldsteadRepository(
         val byHub = if (route == Route.MESH || route == Route.NEARBY || !themePreferences.getServerConfigSnapshot().isConfigured) null else hubPosition(s, fix)
         val byMesh = messenger.offerPosition(fix, byHub?.isSuccess == true)
         val byNear = withContext(Dispatchers.IO) { messenger.offerNearby(fix, byHub?.isSuccess == true) }
+        val byHandheld = withContext(Dispatchers.IO) { messenger.offerHandheld(fix) }
         // The Hub is asked again soon after a failure, so that it decides when several are used.
-        byHub ?: if (byMesh || byNear) Result.success(Unit) else Result.failure(java.io.IOException("The radio is not connected"))
+        byHub ?: if (byMesh || byNear || byHandheld) Result.success(Unit) else Result.failure(java.io.IOException("The radio is not connected"))
     }
 
     /** Sends where this phone is over the radio at once, instead of when its turn comes. */
@@ -3220,7 +3221,8 @@ class FieldsteadRepository(
         if (!s.on) return Result.failure(IllegalStateException("Sharing is off"))
         val at = lastFix?.takeIf { System.currentTimeMillis() - it.at < 10 * 60_000L } ?: return Result.failure(java.io.IOException("Your position is not known yet"))
         withContext(Dispatchers.IO) { messenger.offerNearby(at, byHub = false, now = true) }
-        return if (messenger.offerPosition(at, byHub = false, now = true)) Result.success(Unit) else Result.failure(java.io.IOException("The radio is not connected"))
+        val byHandheld = withContext(Dispatchers.IO) { messenger.offerHandheld(at, now = true) }
+        return if (messenger.offerPosition(at, byHub = false, now = true) || byHandheld) Result.success(Unit) else Result.failure(java.io.IOException("The radio is not connected"))
     }
     @Volatile private var lastFix: PositionFix? = null
 
@@ -3263,6 +3265,7 @@ class FieldsteadRepository(
         // Not left to the screen: it may be closed by now.
         com.example.notifications.MeshService.sync(appContext)
         com.example.notifications.NearbyService.sync(appContext)
+        com.example.notifications.HandheldService.sync(appContext)
     }
 
     /** Has the Hub forget this phone's position once sharing is off. Asked again by [followHub] until it is done. */
@@ -3712,7 +3715,8 @@ class FieldsteadRepository(
             },
             link = { a -> com.example.mesh.linkTo(appContext, a) },
             onNew = { chat, title, m -> com.example.notifications.MessageNotifier.show(appContext, chat, title, m, messenger) },
-            onRead = { chat -> com.example.notifications.MessageNotifier.clear(appContext, chat) }
+            onRead = { chat -> com.example.notifications.MessageNotifier.clear(appContext, chat) },
+            handheldLink = { a -> com.example.packet.KissRadio.link(appContext, a) }
         ).also { m ->
             repoScope.launch { _isNetworkOnline.drop(1).filter { it }.collect { m.kick() } }
             repoScope.launch { nearSources }

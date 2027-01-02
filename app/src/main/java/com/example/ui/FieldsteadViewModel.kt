@@ -2402,8 +2402,12 @@ class FieldsteadViewModel(
         viewModelScope.launch { themePreferences.setPositionRoute(route) }
     }
 
+    fun setHandheldPositions(on: Boolean) {
+        viewModelScope.launch { themePreferences.setHandheldPositions(on); if (!on) repository.messenger.stopHandheldPosition() }
+    }
+
     fun sendPositionNow() {
-        viewModelScope.launch { repository.sendPositionNow().onSuccess { postToast("Your position is on its way over MeshCore") }.onFailure { postToast(it.message ?: "Your position was not sent") } }
+        viewModelScope.launch { repository.sendPositionNow().onSuccess { postToast("Your position is on its way by radio") }.onFailure { postToast(it.message ?: "Your position was not sent") } }
     }
 
     // ---------------- messages ----------------
@@ -2417,6 +2421,10 @@ class FieldsteadViewModel(
         setName = { val old = themePreferences.getMessaging().name; themePreferences.setMessagingName(it); repository.messenger.renamed(old, it); repository.messenger.kick(); repository.messenger.refresh() },
         setRadio = { address, name -> themePreferences.setRadio(address, name); repository.messenger.kick() },
         setRoute = { themePreferences.setMessageRoute(it) },
+        setHandheld = { address, name -> if (address.isEmpty()) repository.messenger.stopHandheldPosition(); themePreferences.setHandheld(address, name); repository.messenger.handheldChanged() },
+        setCallSign = { themePreferences.setCallSign(it); repository.messenger.handheldChanged() },
+        setDigipeat = { themePreferences.setDigipeat(it) },
+        setHandheldPositions = { setHandheldPositions(it) },
         setNearRelay = { themePreferences.setNearRelay(it) },
         setNearFiles = { themePreferences.setNearFiles(it) },
         setNearby = { bluetooth, wifi -> themePreferences.setNearby(bluetooth, wifi); repository.messenger.nearbyChanged() },

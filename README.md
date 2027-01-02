@@ -16,7 +16,7 @@ planner (called the **Hub** in the app), to share one plan between devices.
 | **Stock** | Supplies with photos and expiry dates, go-bags and checklists, documents and cash, manuals and warranties (searched inside with no internet once saved on the phone; zoom in on any page with two fingers or a double tap), power and batteries (how long stored power, solar and generator fuel last), shopping list with everything missing for your goal |
 | **Library** | Books, guides and offline sites to read without internet: PDF, EPUB, web pages and Kiwix archives (`.zim`: Wikipedia, medical and repair sites), opened by Ready itself. Download suggestions, search the Kiwix catalogue, look inside an item before you download it, add your own files, search inside them (PDFs too, with no Hub). With a Hub: see what is on this phone, on the Hub or on both, copy anything either way (one item or several; a copy that is cut off goes on where it stopped), and delete from one side only or from both |
 | **Offline maps** | Choose between street (OpenStreetMap), topographic (OpenTopoMap), dark and satellite (Esri) maps, from the map's name at the top. Every tile you view is saved. Those saved in browsers are taken from the Hub (version 1.71 or later), also when the internet is down: tap the download button next to a map in the list to copy all that the Hub and, from version 1.88, [phones nearby](#nearby-phones-optional) have of it to the phone. Also opens maps downloaded in the Library, MBTiles files and GeoPDFs, shows your home, meeting points and waypoints, and plans routes offline. It opens on where you are when location is allowed, else on home. Turn the map with two fingers; the compass at the top left then puts north up again. **People** (needs a Hub, version 1.62 or later, a MeshCore radio, or nearby phones) shows where everyone who shares their position is, and shares yours if you turn it on, also while the app is closed. The magnifier goes to typed coordinates, offline too (`45.5017, -73.5673`, `42.36N 71.06W`, `45°30'06"N 73°34'02"W`, MGRS or UTM), or to an address. Long-press the coordinates of a place to copy them; its text can be selected too, to share all of it |
-| **Messages** | Texts, emojis, reactions, places on the map, pictures and files to the whole family or one person, through your Hub (version 1.67 or later) and, without internet, through a **MeshCore radio** connected with Bluetooth, a USB cable or Wi-Fi, or straight **from phone to phone** over Bluetooth and Wi-Fi Direct. **Auto** uses the Hub and nearby phones, and turns to the radio when the Hub is out of reach; you can also choose one way or all. Tap a message you sent to send it another way (version 1.85 or later). Your name can be changed at the top of the page. Works without a Hub |
+| **Messages** | Texts, emojis, reactions, places on the map, pictures and files to the whole family or one person, through your Hub (version 1.67 or later) and, without internet, through a **MeshCore radio** connected with Bluetooth, a USB cable or Wi-Fi, straight **from phone to phone** over Bluetooth and Wi-Fi Direct, or through a [handheld radio](#handheld-radios-optional) such as a Baofeng UV-5R Mini (version 1.92 or later). **Auto** uses the Hub and nearby phones, and turns to the radio when the Hub is out of reach; you can also choose one way or all. Tap a message you sent to send it another way (version 1.85 or later). Your name can be changed at the top of the page. Works without a Hub |
 | **Share nearby** | Give Ready itself, and anything you saved in it, to a phone next to you, with no internet: see [below](#share-ready-and-what-is-in-it) |
 | **Stand-in Hub** | When the Hub is down, one phone takes its place for the others: see [below](#when-the-hub-is-down) |
 | **Field tools** | Calculators, reference cards and guides that work offline |
@@ -174,12 +174,37 @@ carries your family's messages and positions farther, and yours carries theirs. 
 
 It does not connect to Bitchat or other apps.
 
+## Handheld radios (optional)
+
+From version 1.92, Ready sends messages and positions as packets through a handheld radio: a Baofeng UV-5R Mini with the
+[Open-UV5R-Mini](https://github.com/MegaTheLEGEND/Open-UV5R-Mini) firmware, or another radio with a Bluetooth KISS modem. It needs no internet, phone network or repeater, and reaches as far as the radio does.
+**It has been tested with simulated radios only, not yet with real ones.**
+
+> **Before you transmit:** on amateur frequencies each person needs a licence and uses their own call sign, and encryption is not allowed, so **everyone who listens can read what you send**.
+> Your family's key only proves who wrote it. Use a frequency where packet data is allowed in your country.
+
+1. On the radio, install the app **APRS KISS** or **SOFT TNC** from the firmware's web page, and open it. In SOFT TNC, turn Bluetooth on, and press **0** so that the phone may transmit. Close the firmware's own web page or app: the
+   radio talks to one at a time.
+2. Set every radio of the family to the same frequency.
+3. In Ready, open **Messages → Connect a handheld radio**, type your call sign, and tap **Search with Bluetooth**.
+4. Everyone needs the same family key. Your Hub gives it to all phones; without one, copy it from one phone to the others, on the same page.
+5. In a conversation, choose **Handheld** among the ways to send.
+
+| By handheld | How |
+|---|---|
+| Messages | To the family or one person, with reactions and places. The other phones confirm; what was lost goes again, up to four times. About 900 characters at most |
+| People without Ready | **Write to a call sign** sends ordinary APRS messages, which any APRS radio or app shows and can answer |
+| Positions | Only with **Also by handheld radio** on, while **Share my position** is on: every 10 minutes, or after 3 if you moved more than 500 m. Other APRS devices show it too |
+| Pictures and files | Not by this way: it is far too slow |
+
+Ready never chooses this way by itself: **Auto** and **All** do not use it, and nothing from your Hub, MeshCore or nearby phones is passed on to it. A packet takes one to three seconds, and only one radio can talk at a time.
+
 ## Turning all sharing off for a while
 
-**Family sharing**, on the **More** and **Messages** pages (version 1.82 or later), is one switch for **Share my position**, the MeshCore radio and nearby phones. It shows once one of them is set up.
+**Family sharing**, on the **More** and **Messages** pages (version 1.82 or later), is one switch for **Share my position**, the MeshCore radio, the handheld radio and nearby phones. It shows once one of them is set up.
 Turn it off to save battery: nothing of them runs, and it stays off after a restart of the phone. Turn it on again and everything is back as you set it up.
 
-While it is off, your last position is taken back, and messages you send by radio or nearby phones wait. Messages through your Hub still come and go. Alerts and reminders are not affected,
+While it is off, your last position is taken back, and messages you send by either radio or nearby phones wait. Messages through your Hub still come and go. Alerts and reminders are not affected,
 nor are **Share nearby** and a phone that stands in for the Hub, which have their own **Stop**.
 
 ## What leaves your phone
@@ -189,6 +214,8 @@ Your plan is stored on the phone. The app contacts:
 - **your Hub**, if you connect one. It receives your exact position only while **Share my position** is on (off by default), and the messages you send through it, with the places in them;
 - **your MeshCore radio**, if you connect one. It sends your messages and, while **Share my position** is on, your exact position, encrypted for the family's
   channel or for one person. Whoever has the channel's key can read them;
+- **your handheld radio**, if you connect one. It sends only the messages for which you choose **Handheld** and, with **Also by handheld radio** on while you share your position, your exact position. None of it is encrypted: anyone
+  who listens can read it, with your name and call sign, and APRS stations may put it on public maps on the internet;
 - **nearby phones**, if you turn them on. They exchange encrypted messages and, while **Share my position** is on, your exact position with phones that have your family's key, and pass on the positions of others. Others nearby can notice over Bluetooth that a phone uses Ready, and see the name of its Wi-Fi Direct network, but not whose it is or what it says.
   With **Share maps, documents and updates** on, phones with your family's key can also get the maps, library and equipment manuals on this one, and have it fetch such things from the Hub or the internet;
   With **Relay with other families** on, strangers' phones also carry these messages and positions, still encrypted. They can see when each was made and how large it is, and may recognise your phone by what it carries;

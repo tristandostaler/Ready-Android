@@ -31,6 +31,7 @@ object BackgroundNotice {
         SHARE("Share nearby", "Share nearby", ROUTE_SHARE),
         POSITION("Sharing your position", "sharing your position", ROUTE_MAPS),
         RADIO("MeshCore radio", "MeshCore radio", ROUTE_MESSAGES),
+        HANDHELD("Handheld radio", "handheld radio", ROUTE_MESSAGES),
         NEARBY("Nearby phones", "nearby phones", ROUTE_MESSAGES),
         ALERTS("Instant alerts", "instant alerts", ROUTE_ALERTS)
     }

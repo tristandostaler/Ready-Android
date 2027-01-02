@@ -172,9 +172,9 @@ data class PositionSharing(
 )
 
 /** The one switch for all that this phone shares with the family: what it covers, and whether it is off. What was chosen stays as it is meanwhile. */
-data class FamilySharing(val off: Boolean = false, val position: Boolean = false, val radio: Boolean = false, val near: Boolean = false) {
+data class FamilySharing(val off: Boolean = false, val position: Boolean = false, val radio: Boolean = false, val near: Boolean = false, val handheld: Boolean = false) {
     /** Whether there is something to switch. */
-    val any get() = off || position || radio || near
+    val any get() = off || position || radio || near || handheld
 }
 
 /** Messages and the MeshCore radio. The name and the device are those of "Share my position". [radio]: a `RadioAddress`, empty without one. */
@@ -188,7 +188,15 @@ data class MessagingSettings(
     val nearRelay: Boolean = false,
     /** Whether nearby phones of the family give each other maps and documents. */
     val nearFiles: Boolean = true,
-    /** Family sharing is off ([FamilySharing]): there is no radio and no nearby phones here, whatever the user chose, which is in [chosen]. */
+    /** A handheld radio with a packet modem: `ble:<address>`, empty without one, and its name. */
+    val handheld: String = "", val handheldName: String = "",
+    /** What this person's station is called on the air. Nothing is sent without it. */
+    val callSign: String = "",
+    /** Ask the repeaters for packets (digipeaters) to repeat what is sent. */
+    val digipeat: Boolean = false,
+    /** Whether the position goes by the handheld radio too, while it is shared. */
+    val handheldPositions: Boolean = false,
+    /** Family sharing is off ([FamilySharing]): there is no radio, no handheld and no nearby phones here, whatever the user chose, which is in [chosen]. */
     val paused: Boolean = false, private val kept: MessagingSettings? = null
 ) {
     /** As the user set it up, also while family sharing is off. For showing and planning, never for connecting. */
@@ -197,6 +205,8 @@ data class MessagingSettings(
     val sharesFiles get() = near && nearFiles
     /** Strangers' phones only meet over Bluetooth: the Wi-Fi network is the family's. */
     val relays get() = nearRelay && nearBluetooth
+    /** Whether the position may go out by the handheld radio. */
+    val packetPositions get() = handheld.isNotEmpty() && callSign.isNotEmpty() && handheldPositions
     /** Whether this phone's user has said who they are. */
     val ready get() = name.isNotBlank() && deviceId.isNotBlank()
 }
@@ -402,6 +412,11 @@ class ThemePreferences(private val context: Context) {
     private val keyNearWifi = booleanPreferencesKey("ready_near_wifi")
     private val keyNearRelay = booleanPreferencesKey("ready_near_relay")
     private val keyNearFiles = booleanPreferencesKey("ready_near_files")
+    private val keyHandheld = stringPreferencesKey("ready_handheld")
+    private val keyHandheldName = stringPreferencesKey("ready_handheld_name")
+    private val keyCallSign = stringPreferencesKey("ready_call_sign")
+    private val keyDigipeat = booleanPreferencesKey("ready_handheld_digipeat")
+    private val keyHandheldPositions = booleanPreferencesKey("ready_handheld_positions")
     private val keyMessageRoute = stringPreferencesKey("ready_message_route")
     private val keyPositionRoute = stringPreferencesKey("ready_position_route")
     private val keyReadAlerts = stringSetPreferencesKey("ready_read_alerts")
@@ -415,7 +430,7 @@ class ThemePreferences(private val context: Context) {
 
     // What "Export phone data" carries over: settings the Hub does not have. Logins, passcodes and API keys stay out.
     // Whether the position is shared and nearby phones are used stay out too: a new phone asks again, and is another device.
-    private val phoneStrings = listOf(keyThemeMode, keyAccent, keyDefaultMap, keyAiMode, keyAiLocalPreset, keyAiLocalUrl, keyAiLocalModel, keyAiHubModel, keyShareName, keyMessageRoute, keyPositionRoute)
+    private val phoneStrings = listOf(keyThemeMode, keyAccent, keyDefaultMap, keyAiMode, keyAiLocalPreset, keyAiLocalUrl, keyAiLocalModel, keyAiHubModel, keyShareName, keyCallSign, keyMessageRoute, keyPositionRoute)
     private val phoneFlags = listOf(
         keyDarkMode, keyCompactMode, keyShowAssistant, keyShowDashKpis, keyShowDashAreas, keyShowDashScenarios, keyShowDashAlerts,
         keyLargeReaderText, keyRemindersEnabled, keyRemindExpiring, keyRemindTasks, keyRemindGenerators, keyRemindHubAlerts,
@@ -437,7 +452,7 @@ class ThemePreferences(private val context: Context) {
 
     /** [from] without what is about its user: for the phone of someone else. That phone chooses by itself who it is and what it says about where it is. */
     fun forSomeoneElse(from: JSONObject): JSONObject = JSONObject(from.toString()).apply {
-        (listOf(keyShareName, keyMessageRoute, keyPositionRoute, keyPositionAlerts, keyInstantAlerts, keyRemindersEnabled, keyUpdateChecks) + phoneLocks).forEach { remove(it.name) }
+        (listOf(keyShareName, keyCallSign, keyMessageRoute, keyPositionRoute, keyPositionAlerts, keyInstantAlerts, keyRemindersEnabled, keyUpdateChecks) + phoneLocks).forEach { remove(it.name) }
     }
 
     /** [canLock]: false on a phone without a screen lock, where turning on the app lock would shut the user out. */
@@ -641,7 +656,7 @@ class ThemePreferences(private val context: Context) {
     }
 
     val familySharing: Flow<FamilySharing> = context.dataStore.data.map {
-        FamilySharing(it[keySharingOff] != null, it[keySharePosition] == true, !it[keyRadio].isNullOrEmpty(), it[keyNearBluetooth] == true || it[keyNearWifi] == true)
+        FamilySharing(it[keySharingOff] != null, it[keySharePosition] == true, !it[keyRadio].isNullOrEmpty(), it[keyNearBluetooth] == true || it[keyNearWifi] == true, !it[keyHandheld].isNullOrEmpty())
     }
 
     /** Family sharing off: the position at once, the radio and nearby phones with [finishPause]. Nothing that was chosen changes. True when the position was shared. */
@@ -694,9 +709,10 @@ class ThemePreferences(private val context: Context) {
         val all = MessagingSettings(
             it[keyShareName].orEmpty(), it[keyShareDevice].orEmpty(), it[keyRadio].orEmpty(), it[keyRadioName].orEmpty(),
             com.example.data.repository.Route.of(it[keyMessageRoute]), com.example.data.repository.Route.of(it[keyPositionRoute]),
-            it[keyNearBluetooth] == true, it[keyNearWifi] == true, it[keyNearRelay] == true, it[keyNearFiles] != false, paused = it[keySharingOff] != null
+            it[keyNearBluetooth] == true, it[keyNearWifi] == true, it[keyNearRelay] == true, it[keyNearFiles] != false,
+            it[keyHandheld].orEmpty(), it[keyHandheldName].orEmpty(), it[keyCallSign].orEmpty(), it[keyDigipeat] == true, it[keyHandheldPositions] == true, paused = it[keySharingOff] != null
         )
-        if (it[keySharingOff] == OFF) all.copy(radio = "", radioName = "", nearBluetooth = false, nearWifi = false, nearRelay = false, kept = all) else all
+        if (it[keySharingOff] == OFF) all.copy(radio = "", radioName = "", nearBluetooth = false, nearWifi = false, nearRelay = false, handheld = "", handheldName = "", kept = all) else all
     }
 
     suspend fun getMessaging(): MessagingSettings = messaging.first()
@@ -712,6 +728,14 @@ class ThemePreferences(private val context: Context) {
     suspend fun setRadio(address: String, name: String) {
         context.dataStore.edit { it[keyRadio] = address; it[keyRadioName] = name }
     }
+
+    /** Empty: none. Another one starts without the position, which is only sent that way when the user says so. */
+    suspend fun setHandheld(address: String, name: String) {
+        context.dataStore.edit { it[keyHandheld] = address; it[keyHandheldName] = name; it[keyHandheldPositions] = false }
+    }
+    suspend fun setCallSign(call: String) { context.dataStore.edit { it[keyCallSign] = call } }
+    suspend fun setDigipeat(on: Boolean) { context.dataStore.edit { it[keyDigipeat] = on } }
+    suspend fun setHandheldPositions(on: Boolean) { context.dataStore.edit { it[keyHandheldPositions] = on } }
 
     suspend fun setNearRelay(on: Boolean) { context.dataStore.edit { it[keyNearRelay] = on } }
     suspend fun setNearFiles(on: Boolean) { context.dataStore.edit { it[keyNearFiles] = on } }

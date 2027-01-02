@@ -117,7 +117,7 @@ class PositionShareService : Service() {
     companion object {
         /** On, and there is a way to send that the user allows: a Hub, a radio or nearby phones. */
         private suspend fun wanted(prefs: ThemePreferences) = prefs.getPositionSharing().on &&
-            prefs.getMessaging().let { it.positions.canShare(prefs.getServerConfigSnapshot().isConfigured, it.radio.isNotEmpty(), it.near) }
+            prefs.getMessaging().let { it.positions.canShare(prefs.getServerConfigSnapshot().isConfigured, it.radio.isNotEmpty(), it.near) || it.packetPositions }
 
         /** Starts or stops the service to match the settings. [onScreen]: without it, Android wants location allowed "all the time". */
         suspend fun sync(context: Context, onScreen: Boolean) {

@@ -75,10 +75,17 @@ data class SharingState(
     /** Whether messages go from phone to phone, and when the position was last given to nearby phones; 0 when it has not been. */
     val near: Boolean = false,
     val nearSentAt: Long = 0,
+    /** Whether there is a handheld radio with a call sign, whether the position goes that way too, and when it last did. */
+    val handheld: Boolean = false,
+    val byHandheld: Boolean = false,
+    val onHandheld: (Boolean) -> Unit = {},
+    val handheldSentAt: Long = 0,
     /** Turns family sharing on again. */
     val onResume: () -> Unit = {}
 ) {
-    val possible get() = route.canShare(hub, radio, near)
+    val possible get() = otherWays || handheld && byHandheld
+    /** Apart from the handheld radio, which has a switch of its own. */
+    val otherWays get() = route.canShare(hub, radio, near)
 }
 
 private val PERSON_COLORS = listOf(0xFF7C3AED, 0xFFC2410C, 0xFF0F766E, 0xFFBE185D, 0xFF4D7C0F, 0xFFB91C1C, 0xFF0369A1, 0xFFA16207).map { Color(it) }
@@ -159,7 +166,7 @@ internal fun PeopleSheet(
                     }
                     Text(
                         (if (sharing.hub) "Everyone who can open your Hub, in a browser or this app, and your family's phones near them, will see exactly where this phone is until you turn this off, also while Ready is closed. It uses GPS all the time, which drains the battery faster. "
-                        else "Everyone ${if (!sharing.near) "in the family's MeshCore channel" else if (sharing.radio) "with your family's key, by MeshCore or on phones nearby," else "whose phone has your family's key"} will see exactly where this phone is until you turn this off, also while Ready is closed. ") +
+                        else "Everyone ${if (sharing.byHandheld && !sharing.otherWays) "who listens to your handheld radio's frequency" else if (!sharing.near) "in the family's MeshCore channel" else if (sharing.radio) "with your family's key, by MeshCore or on phones nearby," else "whose phone has your family's key"} will see exactly where this phone is until you turn this off, also while Ready is closed. ") +
                             "Your last position stays visible for up to 24 hours when the phone goes quiet.",
                         style = MaterialTheme.typography.bodySmall, color = muted
                     )
@@ -172,6 +179,7 @@ internal fun PeopleSheet(
                     else if (sharing.error.isEmpty() && sharing.possible) Text(
                         if (mine != null && sharing.route != Route.MESH && sharing.route != Route.NEARBY) "Shared as ${sharing.saved.name}: ${personDetail(mine, now, imperial)}"
                         else if (sharing.radioSentAt > 0) "Shared as ${sharing.saved.name} by MeshCore: ${timeAgo(sharing.radioSentAt, now)}"
+                        else if (sharing.handheldSentAt > 0 && !sharing.near) "Shared as ${sharing.saved.name} by handheld radio: ${timeAgo(sharing.handheldSentAt, now)}"
                         else if (sharing.nearSentAt > 0) "Shared as ${sharing.saved.name} with nearby phones: ${timeAgo(sharing.nearSentAt, now)}"
                         else "Finding your position…",
                         style = MaterialTheme.typography.bodyMedium
@@ -181,13 +189,13 @@ internal fun PeopleSheet(
                     if (!precise) OutlinedButton({ ask.launch(permissions) }) { Text(if (allowed) "Allow precise location" else "Allow location") }
                 }
             }
-            if (on && (sharing.radio || sharing.near || !sharing.possible)) item {
+            if (on && (sharing.radio || sharing.near || !sharing.otherWays)) item {
                 val ways = listOfNotNull(Route.HUB.takeIf { sharing.hub }, Route.MESH.takeIf { sharing.radio }, Route.NEARBY.takeIf { sharing.near })
                 // What was chosen among others that are gone, or the only one there is.
                 val route = if (sharing.route == Route.HUB && !sharing.hub) Route.AUTO else sharing.route
                 val used = if (route == Route.AUTO || route == Route.BOTH) ways else ways.filter { it == route }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (ways.size > 1 || !sharing.possible && ways.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (ways.size > 1 || !sharing.otherWays && ways.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(listOf(Route.AUTO) + ways + listOfNotNull(Route.BOTH.takeIf { ways.size > 1 })) { r ->
                             FilterChip(route == r, { sharing.onRoute(r) }, { Text(if (r == Route.BOTH && ways.size == 2) "Both" else r.label) }, modifier = Modifier.testTag("position_route_${r.name}"))
                         }
@@ -198,7 +206,8 @@ internal fun PeopleSheet(
                             route == Route.MESH -> "No radio is connected to this phone, so nothing is shared. Choose another way."
                             else -> "Nearby phones are off, so nothing is shared. Choose another way, or turn them on in Messages."
                         }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error
-                    ) else Text(
+                    ) else if (!sharing.otherWays) Text("Only by the handheld radio.", style = MaterialTheme.typography.bodySmall, color = muted)
+                    else Text(
                         listOfNotNull(
                             when {
                                 used.size == 1 && sharing.hub && route != Route.HUB && used[0] != Route.HUB -> if (route == Route.MESH) "Only by MeshCore, and not passed on to the Hub." else "Only by nearby phones, and not passed on to the Hub."
@@ -216,6 +225,12 @@ internal fun PeopleSheet(
                         style = MaterialTheme.typography.bodySmall, color = muted
                     )
                     if (Route.MESH in used) OutlinedButton(sharing.onSendNow, Modifier.testTag("position_send_now")) { Text("Send now by MeshCore") }
+                }
+            }
+            if (on && sharing.handheld) item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    HandheldPositionRow(sharing.byHandheld, sharing.onHandheld)
+                    if (sharing.byHandheld && !sharing.radio) OutlinedButton(sharing.onSendNow, Modifier.testTag("position_send_handheld")) { Text("Send now by handheld") }
                 }
             }
             if (refused && !precise) item {

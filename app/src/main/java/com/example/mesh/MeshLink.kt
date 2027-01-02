@@ -24,6 +24,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -134,9 +135,15 @@ fun linkTo(context: Context, address: RadioAddress): MeshLink = when (address.ki
     else -> TcpLink { WifiRadios.connect(context, address) }
 }
 
-/** A radio over Bluetooth Low Energy (Nordic UART service). Android shows the pairing code prompt when the radio asks for one. */
+/** What a kind of radio offers over Bluetooth: its service, where the phone writes and where the radio answers. [name]: for one that does not say its own. */
+class BleKind(val service: UUID, val write: UUID, val answers: UUID, /** It wants to be paired, and whole frames in each packet. */ val pairs: Boolean, val name: String, val wrong: String, val refused: String)
+
+/**
+ * A radio over Bluetooth Low Energy. Android shows the pairing code prompt when the radio asks for one. [find]: looks for the radio first, for those with an address that Android
+ * only knows how to call after it was heard.
+ */
 @SuppressLint("MissingPermission")
-class BleLink(private val context: Context, private val address: String) : MeshLink {
+class BleLink(private val context: Context, private val address: String, private val kind: BleKind = MESHCORE, private val find: (suspend () -> BluetoothDevice)? = null) : MeshLink {
     override val frames = Channel<ByteArray>(Channel.UNLIMITED)
     private var gatt: BluetoothGatt? = null
     private var rx: BluetoothGattCharacteristic? = null
@@ -181,18 +188,18 @@ class BleLink(private val context: Context, private val address: String) : MeshL
     override suspend fun open() {
         val adapter = adapter(context) ?: throw IOException("This phone has no Bluetooth")
         if (!adapter.isEnabled) throw IOException("Bluetooth is turned off")
-        val device = adapter.getRemoteDevice(address)
+        val device = find?.invoke() ?: adapter.getRemoteDevice(address)
         val g = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE) ?: throw IOException("Bluetooth could not connect")
         gatt = g
         withTimeoutOrNull(20_000) { connected.await() } ?: throw IOException("The radio did not answer. Is it on and close enough?")
         // A frame is up to 176 bytes and must arrive whole.
-        step(5_000) { g.requestMtu(185) }
+        if (kind.pairs) step(5_000) { g.requestMtu(185) }
         if (step(15_000) { g.discoverServices() } != 0) throw IOException("The radio's Bluetooth service could not be read")
-        val service = g.getService(SERVICE) ?: throw IOException("This device is not a MeshCore companion radio")
-        rx = service.getCharacteristic(RX) ?: throw IOException("This device is not a MeshCore companion radio")
-        val tx = service.getCharacteristic(TX) ?: throw IOException("This device is not a MeshCore companion radio")
+        val service = g.getService(kind.service) ?: throw IOException(kind.wrong)
+        rx = service.getCharacteristic(kind.write) ?: throw IOException(kind.wrong)
+        val tx = service.getCharacteristic(kind.answers) ?: throw IOException(kind.wrong)
         // Pair first when the radio is new: it refuses to talk before.
-        if (device.bondState != BluetoothDevice.BOND_BONDED && device.createBond()) {
+        if (kind.pairs && device.bondState != BluetoothDevice.BOND_BONDED && device.createBond()) {
             withTimeoutOrNull(60_000) {
                 delay(500)
                 while (device.bondState == BluetoothDevice.BOND_BONDING) delay(300)
@@ -206,7 +213,7 @@ class BleLink(private val context: Context, private val address: String) : MeshL
             if (status == 0) break
             delay(1000)
         }
-        if (status != 0) throw IOException("The radio refused the connection. Pair it again with the code it shows (often 123456), and close other apps that use it.")
+        if (status != 0) throw IOException(kind.refused)
     }
 
     private fun write(g: BluetoothGatt, d: BluetoothGattDescriptor): Boolean =
@@ -216,9 +223,11 @@ class BleLink(private val context: Context, private val address: String) : MeshL
     override suspend fun send(frame: ByteArray) = writes.withLock {
         val g = gatt ?: throw IOException("Not connected")
         val c = rx ?: throw IOException("Not connected")
+        // Some only take it without an answer.
+        val type = if (c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         val status = step(10_000) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) g.writeCharacteristic(c, frame, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
-            else @Suppress("DEPRECATION") { c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT; c.value = frame; g.writeCharacteristic(c) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) g.writeCharacteristic(c, frame, type) == BluetoothStatusCodes.SUCCESS
+            else @Suppress("DEPRECATION") { c.writeType = type; c.value = frame; g.writeCharacteristic(c) }
         }
         if (status != 0) throw IOException("The radio did not take the message ($status)")
     }
@@ -234,6 +243,10 @@ class BleLink(private val context: Context, private val address: String) : MeshL
         val SERVICE: UUID = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
         private val RX = UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e")
         private val TX = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e")
+        val MESHCORE = BleKind(
+            SERVICE, RX, TX, pairs = true, "MeshCore radio", "This device is not a MeshCore companion radio",
+            "The radio refused the connection. Pair it again with the code it shows (often 123456), and close other apps that use it."
+        )
         private val CONFIG = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         fun adapter(context: Context): BluetoothAdapter? = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
@@ -245,15 +258,17 @@ class BleLink(private val context: Context, private val address: String) : MeshL
         fun allowed(context: Context) = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
-        /** MeshCore radios nearby, as address and name, each time one is heard. */
-        fun scan(context: Context): Flow<Pair<String, String>> = callbackFlow {
+        /** Radios nearby, as address and name, each time one is heard. */
+        fun scan(context: Context, kind: BleKind = MESHCORE): Flow<Pair<String, String>> = devices(context, kind).map { (d, name) -> d.address to name }
+
+        fun devices(context: Context, kind: BleKind): Flow<Pair<BluetoothDevice, String>> = callbackFlow {
             val scanner = adapter(context)?.takeIf { it.isEnabled }?.bluetoothLeScanner ?: throw IOException("Turn on Bluetooth first")
             val cb = object : ScanCallback() {
-                override fun onScanResult(type: Int, r: ScanResult) { trySend(r.device.address to (r.scanRecord?.deviceName ?: runCatching { r.device.name }.getOrNull() ?: "MeshCore radio")) }
+                override fun onScanResult(type: Int, r: ScanResult) { trySend(r.device to (r.scanRecord?.deviceName ?: runCatching { r.device.name }.getOrNull() ?: kind.name)) }
                 override fun onScanFailed(code: Int) { close(IOException("Bluetooth could not search ($code)")) }
             }
             scanner.startScan(
-                listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE)).build()),
+                listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(kind.service)).build()),
                 ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), cb
             )
             awaitClose { runCatching { scanner.stopScan(cb) } }
