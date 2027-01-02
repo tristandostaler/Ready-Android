@@ -25,7 +25,7 @@ object MessageNotifier {
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Messages", NotificationManager.IMPORTANCE_HIGH).apply { description = "Messages from your family, through your Hub, a MeshCore radio or nearby phones." }
+            NotificationChannel(CHANNEL_ID, "Messages", NotificationManager.IMPORTANCE_HIGH).apply { description = "Messages from your family, through your Hub, a MeshCore radio, Bitchat or nearby phones." }
         )
     }
 

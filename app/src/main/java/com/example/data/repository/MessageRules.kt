@@ -7,12 +7,12 @@ import java.util.Locale
 /** How messages and positions travel. */
 enum class Route(val label: String) {
     /** The Hub and nearby phones; MeshCore when the Hub cannot be reached, or when someone with a radio has been away from it. */
-    AUTO("Auto"), HUB("Hub"), MESH("MeshCore"), /** Phone to phone. */ NEARBY("Nearby"), /** Every way there is, except [PACKET]. */ BOTH("All"),
+    AUTO("Auto"), HUB("Hub"), MESH("MeshCore"), /** Phone to phone. */ NEARBY("Nearby"), /** Bitchat's Bluetooth mesh. Never for positions. */ BITCHAT("Bitchat"), /** Every way there is, except [PACKET]. */ BOTH("All"),
     /** A handheld radio with a packet modem. Everyone can read it, so only when it is chosen. Not for [canShare]: positions have a switch of their own. */
     PACKET("Handheld");
 
     /** Whether positions can go this way. A way that was chosen alone and is not there is not replaced by one that was not. Without a [hub], "Hub" means nothing. */
-    fun canShare(hub: Boolean, radio: Boolean, near: Boolean) = when (this) { MESH -> radio; NEARBY -> near; PACKET -> false; else -> hub || radio || near }
+    fun canShare(hub: Boolean, radio: Boolean, near: Boolean) = when (this) { MESH -> radio; NEARBY -> near; BITCHAT, PACKET -> false; else -> hub || radio || near }
 
     companion object { fun of(s: String?) = entries.find { it.name == s } ?: AUTO }
 }
@@ -28,7 +28,7 @@ object MessageIds {
     fun hash(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 }
 
-/** Where a conversation is: the family, a person (by name), someone only the radio knows, or another channel of the radio. */
+/** Where a conversation is: the family, a person (by name), someone only the radio knows, another channel of the radio, or strangers with Bitchat. */
 object Chats {
     const val FAMILY = "family"
     fun person(name: String) = "p:" + MessageIds.personKey(name)
@@ -36,10 +36,18 @@ object Chats {
     fun channel(key: String) = "c:$key"
     /** What the conversations with other stations by call sign start with. Only a handheld radio reaches them. */
     const val APRS = "a:"
+    /** Someone with Bitchat whom the user has not said who they are. [fingerprint]: of their key. */
+    fun bitchat(fingerprint: String) = "b:$fingerprint"
+    /** What everyone with Bitchat around can read. */
+    const val PUBLIC = "b:all"
+    /** Outside the family, for Bitchat only. */
+    fun onBitchat(chat: String) = chat.startsWith("b:")
+    /** Where a conversation is that is busy with strangers: nothing in it is announced. */
+    fun crowd(chat: String) = chat.startsWith("c:") || chat == PUBLIC
     /** Whether the Hub can carry it. */
     fun onHub(chat: String) = chat == FAMILY || chat.startsWith("p:")
     /** Between two people only. */
-    fun direct(chat: String) = chat != FAMILY && !chat.startsWith("c:")
+    fun direct(chat: String) = chat != FAMILY && !crowd(chat)
 }
 
 /** A place in a message, `m:<lat>,<lon>|<label>|<flags>`, as MeshCore Open writes it. Ready marks a shared position with the flag `r1`, or `r0` when it must stay off the Hub. */

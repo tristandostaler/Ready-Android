@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.fieldstead.kpxmvr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 92
-    versionName = "1.92"
+    versionCode = 93
+    versionName = "1.93"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -127,6 +127,8 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  // X25519, Ed25519 and ChaCha20-Poly1305 for Bitchat: Android has them only from version 13.
+  implementation(libs.tink.android)
   // Decompresses Kiwix archives. Later versions ask for compileSdk 37. The aar has the native code for phones, the plain jar the one for unit tests.
   implementation(libs.zstd.jni) { artifact { type = "aar" } }
   // Reads the text of PDFs, for the search (Android itself can only draw them).

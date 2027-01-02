@@ -138,7 +138,7 @@ private fun HandheldHelp() = Column(verticalArrangement = Arrangement.spacedBy(6
     Text("For a Baofeng UV-5R Mini with the Open-UV5R-Mini firmware, or another radio with a Bluetooth KISS modem. It carries texts, places and positions, without internet or phone network, as far as the radio reaches.", style = MaterialTheme.typography.bodyMedium, color = muted)
     Text("On the radio", style = MaterialTheme.typography.titleSmall)
     Text(
-        "1. Install the app APRS KISS or SOFT TNC on it, from the firmware's web page.\n2. Open that app. In SOFT TNC, turn Bluetooth on, and press 0 so that the phone may transmit.\n3. Choose the same frequency on every radio of the family.",
+        "1. Install the app APRS KISS or SOFT TNC on it, from the firmware's web page.\n2. Open it on the radio: MENU, BLUETOOTH (it is not under APPS). In SOFT TNC, turn Bluetooth on, and press 0 so that the phone may transmit.\n3. Choose the same frequency on every radio of the family.",
         style = MaterialTheme.typography.bodyMedium, color = muted
     )
     Text("Before you transmit", style = MaterialTheme.typography.titleSmall)

@@ -172,9 +172,9 @@ data class PositionSharing(
 )
 
 /** The one switch for all that this phone shares with the family: what it covers, and whether it is off. What was chosen stays as it is meanwhile. */
-data class FamilySharing(val off: Boolean = false, val position: Boolean = false, val radio: Boolean = false, val near: Boolean = false, val handheld: Boolean = false) {
+data class FamilySharing(val off: Boolean = false, val position: Boolean = false, val radio: Boolean = false, val near: Boolean = false, val bitchat: Boolean = false, val handheld: Boolean = false) {
     /** Whether there is something to switch. */
-    val any get() = off || position || radio || near || handheld
+    val any get() = off || position || radio || near || bitchat || handheld
 }
 
 /** Messages and the MeshCore radio. The name and the device are those of "Share my position". [radio]: a `RadioAddress`, empty without one. */
@@ -188,6 +188,8 @@ data class MessagingSettings(
     val nearRelay: Boolean = false,
     /** Whether nearby phones of the family give each other maps and documents. */
     val nearFiles: Boolean = true,
+    /** The Bluetooth mesh of the Bitchat apps, and the name that everyone there sees; empty for a made-up one. */
+    val bitchat: Boolean = false, val bitName: String = "",
     /** A handheld radio with a packet modem: `ble:<address>`, empty without one, and its name. */
     val handheld: String = "", val handheldName: String = "",
     /** What this person's station is called on the air. Nothing is sent without it. */
@@ -196,7 +198,7 @@ data class MessagingSettings(
     val digipeat: Boolean = false,
     /** Whether the position goes by the handheld radio too, while it is shared. */
     val handheldPositions: Boolean = false,
-    /** Family sharing is off ([FamilySharing]): there is no radio, no handheld and no nearby phones here, whatever the user chose, which is in [chosen]. */
+    /** Family sharing is off ([FamilySharing]): there is no radio, no handheld, no Bitchat and no nearby phones here, whatever the user chose, which is in [chosen]. */
     val paused: Boolean = false, private val kept: MessagingSettings? = null
 ) {
     /** As the user set it up, also while family sharing is off. For showing and planning, never for connecting. */
@@ -417,6 +419,8 @@ class ThemePreferences(private val context: Context) {
     private val keyCallSign = stringPreferencesKey("ready_call_sign")
     private val keyDigipeat = booleanPreferencesKey("ready_handheld_digipeat")
     private val keyHandheldPositions = booleanPreferencesKey("ready_handheld_positions")
+    private val keyBitchat = booleanPreferencesKey("ready_bitchat")
+    private val keyBitName = stringPreferencesKey("ready_bitchat_name")
     private val keyMessageRoute = stringPreferencesKey("ready_message_route")
     private val keyPositionRoute = stringPreferencesKey("ready_position_route")
     private val keyReadAlerts = stringSetPreferencesKey("ready_read_alerts")
@@ -429,7 +433,7 @@ class ThemePreferences(private val context: Context) {
     private companion object { const val LEAVING = "leaving"; const val OFF = "off" }
 
     // What "Export phone data" carries over: settings the Hub does not have. Logins, passcodes and API keys stay out.
-    // Whether the position is shared and nearby phones are used stay out too: a new phone asks again, and is another device.
+    // Whether the position is shared and nearby phones and Bitchat are used stay out too: a new phone asks again, and is another device.
     private val phoneStrings = listOf(keyThemeMode, keyAccent, keyDefaultMap, keyAiMode, keyAiLocalPreset, keyAiLocalUrl, keyAiLocalModel, keyAiHubModel, keyShareName, keyCallSign, keyMessageRoute, keyPositionRoute)
     private val phoneFlags = listOf(
         keyDarkMode, keyCompactMode, keyShowAssistant, keyShowDashKpis, keyShowDashAreas, keyShowDashScenarios, keyShowDashAlerts,
@@ -656,10 +660,10 @@ class ThemePreferences(private val context: Context) {
     }
 
     val familySharing: Flow<FamilySharing> = context.dataStore.data.map {
-        FamilySharing(it[keySharingOff] != null, it[keySharePosition] == true, !it[keyRadio].isNullOrEmpty(), it[keyNearBluetooth] == true || it[keyNearWifi] == true, !it[keyHandheld].isNullOrEmpty())
+        FamilySharing(it[keySharingOff] != null, it[keySharePosition] == true, !it[keyRadio].isNullOrEmpty(), it[keyNearBluetooth] == true || it[keyNearWifi] == true, it[keyBitchat] == true, !it[keyHandheld].isNullOrEmpty())
     }
 
-    /** Family sharing off: the position at once, the radio and nearby phones with [finishPause]. Nothing that was chosen changes. True when the position was shared. */
+    /** Family sharing off: the position at once, the radio, Bitchat and nearby phones with [finishPause]. Nothing that was chosen changes. True when the position was shared. */
     suspend fun pauseSharing(): Boolean {
         var shared = false
         context.dataStore.edit {
@@ -709,10 +713,10 @@ class ThemePreferences(private val context: Context) {
         val all = MessagingSettings(
             it[keyShareName].orEmpty(), it[keyShareDevice].orEmpty(), it[keyRadio].orEmpty(), it[keyRadioName].orEmpty(),
             com.example.data.repository.Route.of(it[keyMessageRoute]), com.example.data.repository.Route.of(it[keyPositionRoute]),
-            it[keyNearBluetooth] == true, it[keyNearWifi] == true, it[keyNearRelay] == true, it[keyNearFiles] != false,
+            it[keyNearBluetooth] == true, it[keyNearWifi] == true, it[keyNearRelay] == true, it[keyNearFiles] != false, it[keyBitchat] == true, it[keyBitName].orEmpty(), 
             it[keyHandheld].orEmpty(), it[keyHandheldName].orEmpty(), it[keyCallSign].orEmpty(), it[keyDigipeat] == true, it[keyHandheldPositions] == true, paused = it[keySharingOff] != null
         )
-        if (it[keySharingOff] == OFF) all.copy(radio = "", radioName = "", nearBluetooth = false, nearWifi = false, nearRelay = false, handheld = "", handheldName = "", kept = all) else all
+        if (it[keySharingOff] == OFF) all.copy(radio = "", radioName = "", nearBluetooth = false, nearWifi = false, nearRelay = false, bitchat = false, handheld = "", handheldName = "", kept = all) else all
     }
 
     suspend fun getMessaging(): MessagingSettings = messaging.first()
@@ -740,6 +744,9 @@ class ThemePreferences(private val context: Context) {
     suspend fun setNearRelay(on: Boolean) { context.dataStore.edit { it[keyNearRelay] = on } }
     suspend fun setNearFiles(on: Boolean) { context.dataStore.edit { it[keyNearFiles] = on } }
     suspend fun setNearby(bluetooth: Boolean, wifi: Boolean) { context.dataStore.edit { it[keyNearBluetooth] = bluetooth; it[keyNearWifi] = wifi } }
+
+    suspend fun setBitchat(on: Boolean) { context.dataStore.edit { it[keyBitchat] = on } }
+    suspend fun setBitName(name: String) { context.dataStore.edit { it[keyBitName] = com.example.bitchat.Announcement.cleanName(name) } }
 
     suspend fun setMessageRoute(route: com.example.data.repository.Route) { context.dataStore.edit { it[keyMessageRoute] = route.name } }
     suspend fun setPositionRoute(route: com.example.data.repository.Route) { context.dataStore.edit { it[keyPositionRoute] = route.name } }

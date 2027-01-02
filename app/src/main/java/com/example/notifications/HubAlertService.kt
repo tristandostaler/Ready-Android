@@ -98,6 +98,7 @@ class HubAlertRestartReceiver : BroadcastReceiver() {
                 MeshService.sync(context)
                 NearbyService.sync(context)
                 HandheldService.sync(context)
+                BitchatService.sync(context)
             } finally {
                 pending.finish()
             }

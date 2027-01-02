@@ -2413,9 +2413,9 @@ class FieldsteadViewModel(
     // ---------------- messages ----------------
 
     val messenger get() = repository.messenger
-    /** Conversations with something unread, the latest first. Channels of strangers on the radio do not count. */
+    /** Conversations with something unread, the latest first. Channels of strangers on the radio and the public chat of Bitchat do not count. */
     val unreadChats: StateFlow<List<com.example.data.local.ChatInfo>> = repository.messenger.chats
-        .map { all -> all.filter { it.unread > 0 && !it.chat.startsWith("c:") }.sortedByDescending { it.last?.time ?: 0L } }
+        .map { all -> all.filter { it.unread > 0 && !com.example.data.repository.Chats.crowd(it.chat) }.sortedByDescending { it.last?.time ?: 0L } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val messagesActions = com.example.ui.screens.MessagesActions(
         setName = { val old = themePreferences.getMessaging().name; themePreferences.setMessagingName(it); repository.messenger.renamed(old, it); repository.messenger.kick(); repository.messenger.refresh() },
@@ -2428,6 +2428,8 @@ class FieldsteadViewModel(
         setNearRelay = { themePreferences.setNearRelay(it) },
         setNearFiles = { themePreferences.setNearFiles(it) },
         setNearby = { bluetooth, wifi -> themePreferences.setNearby(bluetooth, wifi); repository.messenger.nearbyChanged() },
+        setBitchat = { themePreferences.setBitchat(it); repository.messenger.bitchatChanged() },
+        setBitName = { themePreferences.setBitName(it); repository.messenger.bitchat.wake() },
         onToast = ::postToast
     )
 

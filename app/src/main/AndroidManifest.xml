@@ -17,7 +17,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" tools:targetApi="s" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <!-- Nearby phones (off by default): messages from phone to phone over Bluetooth and Wi-Fi Direct. -->
+    <!-- Nearby phones and Bitchat (off by default): messages from phone to phone over Bluetooth and Wi-Fi Direct. -->
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" tools:targetApi="s" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -119,6 +119,11 @@
 
         <service
             android:name=".notifications.NearbyService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice|location" />
+
+        <service
+            android:name=".notifications.BitchatService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|location" />
 

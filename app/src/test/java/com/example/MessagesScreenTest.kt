@@ -9,6 +9,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -55,6 +61,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -142,7 +149,7 @@ class MessagesScreenTest {
     /** Chosen by hand, with a word that it is public; not offered without a radio of this kind. */
     @Test
     fun sendsByHandheldRadioOnlyWhenChosen() {
-        val settings = MutableStateFlow(MessagingSettings("Alex", "alex-1", handheld = "ble:AA", handheldName = "UV5RKISS", callSign = "VA2ABC"))
+        val settings = MutableStateFlow(MessagingSettings("Alex", "alex-1", handheld = "ble:AA", handheldName = "UV5RKISS", callSign = "VA2ABC", bitchat = true))
         val m = phone(settings, FakeRadio(air, "x", 9), true)
         runBlocking { m.sendText(Chats.FAMILY, "By the Hub", Route.AUTO) }
         compose.setContent { FieldsteadTheme { MessagesScreen(m, true, emptyList(), MessagesActions(setRoute = { settings.value = settings.value.copy(messages = it) }), {}) } }
@@ -160,7 +167,7 @@ class MessagesScreenTest {
         compose.waitUntil(5000) { m.store.list(Chats.FAMILY, 10).size == 2 }
         val (hub, radio) = m.store.list(Chats.FAMILY, 10)
         assertEquals(listOf(com.example.data.local.Sent.NO, com.example.data.local.Sent.WAITING), listOf(hub.packet, radio.packet))
-        assertEquals(listOf(com.example.data.local.Sent.NO, com.example.data.local.Sent.NO, com.example.data.local.Sent.NO), listOf(radio.hub, radio.mesh, radio.near))
+        assertEquals(List(4) { com.example.data.local.Sent.NO }, listOf(radio.hub, radio.mesh, radio.near, radio.bit))
         compose.waitUntil(5000) { compose.onAllNodesWithText("By radio").fetchSemanticsNodes().isNotEmpty() }
         saveScreen(compose, "chat_handheld")
     }
@@ -330,6 +337,70 @@ class MessagesScreenTest {
         compose.onNodeWithTag("send_by_HUB").assertDoesNotExist()
         val sent = m.store.list(Chats.FAMILY, 10).single()
         assertEquals(listOf(com.example.data.local.Sent.WAITING, com.example.data.local.Sent.NO, "HUB"), listOf(sent.hub, sent.near, sent.route))
+    }
+
+    /** The family and a stranger over Bitchat: what the page says, and that the stranger can be given a name. */
+    @Test
+    fun writesOverBitchat() {
+        val mine = MutableStateFlow(MessagingSettings("Alex", "device-alex", bitchat = true))
+        val a = phone(mine, FakeRadio(air, "Alex radio", 1), hub = false)
+        val b = phone(MutableStateFlow(MessagingSettings("Zoé", "device-zoe", bitchat = true)), FakeRadio(air, "Zoé radio", 2), hub = false)
+        val c = phone(MutableStateFlow(MessagingSettings("Someone", "device-c", bitchat = true, bitName = "grandma")), FakeRadio(air, "c", 3), hub = false).apply { store["channel"] = "cd".repeat(16) }
+        val around = com.example.bitchat.FakeAirwaves(scope)
+        for (m in listOf(a, b, c)) scope.launch { m.bitchat.run() }
+        around.connect(a.bitchat.mesh, b.bitchat.mesh); around.connect(a.bitchat.mesh, c.bitchat.mesh)
+        compose.setContent { FieldsteadTheme { MessagesScreen(a, false, emptyList(), MessagesActions(setBitchat = { mine.value = mine.value.copy(bitchat = it) }), {}) } }
+        fun shown(text: String, part: Boolean = false) = compose.waitUntil(10_000) { compose.onAllNodesWithText(text, substring = part).fetchSemanticsNodes().isNotEmpty() }
+        shown("2 IN REACH")
+        val stranger = Chats.bitchat(c.bitchat.mesh.me.fingerprint)
+        runBlocking { c.sendText(Chats.bitchat(a.bitchat.mesh.me.fingerprint), "It is me, from the cabin", Route.BITCHAT); b.sendText(Chats.FAMILY, "Nearly home", Route.BITCHAT); c.sendText(Chats.PUBLIC, "Is the road open?", Route.BITCHAT) }
+        shown("It is me, from the cabin"); shown("Nearly home", part = true); shown("Is the road open?", part = true)
+        compose.waitForIdle(); saveScreen(compose, "bitchat_list")
+        compose.onNodeWithTag("messages_bitchat").performClick()
+        shown("In reach now"); shown("Your family, with Ready", part = true)
+        compose.waitForIdle(); saveScreen(compose, "bitchat_sheet")
+        compose.onNodeWithTag("bitchat_write_${c.bitchat.mesh.me.id}").performScrollTo().performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("bitchat_link").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("message_text").performTextInput("Good to hear from you")
+        compose.onNodeWithTag("message_send").performClick()
+        shown("Bitchat, received", part = true)
+        compose.waitForIdle(); saveScreen(compose, "bitchat_stranger")
+        runBlocking { a.bitchat.link(c.bitchat.mesh.me.fingerprint, "Grandma") }
+        assertEquals(listOf("It is me, from the cabin", "Good to hear from you"), a.store.list(Chats.person("Grandma"), 10).map { it.text })
+        assertTrue(a.store.list(stranger, 10).isEmpty())
+    }
+
+    @Test
+    fun partsOfTheListOpenAndClose() {
+        val m = phone(MutableStateFlow(MessagingSettings("Alex", "device-alex", bitchat = true)), FakeRadio(air, "Alex radio", 1), hub = false)
+        fun heard(chat: String, title: String, n: Int) { m.store.add(com.example.data.local.ChatMessage(0, chat, "$chat$n", false, title, 1_790_000_000L + n, "Hello $n", null, com.example.data.local.Sent.NO, com.example.data.local.Sent.NO, "", false, ""), title) }
+        for (i in 1..12) heard("m:" + "%02x".format(i).repeat(6), "Contact $i", i)
+        heard(Chats.PUBLIC, "Everyone around", 20); heard(Chats.bitchat("ab".repeat(32)), "anon1#abab", 21); heard("c:hikers", "Hikers", 30)
+        val shown = mutableStateOf(true)
+        compose.setContent { FieldsteadTheme { if (shown.value) MessagesScreen(m, false, emptyList(), MessagesActions(), {}) } }
+        fun there(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+        fun list() = compose.onNodeWithTag("messages_list")
+        compose.waitUntil(5000) { there("messages_list") && there("part_meshcore") || runCatching { list().performScrollToNode(hasTestTag("part_meshcore")) }.isSuccess }
+        // From far down, its title is still there to close it.
+        list().performScrollToNode(hasTestTag("chat_m:" + "0c".repeat(6)))
+        compose.waitForIdle(); saveScreen(compose, "messages_parts_open")
+        compose.onNodeWithTag("part_meshcore").assertIsDisplayed().performClick()
+        compose.waitUntil(5000) { m.store.folded() == setOf("meshcore") && !there("chat_m:" + "0c".repeat(6)) }
+        list().performScrollToNode(hasTestTag("part_bitchat"))
+        compose.onNodeWithTag("part_bitchat").performClick()
+        compose.waitUntil(5000) { m.store.folded() == setOf("meshcore", "bitchat") && !there("chat_${Chats.PUBLIC}") }
+        list().performScrollToNode(hasTestTag("chat_c:hikers"))
+        compose.onNodeWithTag("part_meshcore").assert(hasAnyDescendant(hasText("12")) or hasText("12", substring = true))
+        compose.waitForIdle(); saveScreen(compose, "messages_parts_closed")
+        // The same after the page was left.
+        shown.value = false; compose.waitForIdle(); shown.value = true
+        compose.waitUntil(5000) { runCatching { list().performScrollToNode(hasTestTag("chat_c:hikers")) }.isSuccess }
+        assertFalse(there("chat_${Chats.PUBLIC}"))
+        compose.onNodeWithTag("part_bitchat").performClick()
+        compose.waitUntil(5000) { runCatching { list().performScrollToNode(hasTestTag("chat_${Chats.PUBLIC}")) }.isSuccess }
+        // And on a new phone.
+        val copy = MessageStore(context, folder.newFolder()).apply { import(m.store.export()) }
+        assertEquals(setOf("meshcore"), copy.folded()); copy.close()
     }
 
     @Test

@@ -17,6 +17,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.Surface
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -163,6 +170,9 @@ class MessagesActions(
     val setHandheldPositions: (Boolean) -> Unit = {},
     val setNearRelay: suspend (Boolean) -> Unit = {},
     val setNearFiles: suspend (Boolean) -> Unit = {},
+    val setBitchat: suspend (Boolean) -> Unit = {},
+    /** The name everyone with Bitchat sees; empty for a made-up one. */
+    val setBitName: suspend (String) -> Unit = {},
     val onToast: (String) -> Unit = {}
 )
 
@@ -174,7 +184,7 @@ private fun clock(time: Long): String {
     return (if (day.format(d) == day.format(Date())) "" else day.format(d) + " ") + DateFormat.getTimeInstance(DateFormat.SHORT).format(d)
 }
 
-private fun failed(m: ChatMessage) = m.mine && listOf(m.hub, m.mesh, m.near, m.packet).let { all -> Sent.FAILED in all && Sent.CONFIRMED !in all }
+private fun failed(m: ChatMessage) = m.mine && listOf(m.hub, m.mesh, m.near, m.bit, m.packet).let { all -> Sent.FAILED in all && Sent.CONFIRMED !in all }
 
 /** Android's page of the app's notifications; it also works after the question was refused, when Android no longer asks. */
 private fun notificationSettings(context: Context) =
@@ -194,6 +204,13 @@ internal fun sentText(m: ChatMessage): String {
             Sent.FAILED -> "no phone came near"
             else -> null
         },
+        when (m.bit) {
+            Sent.CONFIRMED -> if (m.chat == Chats.FAMILY) "Bitchat ✓" else "Bitchat, received"
+            Sent.SENT -> if (m.chat == Chats.PUBLIC) "Bitchat, sent" else "Bitchat, received by some"
+            Sent.WAITING -> if (m.hub == Sent.CONFIRMED || m.mesh == Sent.CONFIRMED || m.mesh == Sent.SENT || m.near == Sent.CONFIRMED) null else "waiting for them on Bitchat"
+            Sent.FAILED -> "not confirmed by Bitchat"
+            else -> null
+        },
         when (m.packet) {
             // In the family, the first one who has it says so.
             Sent.CONFIRMED -> if (m.chat == Chats.FAMILY) "Handheld, someone received it" else "Handheld, received"
@@ -206,7 +223,7 @@ internal fun sentText(m: ChatMessage): String {
     return parts.joinToString(" · ")
 }
 
-/** Messages with the family, one person or a radio contact, by the Hub, by MeshCore, by handheld radio and from phone to phone. */
+/** Messages with the family, one person, a radio contact or someone with Bitchat, by the Hub, by MeshCore, by Bitchat, by handheld radio and from phone to phone. */
 @Composable
 fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<String>, actions: MessagesActions, onBack: () -> Unit, startChat: String? = null, modifier: Modifier = Modifier,
     sharing: FamilySharing = FamilySharing(), onSharing: (Boolean) -> Unit = {},
@@ -231,6 +248,7 @@ fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<Str
     var radioSheet by rememberSaveable { mutableStateOf(false) }
     var nearSheet by rememberSaveable { mutableStateOf(false) }
     var handheldSheet by rememberSaveable { mutableStateOf(false) }
+    var bitSheet by rememberSaveable { mutableStateOf(false) }
     val peers by messenger.nearby.peers.collectAsState()
     val nearProblems by messenger.nearby.problems.collectAsState()
     val otherKey by messenger.nearby.otherKey.collectAsState()
@@ -254,27 +272,30 @@ fun MessagesScreen(messenger: Messenger, hubConfigured: Boolean, names: List<Str
         Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
             val c = chat
             if (c != null && s.ready) Column {
-                if (s.paused && (s.radio.isNotEmpty() || s.near || s.handheld.isNotEmpty())) SharingOffNote("Family sharing is off. What goes by radio or nearby phones waits until you turn it on.", { onSharing(true) }, Modifier.padding(horizontal = 12.dp))
-                ChatPane(messenger, c, s, hubConfigured, chats.find { it.chat == c }, actions, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }, onHandheld = { handheldSheet = true }, PlaceActions(place, ::setPlace, places, onChooseOnMap, onSaveWaypoint))
+                if (s.paused && (s.radio.isNotEmpty() || s.near || s.bitchat || s.handheld.isNotEmpty())) SharingOffNote("Family sharing is off. What goes by radio, Bitchat or nearby phones waits until you turn it on.", { onSharing(true) }, Modifier.padding(horizontal = 12.dp))
+                if (Chats.onBitchat(c)) BitchatNote(messenger, c, title, (people.map { it.name } + names).distinct().filter { it != s.name }) { to -> if (to.isNotEmpty()) chat = to else if (startChat == null) chat = null else onBack() }
+                ChatPane(messenger, c, s, hubConfigured, chats.find { it.chat == c }, actions, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }, onBitchat = { bitSheet = true }, onHandheld = { handheldSheet = true }, PlaceActions(place, ::setPlace, places, onChooseOnMap, onSaveWaypoint))
             }
-            else ChatList(place, { setPlace(null) }, s, chats, people, radio, hub, hubConfigured, names, peers, nearProblems, otherKey > 0, actions, sharing, onSharing, onOpen = { chat = it }, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }) { HandheldWay(messenger, s) { handheldSheet = true } }
+            else ChatList(place, { setPlace(null) }, s, chats, people, radio, hub, hubConfigured, names, peers, nearProblems, otherKey > 0, actions, sharing, onSharing, onOpen = { chat = it }, onRadio = { radioSheet = true }, onNearby = { nearSheet = true }, onBitchat = { bitSheet = true }, bitRow = { BitchatRow(messenger, s) }, messenger = messenger) { HandheldWay(messenger, s) { handheldSheet = true } }
         }
     }
     if (radioSheet) RadioSheet(messenger, s, radio, hubConfigured, actions, { onSharing(true) }) { radioSheet = false }
     if (nearSheet) NearbySheet(messenger, s, peers, nearProblems, hubConfigured, actions, { onSharing(true) }) { nearSheet = false }
     if (handheldSheet) HandheldSheet(messenger, s, hubConfigured, actions, { onSharing(true) }, { handheldSheet = false; chat = it }) { handheldSheet = false }
+    if (bitSheet) BitchatSheet(messenger, s, (people.map { it.name } + names).distinct().filter { it != s.name }, actions, { onSharing(true) }, { bitSheet = false; chat = it }) { bitSheet = false }
 }
 
 private fun chatTitle(chat: String, chats: List<ChatInfo>, people: List<Person>, radio: RadioState) = when {
     chat == Chats.FAMILY -> "Family"
     chat.startsWith(Chats.APRS) -> chat.removePrefix(Chats.APRS)
+    chat == Chats.PUBLIC -> com.example.data.repository.BitchatMessages.PUBLIC_TITLE
     else -> people.find { Chats.person(it.name) == chat }?.name ?: radio.contacts.find { Chats.radio(it.key) == chat }?.name ?: chats.find { it.chat == chat }?.title ?: "Messages"
 }
 
 @Composable
 private fun ChatList(
     place: SharedPlace?, onDropPlace: () -> Unit, s: MessagingSettings, chats: List<ChatInfo>, people: List<Person>, radio: RadioState, hub: HubMessaging, hubConfigured: Boolean, names: List<String>,
-    peers: List<NearPeer>, nearProblems: Map<Way, String>, otherKey: Boolean, actions: MessagesActions, sharing: FamilySharing, onSharing: (Boolean) -> Unit, onOpen: (String) -> Unit, onRadio: () -> Unit, onNearby: () -> Unit, handheld: @Composable () -> Unit
+    peers: List<NearPeer>, nearProblems: Map<Way, String>, otherKey: Boolean, actions: MessagesActions, sharing: FamilySharing, onSharing: (Boolean) -> Unit, onOpen: (String) -> Unit, onRadio: () -> Unit, onNearby: () -> Unit, onBitchat: () -> Unit, bitRow: @Composable () -> Unit, messenger: Messenger, handheld: @Composable () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -282,6 +303,7 @@ private fun ChatList(
     var notified by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
     LifecycleResumeEffect(Unit) { notified = NotificationManagerCompat.from(context).areNotificationsEnabled(); onPauseOrDispose { } }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notified = NotificationManagerCompat.from(context).areNotificationsEnabled() }
+    val closed by messenger.folded.collectAsState(null)
     LazyColumn(Modifier.fillMaxSize().widthIn(max = 840.dp).testTag("messages_list"), contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!s.ready) {
             item(key = "name") {
@@ -289,7 +311,7 @@ private fun ChatList(
                 ReadyCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Write to your family", style = MaterialTheme.typography.titleMedium)
-                        Text("Messages go through your Hub, or without internet through a MeshCore radio, a handheld radio or from phone to phone. Choose the name the others see.", color = muted)
+                        Text("Messages go through your Hub, or without internet through a MeshCore radio, Bitchat, a handheld radio or from phone to phone. Choose the name the others see.", color = muted)
                         OutlinedTextField(name, { name = it.take(60) }, singleLine = true, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth().testTag("messages_name"))
                         if (names.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(names) { n -> FilterChip(name == n, { name = n }, { Text(n) }) } }
                         Button({
@@ -357,6 +379,8 @@ private fun ChatList(
                     if (s.near && !s.paused && peers.isEmpty() && otherKey) Text(OTHER_KEY, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     if (s.near && !s.paused) nearProblems.values.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                     OutlinedButton(onNearby, Modifier.testTag("messages_nearby")) { Text(if (s.near) "Nearby phones" else "Use nearby phones") }
+                    bitRow()
+                    OutlinedButton(onBitchat, Modifier.testTag("messages_bitchat")) { Text(if (s.bitchat) "Bitchat" else "Use Bitchat") }
                     handheld()
                 }
             }
@@ -368,21 +392,51 @@ private fun ChatList(
             .map { (c, n) -> (chats.find { it.chat == c } ?: ChatInfo(c, n, null, 0, true)) to n }.sortedWith(compareByDescending<Pair<ChatInfo, String>> { it.first.last?.time ?: 0L }.thenBy { it.second })
         items(persons, key = { it.first.chat }) { (c, n) ->
             val p = people.find { Chats.person(it.name) == c.chat }
-            ChatRow(c, n, if (peers.any { Chats.person(it.name) == c.chat }) "Nearby now" else if (p?.radio != null) "Has a MeshCore radio" else if (p?.call != null && !hubConfigured) "By handheld, ${p.call}" else if (hubConfigured) "Through the Hub" else "Through nearby phones", Icons.Filled.Person, ReadyTone.BLUE) { onOpen(c.chat) }
+            ChatRow(c, n, if (peers.any { Chats.person(it.name) == c.chat }) "Nearby now" else if (p?.radio != null) "Has a MeshCore radio" else if (p?.call != null && !hubConfigured) "By handheld, ${p.call}" else if (hubConfigured) "Through the Hub" else if (s.near || !s.bitchat) "Through nearby phones" else "Over Bitchat", Icons.Filled.Person, ReadyTone.BLUE) { onOpen(c.chat) }
         }
         if (persons.isEmpty()) item(key = "nobody") {
             Text("The others appear here once they open Messages, in this app or in your Hub's web app, once their radio has said hello in the family channel, or once their phone was nearby.", style = MaterialTheme.typography.bodySmall, color = muted)
         }
         val known = people.mapNotNull { it.radio }.toSet() + radio.key
         val others = (chats.filter { it.chat.startsWith("m:") && it.last != null }.map { it.chat to it.title } + radio.contacts.filter { it.isPerson && it.key !in known }.sortedByDescending { it.lastAdvert }.map { Chats.radio(it.key) to it.name }).distinctBy { it.first }
-        if (others.isNotEmpty()) item(key = "others") { Text("Other radio contacts", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
-        items(others, key = { it.first }) { (c, n) -> ChatRow(chats.find { it.chat == c } ?: ChatInfo(c, n, null, 0, true), n.ifBlank { "No name" }, "On your radio", Icons.Filled.CellTower, ReadyTone.GREEN) { onOpen(c) } }
+            .map { (c, n) -> (chats.find { it.chat == c } ?: ChatInfo(c, n, null, 0, true)) to n }
+        // Not known for a moment: better nothing than a long list that closes at once.
+        val folded = closed ?: return@LazyColumn
+        val fold = { part: String, close: Boolean -> scope.launch { messenger.fold(part, close) }; Unit }
+        part("meshcore", "MeshCore contacts", others.map { it.first }, folded, fold)
+        if ("meshcore" !in folded) items(others, key = { it.first.chat }) { (c, n) -> ChatRow(c, n.ifBlank { "No name" }, "On your radio", Icons.Filled.CellTower, ReadyTone.GREEN) { onOpen(c.chat) } }
         val stations = chats.filter { it.chat.startsWith(Chats.APRS) && it.last != null }
-        if (stations.isNotEmpty()) item(key = "stations") { Text("By call sign", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
-        items(stations, key = { it.chat }) { c -> ChatRow(c, c.title, "", Icons.Filled.CellTower, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
+        part("stations", "Handheld, by call sign", stations, folded, fold)
+        if ("stations" !in folded) items(stations, key = { it.chat }) { c -> ChatRow(c, c.title, "", Icons.Filled.CellTower, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
+        val strangers = chats.filter { Chats.onBitchat(it.chat) && (it.last != null || it.chat == Chats.PUBLIC) }.sortedWith(compareBy<ChatInfo> { it.chat != Chats.PUBLIC }.thenByDescending { it.last?.time ?: 0L })
+        part("bitchat", "Bitchat", strangers, folded, fold)
+        if ("bitchat" !in folded) items(strangers, key = { it.chat }) { c -> ChatRow(c, c.title, "", if (c.chat == Chats.PUBLIC) Icons.Filled.Tag else Icons.Filled.Person, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
         val channels = chats.filter { it.chat.startsWith("c:") && it.last != null }
-        if (channels.isNotEmpty()) item(key = "channels") { Text("Other channels", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
-        items(channels, key = { it.chat }) { c -> ChatRow(c, c.title, "", Icons.Filled.Tag, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
+        part("channels", "MeshCore channels", channels, folded, fold)
+        if ("channels" !in folded) items(channels, key = { it.chat }) { c -> ChatRow(c, c.title, "", Icons.Filled.Tag, ReadyTone.NEUTRAL) { onOpen(c.chat) } }
+    }
+}
+
+/** The title of a part of the list, which opens and closes it. It stays in view while its conversations scroll, so that a long part can be closed from anywhere in it. */
+@OptIn(ExperimentalFoundationApi::class)
+private fun LazyListScope.part(id: String, title: String, chats: List<ChatInfo>, folded: Set<String>, onFold: (String, Boolean) -> Unit) {
+    if (chats.isEmpty()) return
+    stickyHeader(key = "part_$id") {
+        val open = id !in folded
+        val unread = chats.sumOf { it.unread }
+        Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.background, shape = RoundedCornerShape(8.dp)) {
+            Row(
+                Modifier.clickable(role = Role.Button, onClickLabel = if (open) "Close" else "Open") { onFold(id, open) }.semantics { stateDescription = if (open) "Open" else "Closed" }
+                    .testTag("part_$id").heightIn(min = 48.dp).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text("${chats.size}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Open, each conversation shows its own.
+                if (!open && unread > 0) Badge { Text("$unread") }
+                Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
+            }
+        }
     }
 }
 
@@ -425,7 +479,7 @@ private fun ChatRow(c: ChatInfo, title: String, about: String, icon: androidx.co
                     c.last?.let { Text(clock(it.time), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
                 Text(
-                    c.last?.let { m -> (if (m.mine) "You: " else if (c.chat == Chats.FAMILY || c.chat.startsWith("c:")) "${m.from}: " else "") + MessageNotifier.line(m) } ?: about,
+                    c.last?.let { m -> (if (m.mine) "You: " else if (c.chat == Chats.FAMILY || Chats.crowd(c.chat)) "${m.from}: " else "") + MessageNotifier.line(m) } ?: about,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = if (c.unread > 0) FontWeight.Bold else null
                 )
@@ -437,7 +491,7 @@ private fun ChatRow(c: ChatInfo, title: String, about: String, icon: androidx.co
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, hubConfigured: Boolean, info: ChatInfo?, actions: MessagesActions, onRadio: () -> Unit, onNearby: () -> Unit, onHandheld: () -> Unit, places: PlaceActions) {
+private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, hubConfigured: Boolean, info: ChatInfo?, actions: MessagesActions, onRadio: () -> Unit, onNearby: () -> Unit, onBitchat: () -> Unit, onHandheld: () -> Unit, places: PlaceActions) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val conversation by remember(chat) { messenger.conversation(chat) }.collectAsState(null as Conversation?)
@@ -458,8 +512,8 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
     val hasHandheld = s.handheld.isNotEmpty() && s.callSign.isNotEmpty()
     // Another station, known by its call sign.
     val station = chat.startsWith(Chats.APRS)
-    // Only MeshCore can reach a radio contact.
-    val single = if (station) listOf(Route.PACKET) else if (!onHub) listOf(Route.MESH) else listOfNotNull(Route.HUB.takeIf { hubConfigured }, Route.MESH.takeIf { hasRadio }, Route.NEARBY.takeIf { s.near })
+    // Only MeshCore can reach a radio contact, and only Bitchat its strangers.
+    val single = if (station) listOf(Route.PACKET) else if (Chats.onBitchat(chat)) listOf(Route.BITCHAT) else if (!onHub) listOf(Route.MESH) else listOfNotNull(Route.HUB.takeIf { hubConfigured }, Route.MESH.takeIf { hasRadio }, Route.NEARBY.takeIf { s.near }, Route.BITCHAT.takeIf { s.bitchat })
     // "All" differs from "Auto" only in using the radio when the Hub would do.
     val routes = (if (single.size < 2) single else listOf(Route.AUTO) + single + listOfNotNull(Route.BOTH.takeIf { hubConfigured && hasRadio })).let { if (hasHandheld && onHub) it + Route.PACKET else it }
     val route = s.messages.takeIf { it in routes } ?: routes.firstOrNull() ?: Route.MESH
@@ -467,9 +521,9 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
     val shown = messages.orEmpty().asReversed()
     LaunchedEffect(shown.firstOrNull()?.id) { if (shown.isNotEmpty()) { messenger.markRead(chat); if (shown.first().mine || list.firstVisibleItemIndex < 3) list.animateScrollToItem(0) } }
 
-    val canSend = if (route == Route.PACKET) hasHandheld else route != Route.MESH || hasRadio
+    val canSend = if (route == Route.PACKET) hasHandheld else if (route == Route.BITCHAT) s.bitchat else route != Route.MESH || hasRadio
     /** Between two people, one reacts to what the other wrote. In the radio's other channels, one's own may be known by another name. */
-    fun canReact(m: ChatMessage) = canSend && !station && (chat == Chats.FAMILY || !m.mine)
+    fun canReact(m: ChatMessage) = canSend && !station && !Chats.onBitchat(chat) && (chat == Chats.FAMILY || !m.mine)
     fun react(m: ChatMessage, emoji: String) {
         reacting = null; chosen = null
         val own = reactions[m.id]?.find { it.mine }
@@ -497,7 +551,7 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
 
     Column(Modifier.fillMaxSize().widthIn(max = 840.dp).imePadding().navigationBarsPadding()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("chat_messages"), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(shown, key = { it.id }) { m -> Bubble(messenger, m, group = chat == Chats.FAMILY || chat.startsWith("c:"), progress[m.file?.tag ?: m.uid.take(8)], reactions[m.id].orEmpty(), places, onReact = if (canReact(m)) ({ e -> if (e == null) reacting = m else react(m, e) }) else null, onPicture = { viewing = m }, onLong = { chosen = m }) }
+            items(shown, key = { it.id }) { m -> Bubble(messenger, m, group = chat == Chats.FAMILY || Chats.crowd(chat), progress[m.file?.tag ?: m.uid.take(8)], reactions[m.id].orEmpty(), places, onReact = if (canReact(m)) ({ e -> if (e == null) reacting = m else react(m, e) }) else null, onPicture = { viewing = m }, onLong = { chosen = m }) }
             if (messages?.isEmpty() == true) item { Text("No messages yet.", Modifier.fillMaxWidth().padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         // Files still coming in over the radio.
@@ -512,6 +566,9 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
             if (!hasRadio && route == Route.MESH) {
                 item { TextButton(onRadio) { Text("Connect a MeshCore radio to send") } }
                 if (onHub) item { TextButton(onNearby) { Text("Use nearby phones") } }
+                if (onHub) item { TextButton(onBitchat) { Text("Use Bitchat") } }
+            } else if (!canSend) {
+                item { TextButton(onBitchat) { Text("Turn on Bitchat to send") } }
             } else if (routes.size > 1) items(routes) { r ->
                 FilterChip(route == r, { scope.launch { actions.setRoute(r) } }, { Text(r.label) }, Modifier.testTag("route_${r.name}"))
             }
@@ -568,7 +625,7 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
             { chosen = null }, title = { Text(if (m.mine) "Your message" else m.from) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(clock(m.time) + if (m.mine) "" else if (m.viaMesh) " · heard over MeshCore" else if (m.viaNear) " · from a nearby phone" else if (m.viaPacket) " · heard by handheld" else " · from the Hub")
+                    Text(clock(m.time) + if (m.mine) "" else if (m.viaMesh) " · heard over MeshCore" else if (m.viaNear) " · from a nearby phone" else if (m.viaBit) " · over Bitchat" else if (m.viaPacket) " · heard by handheld" else " · from the Hub")
                     if (m.mine) Text(sentText(m))
                     if (m.error.isNotEmpty()) Text(m.error, color = MaterialTheme.colorScheme.error)
                     val (said, at) = RichMessages.splitPlace(m.text)
@@ -584,7 +641,7 @@ private fun ChatPane(messenger: Messenger, chat: String, s: MessagingSettings, h
                 }
             },
             confirmButton = {
-                if (m.mine && (m.hub == Sent.FAILED || m.mesh == Sent.FAILED || m.near == Sent.FAILED || m.packet == Sent.FAILED)) TextButton({ chosen = null; scope.launch { messenger.retry(m) } }) { Text("Send again") }
+                if (m.mine && (m.hub == Sent.FAILED || m.mesh == Sent.FAILED || m.near == Sent.FAILED || m.bit == Sent.FAILED || m.packet == Sent.FAILED)) TextButton({ chosen = null; scope.launch { messenger.retry(m) } }) { Text("Send again") }
                 else if (m.file != null && m.file.have > 0) TextButton({ chosen = null; saving = m; PhotoTrip.start(); saver.launch(m.file.name) }) { Text("Save") }
                 else TextButton({ chosen = null }) { Text("Close") }
             },
@@ -671,7 +728,7 @@ private fun Bubble(messenger: Messenger, m: ChatMessage, group: Boolean, progres
             val failed = failed(m)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                listOf(clock(m.time), if (m.mine) sentText(m) else if (m.viaMesh) "MeshCore" else if (m.viaNear) "Nearby" else if (m.viaPacket) "Handheld" else "").filter { it.isNotEmpty() }.joinToString(" · "),
+                listOf(clock(m.time), if (m.mine) sentText(m) else if (m.viaMesh) "MeshCore" else if (m.viaNear) "Nearby" else if (m.viaBit) "Bitchat" else if (m.viaPacket) "Handheld" else "").filter { it.isNotEmpty() }.joinToString(" · "),
                 Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelSmall, color = if (failed) MaterialTheme.colorScheme.error else muted
             )
             if (onReact != null) Icon(Icons.Outlined.AddReaction, "React", Modifier.clip(CircleShape).clickable { onReact(null) }.padding(4.dp).size(18.dp), tint = muted)
@@ -1066,7 +1123,7 @@ private fun NearbySheet(messenger: Messenger, s: MessagingSettings, peers: List<
             item { FamilyKey(messenger, s, hubConfigured, actions) }
             item {
                 Text(
-                    "Only phones with your family's key can read anything, and a message to one person can be read only by that person's phone, even when others carry it. Undelivered messages are kept for a week. This does not connect to other apps such as Bitchat.",
+                    "Only phones with your family's key can read anything, and a message to one person can be read only by that person's phone, even when others carry it. Undelivered messages are kept for a week. This is between phones with Ready only; for the Bitchat app, turn on Bitchat in Messages.",
                     style = MaterialTheme.typography.bodySmall, color = muted
                 )
             }

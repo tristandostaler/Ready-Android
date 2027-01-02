@@ -593,8 +593,8 @@ class MessengerTest {
         old.close()
         android.database.sqlite.SQLiteDatabase.openDatabase(File(dir, "messages.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use {
             it.execSQL("UPDATE chats SET read_id = 2")
-            for (c in listOf("hub_rev", "seen", "packet", "via_packet")) it.execSQL("ALTER TABLE messages DROP COLUMN $c")
-            it.version = 2
+            for (c in listOf("hub_rev", "seen", "bit", "via_bit", "bit_id", "packet", "via_packet")) it.execSQL("ALTER TABLE messages DROP COLUMN $c")
+            it.execSQL("DROP TABLE bit_got"); it.version = 2
         }
         val new = MessageStore(context, dir)
         assertEquals(1, new.chats().single().unread)

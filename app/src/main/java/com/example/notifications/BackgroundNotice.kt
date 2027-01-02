@@ -33,6 +33,7 @@ object BackgroundNotice {
         RADIO("MeshCore radio", "MeshCore radio", ROUTE_MESSAGES),
         HANDHELD("Handheld radio", "handheld radio", ROUTE_MESSAGES),
         NEARBY("Nearby phones", "nearby phones", ROUTE_MESSAGES),
+        BITCHAT("Bitchat", "Bitchat", ROUTE_MESSAGES),
         ALERTS("Instant alerts", "instant alerts", ROUTE_ALERTS)
     }
 
@@ -99,7 +100,7 @@ object BackgroundNotice {
     private fun build(context: Context): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) manager(context).let { nm ->
             nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Running in the background", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Shown while Ready shares your position or stays connected to your Hub, radio or nearby phones. You can hide it; messages and alerts have their own categories."
+                description = "Shown while Ready shares your position or stays connected to your Hub, radio, Bitchat or nearby phones. You can hide it; messages and alerts have their own categories."
                 setShowBadge(false)
             })
             OLD_CHANNELS.forEach { runCatching { nm.deleteNotificationChannel(it) } }

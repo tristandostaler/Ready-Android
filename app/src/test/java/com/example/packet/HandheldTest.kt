@@ -293,7 +293,13 @@ class HandheldTest {
     }
 
     @Test
-    fun anOlderPhonesMessagesStay() {
+    fun messagesOf191Stay() = staysAfterUpgrade(3)
+
+    /** That version had Bitchat, and no handheld radios. */
+    @Test
+    fun messagesOf192Stay() = staysAfterUpgrade(4)
+
+    private fun staysAfterUpgrade(version: Int) {
         val dir = folder.newFolder()
         android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(File(dir, "messages.db"), null).use { db ->
             db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, uid TEXT NOT NULL, mine INTEGER NOT NULL, name TEXT NOT NULL, time INTEGER NOT NULL, text TEXT NOT NULL, file_name TEXT, file_mime TEXT, file_size INTEGER, file_tag TEXT, file_hub TEXT, have INTEGER NOT NULL DEFAULT 0, hub INTEGER NOT NULL, mesh INTEGER NOT NULL, route TEXT NOT NULL, via_mesh INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '', near INTEGER NOT NULL DEFAULT 0, via_near INTEGER NOT NULL DEFAULT 0, near_id TEXT, hub_rev INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0, UNIQUE(chat, uid, mine))")
@@ -301,11 +307,16 @@ class HandheldTest {
             db.execSQL("CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             db.execSQL("INSERT INTO chats(chat, title) VALUES('family', 'Family')")
             db.execSQL("INSERT INTO messages(chat, uid, mine, name, time, text, hub, mesh, route, via_mesh) VALUES('family', 'abababababababab', 1, 'Alex', 1790000000, 'Before', 3, 0, 'AUTO', 0)")
-            db.version = 3
+            if (version == 4) {
+                for (c in listOf("bit INTEGER NOT NULL DEFAULT 0", "via_bit INTEGER NOT NULL DEFAULT 0", "bit_id TEXT")) db.execSQL("ALTER TABLE messages ADD COLUMN $c")
+                db.execSQL("CREATE TABLE bit_got(id INTEGER NOT NULL, fp TEXT NOT NULL, part INTEGER NOT NULL, PRIMARY KEY(id, fp, part))")
+            }
+            db.version = version
         }
         val s = MessageStore(context, dir)
         val m = s.list(Chats.FAMILY, 10).single()
-        assertEquals(listOf("Before", Sent.CONFIRMED, Sent.NO, false), listOf(m.text, m.hub, m.packet, m.viaPacket))
+        assertEquals(listOf("Before", Sent.CONFIRMED, Sent.NO, false, Sent.NO), listOf(m.text, m.hub, m.packet, m.viaPacket, m.bit))
+        assertTrue(s.bitGot(m.id).isEmpty())
         s.setPacket(m.id, Sent.CONFIRMED)
         val other = MessageStore(context, folder.newFolder()).apply { import(s.export()) }
         assertEquals(Sent.CONFIRMED, other.list(Chats.FAMILY, 10).single().packet)
